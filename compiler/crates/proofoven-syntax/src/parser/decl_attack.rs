@@ -61,11 +61,11 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LBrace).is_some() {
             let prev = self.in_braced_block;
             self.in_braced_block = true;
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 parse_one(self, &mut handlers, &mut body);
                 while self.eat(&TokenKind::Semicolon).is_some() {}
-                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                if self.pos == before && !self.check(&TokenKind::RBrace) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
@@ -77,17 +77,17 @@ impl<'a> Parser<'a> {
             return (handlers, body);
         }
         if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
-            while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+            while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 parse_one(self, &mut handlers, &mut body);
                 self.eat_stmt_end();
-                if self.pos == before && !self.check(&TokenKind::Dedent) {
+                if self.pos == before && !self.check(&TokenKind::Dedent) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
             self.eat(&TokenKind::Dedent);
         } else {
-            while !self.at_line_end() {
+            while !self.at_line_end() && !self.nesting_limit_hit {
                 let before = self.pos;
                 parse_one(self, &mut handlers, &mut body);
                 if self.eat(&TokenKind::Semicolon).is_none() {
@@ -136,11 +136,11 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LBrace).is_some() {
             let prev = self.in_braced_block;
             self.in_braced_block = true;
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 parse_one(self, &mut actions);
                 while self.eat(&TokenKind::Semicolon).is_some() {}
-                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                if self.pos == before && !self.check(&TokenKind::RBrace) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
@@ -150,11 +150,11 @@ impl<'a> Parser<'a> {
         }
         if self.eat(&TokenKind::Colon).is_some() {
             if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                     let before = self.pos;
                     parse_one(self, &mut actions);
                     self.eat_stmt_end();
-                    if self.pos == before && !self.check(&TokenKind::Dedent) {
+                    if self.pos == before && !self.check(&TokenKind::Dedent) && !self.nesting_limit_hit {
                         self.advance();
                     }
                 }

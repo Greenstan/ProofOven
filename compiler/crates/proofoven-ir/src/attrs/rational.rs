@@ -5,28 +5,16 @@ use proofoven_syntax::{BinOp, Expr, UnaryOp};
 // ---------------------------------------------------------------------------
 
 const MAX_RATIONAL_EXP: u32 = 16_384;
-
-/// Exact unsigned big integer in base 10^9 (pure safe Rust, wasm32-clean).
+// Hard limb/bit cap across all operations (prevents nested-pow DoS like `(2^4096)^512`).
+const MAX_RATIONAL_LIMBS: usize = 2048;
+const MAX_RATIONAL_BITS: u128 = (MAX_RATIONAL_LIMBS as u128) * 30;
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct BigNat {
-    /// Little-endian base-1_000_000_000 limbs, trimmed so the top limb is non-zero.
-    limbs: Vec<u32>,
-}
-
+struct BigNat { limbs: Vec<u32> } // Little-endian base-10^9 limbs, trimmed.
 const LIMB_BASE: u64 = 1_000_000_000;
-
 impl BigNat {
-    fn zero() -> Self {
-        Self { limbs: Vec::new() }
-    }
-
-    fn one() -> Self {
-        Self { limbs: vec![1] }
-    }
-
-    fn is_zero(&self) -> bool {
-        self.limbs.is_empty()
-    }
+    fn zero() -> Self { Self { limbs: Vec::new() } }
+    fn one() -> Self { Self { limbs: vec![1] } }
+    fn is_zero(&self) -> bool { self.limbs.is_empty() }
 
     fn from_u128(mut v: u128) -> Self {
         let mut limbs = Vec::new();
@@ -51,6 +39,28 @@ impl BigNat {
         Self::parse_radix(&cleaned, 10)
     }
 
+    fn bit_len_upper(&self) -> u128 {
+        let Some(&top) = self.limbs.last() else {
+            return 0;
+        };
+        let top_bits = (32 - top.leading_zeros()) as u128;
+        ((self.limbs.len() - 1) as u128) * 30 + top_bits
+    }
+
+    fn to_decimal_string(&self) -> String {
+        if self.is_zero() {
+            return "0".to_string();
+        }
+        let mut s = String::with_capacity(self.limbs.len() * 9);
+        let top = self.limbs.len() - 1;
+        s.push_str(&self.limbs[top].to_string());
+        for &limb in self.limbs[..top].iter().rev() {
+            use std::fmt::Write;
+            let _ = write!(s, "{limb:09}");
+        }
+        s
+    }
+
     fn parse_radix(digits: &str, radix: u32) -> Option<Self> {
         if digits.is_empty() {
             return None;
@@ -59,6 +69,9 @@ impl BigNat {
         for ch in digits.chars() {
             let d = ch.to_digit(radix)?;
             acc = acc.mul_u32(radix).add_u32(d);
+            if acc.limbs.len() > MAX_RATIONAL_LIMBS {
+                return None;
+            }
         }
         Some(acc)
     }
@@ -162,9 +175,14 @@ impl BigNat {
         res
     }
 
-    fn mul(&self, other: &Self) -> Self {
+    fn mul(&self, other: &Self) -> Result<Self, String> {
         if self.is_zero() || other.is_zero() {
-            return Self::zero();
+            return Ok(Self::zero());
+        }
+        if self.limbs.len().saturating_add(other.limbs.len()) > MAX_RATIONAL_LIMBS + 1 {
+            return Err(format!(
+                "exact rational exceeds maximum precision ({MAX_RATIONAL_LIMBS} limbs)"
+            ));
         }
         let mut out = vec![0u64; self.limbs.len() + other.limbs.len()];
         for (i, &a) in self.limbs.iter().enumerate() {
@@ -186,22 +204,39 @@ impl BigNat {
             limbs: out.into_iter().map(|v| v as u32).collect(),
         };
         res.trim();
-        res
+        if res.limbs.len() > MAX_RATIONAL_LIMBS {
+            return Err(format!(
+                "exact rational exceeds maximum precision ({MAX_RATIONAL_LIMBS} limbs)"
+            ));
+        }
+        Ok(res)
     }
 
-    fn pow(&self, mut exp: u32) -> Self {
+    fn pow(&self, mut exp: u32) -> Result<Self, String> {
+        if exp == 0 || (self.limbs.len() == 1 && self.limbs[0] == 1) {
+            return Ok(Self::one());
+        }
+        if self.is_zero() {
+            return Ok(Self::zero());
+        }
+        let bits = self.bit_len_upper();
+        if bits.saturating_mul(exp as u128) > MAX_RATIONAL_BITS {
+            return Err(format!(
+                "exact rational exponentiation exceeds maximum bit budget ({MAX_RATIONAL_BITS} bits)"
+            ));
+        }
         let mut result = Self::one();
         let mut base = self.clone();
         while exp > 0 {
             if exp & 1 == 1 {
-                result = result.mul(&base);
+                result = result.mul(&base)?;
             }
             exp >>= 1;
             if exp > 0 {
-                base = base.mul(&base);
+                base = base.mul(&base)?;
             }
         }
-        result
+        Ok(result)
     }
 }
 
@@ -253,19 +288,24 @@ impl ExactRational {
         }
     }
 
-    fn add(&self, other: &Self) -> Self {
-        let lhs_num = self.num.mul(&other.den);
-        let rhs_num = other.num.mul(&self.den);
-        let den = self.den.mul(&other.den);
+    fn add(&self, other: &Self) -> Result<Self, String> {
+        let lhs_num = self.num.mul(&other.den)?;
+        let rhs_num = other.num.mul(&self.den)?;
+        let den = self.den.mul(&other.den)?;
         if self.neg == other.neg {
             let num = lhs_num.add(&rhs_num);
-            Self {
+            if num.limbs.len() > MAX_RATIONAL_LIMBS {
+                return Err(format!(
+                    "exact rational exceeds maximum precision ({MAX_RATIONAL_LIMBS} limbs)"
+                ));
+            }
+            Ok(Self {
                 neg: self.neg && !num.is_zero(),
                 num,
                 den,
-            }
+            })
         } else {
-            match lhs_num.cmp_mag(&rhs_num) {
+            Ok(match lhs_num.cmp_mag(&rhs_num) {
                 std::cmp::Ordering::Equal => Self {
                     neg: false,
                     num: BigNat::zero(),
@@ -281,24 +321,24 @@ impl ExactRational {
                     num: rhs_num.sub_ge(&lhs_num),
                     den,
                 },
-            }
+            })
         }
     }
 
-    fn mul(&self, other: &Self) -> Self {
-        let num = self.num.mul(&other.num);
+    fn mul(&self, other: &Self) -> Result<Self, String> {
+        let num = self.num.mul(&other.num)?;
         if num.is_zero() {
-            Self {
+            Ok(Self {
                 neg: false,
                 num,
                 den: BigNat::one(),
-            }
+            })
         } else {
-            Self {
+            Ok(Self {
                 neg: self.neg ^ other.neg,
                 num,
-                den: self.den.mul(&other.den),
-            }
+                den: self.den.mul(&other.den)?,
+            })
         }
     }
 
@@ -311,7 +351,7 @@ impl ExactRational {
             num: other.den.clone(),
             den: other.num.clone(),
         };
-        Ok(self.mul(&inv))
+        self.mul(&inv)
     }
 
     fn pow_i32(&self, exp: i32) -> Result<Self, String> {
@@ -332,24 +372,18 @@ impl ExactRational {
         } else {
             (&self.den, &self.num)
         };
-        let num = base_num.pow(abs_exp);
-        let den = base_den.pow(abs_exp);
+        let num = base_num.pow(abs_exp)?;
+        let den = base_den.pow(abs_exp)?;
         let neg = self.neg && (abs_exp & 1 == 1) && !num.is_zero();
         Ok(Self { neg, num, den })
     }
 }
 
-/// Validated exact positive rational constant (no floating-point approximation).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PositiveRational {
-    _inner: ExactRational,
-}
-
+pub struct PositiveRational { _inner: ExactRational }
 impl PositiveRational {
     /// Returns `true` iff this positive rational is strictly less than `1` (`0 < x < 1`).
-    pub fn is_strictly_less_than_one(&self) -> bool {
-        self._inner.is_strictly_less_than_one()
-    }
+    pub fn is_strictly_less_than_one(&self) -> bool { self._inner.is_strictly_less_than_one() }
 }
 
 /// Evaluate a constant expression as an exact positive rational (for `@correctness(delta = ...)`).
@@ -361,12 +395,23 @@ pub fn eval_positive_rational(expr: &Expr) -> Result<PositiveRational, String> {
     Ok(PositiveRational { _inner: val })
 }
 
+/// Evaluate a constant expression as an exact rational decimal string pair `(num, den)`.
+pub(crate) fn eval_exact_rational_strings(expr: &Expr) -> Result<(String, String), String> {
+    let rat = eval_exact_rational(expr)?;
+    let num_s = if rat.neg {
+        format!("-{}", rat.num.to_decimal_string())
+    } else {
+        rat.num.to_decimal_string()
+    };
+    Ok((num_s, rat.den.to_decimal_string()))
+}
+
 fn eval_exact_rational(expr: &Expr) -> Result<ExactRational, String> {
     match expr {
         Expr::Int(n) => Ok(ExactRational::from_i128(*n)),
         Expr::BigInt(raw) => {
             let num = BigNat::parse_str(raw)
-                .ok_or_else(|| format!("invalid integer literal '{raw}'"))?;
+                .ok_or_else(|| format!("invalid or oversized integer literal '{raw}'"))?;
             Ok(ExactRational {
                 neg: false,
                 num,
@@ -381,10 +426,10 @@ fn eval_exact_rational(expr: &Expr) -> Result<ExactRational, String> {
             expr,
         } => Ok(eval_exact_rational(&expr.node)?.negate()),
         Expr::Binary { op, lhs, rhs } => match op {
-            BinOp::Add => Ok(eval_exact_rational(&lhs.node)?.add(&eval_exact_rational(&rhs.node)?)),
-            BinOp::Sub => Ok(eval_exact_rational(&lhs.node)?
-                .add(&eval_exact_rational(&rhs.node)?.negate())),
-            BinOp::Mul => Ok(eval_exact_rational(&lhs.node)?.mul(&eval_exact_rational(&rhs.node)?)),
+            BinOp::Add => eval_exact_rational(&lhs.node)?.add(&eval_exact_rational(&rhs.node)?),
+            BinOp::Sub => eval_exact_rational(&lhs.node)?
+                .add(&eval_exact_rational(&rhs.node)?.negate()),
+            BinOp::Mul => eval_exact_rational(&lhs.node)?.mul(&eval_exact_rational(&rhs.node)?),
             BinOp::Div => eval_exact_rational(&lhs.node)?.div(&eval_exact_rational(&rhs.node)?),
             BinOp::Pow => {
                 let base = eval_exact_rational(&lhs.node)?;

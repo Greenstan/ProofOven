@@ -258,7 +258,9 @@ pub(super) fn validate_mac_reduction(
                     collect_pattern_idents(p, out);
                 }
             }
-            Pattern::Index { base, .. } | Pattern::Field { base, .. } => {
+            Pattern::Index { base, .. }
+            | Pattern::Field { base, .. }
+            | Pattern::Place { root: base, .. } => {
                 out.push(base.clone());
             }
             Pattern::Wildcard | Pattern::Literal(_) => {}

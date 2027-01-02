@@ -333,23 +333,7 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         let line = self.line;
         let col = self.col;
-        let prev_ends_expr = matches!(
-            self.tokens.last().map(|t| &t.kind),
-            Some(
-                TokenKind::Ident(_)
-                    | TokenKind::Int { .. }
-                    | TokenKind::Float { .. }
-                    | TokenKind::Str(_)
-                    | TokenKind::HexBytes(_)
-                    | TokenKind::True
-                    | TokenKind::False
-                    | TokenKind::RParen
-                    | TokenKind::RBracket
-                    | TokenKind::RBrace
-                    | TokenKind::Forall
-                    | TokenKind::Exists
-            )
-        );
+        let prev_ends_expr = self.tokens.last().is_some_and(|t| t.kind.ends_expr());
         if !prev_ends_expr && self.peek_byte(1).is_some_and(|b| b.is_ascii_digit()) {
             self.advance_n(1); // leading '.'
             let fstart = self.pos;

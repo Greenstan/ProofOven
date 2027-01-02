@@ -13,7 +13,7 @@ pub fn render_stmt_cryptocode(stmt: &Stmt, depth: usize) -> Vec<String> {
                 render_expr(&value.node)
             )]
         }
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, dist, .. } => {
             vec![format!(
                 r"{ind}{} \sample {}",
                 render_pattern(pattern),

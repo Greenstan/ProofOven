@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proofoven_syntax::{Attr, CallArg, Expr, Span, Spanned, TopDecl};
 
@@ -22,20 +22,88 @@ pub fn check_attributes(
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     let mut seen_spans: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut scheme_method_roles: BTreeMap<(usize, usize), &str> = BTreeMap::new();
+    for scheme in &ir.schemes {
+        for method in &scheme.methods {
+            if !method.is_alias && method.alias_target.is_none() {
+                if let Some(role) = method.role_key.as_deref() {
+                    scheme_method_roles.insert((method.span.start, method.span.end), role);
+                }
+            }
+        }
+    }
 
     for decl in decls {
+        for param in decl_params(&decl.node) {
+            let mut seen_names: BTreeSet<&str> = BTreeSet::new();
+            let mut seen_groups: BTreeSet<&'static str> = BTreeSet::new();
+            for attr in &param.attrs {
+                seen_spans.insert((attr.span.start, attr.span.end));
+                validate_attr(attr, AttrTarget::PARAM, "param", diags);
+                check_attr_conflicts(attr, &mut seen_names, &mut seen_groups, None, None, diags);
+            }
+        }
         let Some((attrs, target, target_label)) = decl_attrs_and_target(&decl.node) else {
             continue;
         };
+        let (role_params, scheme_role): (Option<&[proofoven_syntax::Param]>, Option<&str>) =
+            match &decl.node {
+                TopDecl::Fn { params, .. } => (
+                    Some(params.as_slice()),
+                    scheme_method_roles
+                        .get(&(decl.span.start, decl.span.end))
+                        .copied(),
+                ),
+                TopDecl::Oracle { params, .. } => (Some(params.as_slice()), None),
+                _ => (None, None),
+            };
+        let mut seen_names: BTreeSet<&str> = BTreeSet::new();
+        let mut seen_groups: BTreeSet<&'static str> = BTreeSet::new();
         for attr in attrs {
             seen_spans.insert((attr.span.start, attr.span.end));
             validate_attr(attr, target, target_label, diags);
+            check_attr_conflicts(
+                attr,
+                &mut seen_names,
+                &mut seen_groups,
+                role_params,
+                scheme_role,
+                diags,
+            );
         }
     }
 
     // Validate leading `@allow(...)` / `[allow(...)]` attributes that precede AST nodes
     // without an `attrs` field (`level`, `import`, `const`, `field`, `secparam`, `type`).
     validate_unattached_allow_attrs(&ir.ast.source, &seen_spans, diags);
+}
+
+fn decl_params(decl: &TopDecl) -> Vec<&proofoven_syntax::Param> {
+    match decl {
+        TopDecl::Module { params, .. }
+        | TopDecl::TypeAlias { params, .. }
+        | TopDecl::Algebra { params, .. }
+        | TopDecl::Scheme { params, .. }
+        | TopDecl::Oracle { params, .. }
+        | TopDecl::Assumption { params, .. }
+        | TopDecl::Reduction { params, .. }
+        | TopDecl::Functionality { params, .. }
+        | TopDecl::Protocol { params, .. }
+        | TopDecl::Game { params, .. }
+        | TopDecl::Fn { params, .. }
+        | TopDecl::Sketch { params, .. }
+        | TopDecl::Lemma { params, .. }
+        | TopDecl::Theorem { params, .. } => params.iter().collect(),
+        TopDecl::SBox { param, .. } => vec![param],
+        TopDecl::Stub { params, constraints, .. } => params
+            .iter()
+            .chain(constraints.laws.iter().flat_map(|l| l.params.iter()))
+            .collect(),
+        TopDecl::ZkTx { public_params, private_params, .. } => {
+            public_params.iter().chain(private_params.iter()).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn decl_attrs_and_target(decl: &TopDecl) -> Option<(&[Attr], AttrTarget, &'static str)> {
@@ -79,6 +147,162 @@ fn decl_attrs_and_target(decl: &TopDecl) -> Option<(&[Attr], AttrTarget, &'stati
         TopDecl::Lemma { attrs, .. } => Some((attrs, AttrTarget::LEMMA, "lemma")),
         TopDecl::Theorem { attrs, .. } => Some((attrs, AttrTarget::THEOREM, "theorem")),
     }
+}
+
+fn attr_canonical_group(name: &str) -> Option<&'static str> {
+    match name {
+        "allow" => None,
+        "constant_time" | "ct" => Some("constant_time"),
+        "max_concurrency" | "concurrency" | "parallel_sessions" => Some("max_concurrency"),
+        "concurrent" | "ros_exposed" => Some("concurrent"),
+        "sequential" | "single_session" => Some("sequential"),
+        "circuit" | "zk" | "zk_circuit" => Some("circuit"),
+        "secret" => Some("secret"),
+        "device" => Some("device"),
+        "latex" => Some("latex"),
+        "r1cs" => Some("r1cs"),
+        "plonk" => Some("plonk"),
+        "ddt" => Some("ddt"),
+        "lat" => Some("lat"),
+        "seed" => Some("seed"),
+        "one_way" => Some("one_way"),
+        "roles" => Some("roles"),
+        "correctness" => Some("correctness"),
+        "auto_test" => Some("auto_test"),
+        "no_auto_test" => Some("no_auto_test"),
+        "inverse" => Some("inverse"),
+        _ => None,
+    }
+}
+
+fn check_attr_conflicts<'a>(
+    attr: &'a Attr,
+    seen_names: &mut BTreeSet<&'a str>,
+    seen_groups: &mut BTreeSet<&'static str>,
+    fn_params: Option<&[proofoven_syntax::Param]>,
+    scheme_role: Option<&str>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let Some(group) = attr_canonical_group(&attr.name) else {
+        return;
+    };
+    if !seen_names.insert(attr.name.as_str()) {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_ATTR_INVALID_ARG",
+                OvenVerdict::Raw,
+                attr.span,
+                format!("duplicate attribute '@{}' on the same declaration", attr.name),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!("Remove the duplicate '@{}'.", attr.name)),
+        );
+        return;
+    }
+    seen_groups.insert(group);
+    const CONFLICTS: &[(&str, &str)] = &[
+        ("auto_test", "no_auto_test"),
+        ("concurrent", "sequential"),
+        ("one_way", "inverse"),
+    ];
+    for &(a, b) in CONFLICTS {
+        let other = if group == a {
+            Some(b)
+        } else if group == b {
+            Some(a)
+        } else {
+            None
+        };
+        if let Some(conflict) = other {
+            if seen_groups.contains(conflict) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_ATTR_INVALID_ARG",
+                        OvenVerdict::Raw,
+                        attr.span,
+                        format!(
+                            "contradictory attributes '@{}' and '@{conflict}' cannot appear on the same declaration",
+                            attr.name
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Remove either '@{}' or '@{conflict}'.",
+                        attr.name
+                    )),
+                );
+            }
+        }
+    }
+    if attr.name == "roles" {
+        if let Some(params) = fn_params {
+            let param_names: BTreeSet<&str> = params.iter().map(|p| p.name.as_str()).collect();
+            for arg in &attr.args {
+                let Some(key) = arg.name.as_deref() else {
+                    continue;
+                };
+                // On free functions, output-role keys (`ct`, `tag`, `sig`, `pk`, `sk`, `ss`)
+                // name return positions; inside `scheme` methods, validate keys that occupy
+                // input parameter positions for the method's canonical role (`ir.schemes`).
+                if !is_role_param_key(key, scheme_role) {
+                    continue;
+                }
+                match &arg.value.node {
+                    Expr::Str(p) if !p.is_empty() && !param_names.contains(p.as_str()) => {
+                        emit_unknown_role_param(key, p, arg.value.span, diags);
+                    }
+                    Expr::List(elems) => {
+                        for e in elems {
+                            if let Expr::Str(p) = &e.node {
+                                if !p.is_empty() && !param_names.contains(p.as_str()) {
+                                    emit_unknown_role_param(key, p, e.span, diags);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn is_role_param_key(key: &str, scheme_role: Option<&str>) -> bool {
+    if matches!(key, "msg" | "key" | "nonce" | "iv" | "aad" | "pad") {
+        return true;
+    }
+    match scheme_role {
+        Some("encrypt" | "encapsulate") => key == "pk",
+        Some("decrypt") => matches!(key, "sk" | "ct" | "tag"),
+        Some("decapsulate") => matches!(key, "sk" | "ct"),
+        Some("sign") => key == "sk",
+        Some("verify") => matches!(key, "pk" | "sig" | "tag" | "ct"),
+        Some("open") => matches!(key, "ct" | "tag"),
+        Some("decode") => key == "ct",
+        _ => false,
+    }
+}
+
+fn emit_unknown_role_param(
+    role_key: &str,
+    param_name: &str,
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    diags.push(
+        DiagnosticEnvelope::error(
+            "E_ATTR_INVALID_ARG",
+            OvenVerdict::Raw,
+            span,
+            format!(
+                "@roles({role_key} = \"{param_name}\") references unknown parameter '{param_name}'"
+            ),
+        )
+        .with_cause(BurnCause::SyntaxOrTypeError)
+        .with_repair(format!(
+            "Replace '{param_name}' with one of the function's declared parameter names."
+        )),
+    );
 }
 
 fn validate_attr(

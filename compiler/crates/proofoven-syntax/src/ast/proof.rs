@@ -204,6 +204,29 @@ pub fn parse_threat_models(threat: &str) -> Vec<IdealizedModel> {
     let mut i = 0usize;
 
     while i < len {
+        // Skip quoted strings (e.g. `label "in ROM(H)"`) so free-form labels never inject models.
+        if bytes[i] == b'"' {
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < len {
+                if bytes[j] == b'\\' && j + 1 < len {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == b'"' {
+                    j += 1;
+                    closed = true;
+                    break;
+                }
+                j += 1;
+            }
+            if closed {
+                i = j;
+                continue;
+            }
+            // Unclosed quote: stop scanning gracefully instead of swallowing to EOF.
+            break;
+        }
         // Match word boundary for QROM / ROM / AGM / GGM followed by optional spaces and `(`.
         let is_ident_start =
             bytes[i].is_ascii_alphabetic() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');

@@ -58,11 +58,11 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LBrace).is_some() {
             let prev = self.in_braced_block;
             self.in_braced_block = true;
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 parse_section(self, &mut private_params, &mut state, &mut requires);
                 while self.eat(&TokenKind::Semicolon).is_some() {}
-                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                if self.pos == before && !self.check(&TokenKind::RBrace) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
@@ -73,19 +73,20 @@ impl<'a> Parser<'a> {
             self.eat(&TokenKind::Newline);
             let indented = self.eat(&TokenKind::Indent).is_some();
             if indented {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                     let before = self.pos;
                     parse_section(self, &mut private_params, &mut state, &mut requires);
                     self.eat_stmt_end();
-                    if self.pos == before && !self.check(&TokenKind::Dedent) {
+                    if self.pos == before && !self.check(&TokenKind::Dedent) && !self.nesting_limit_hit {
                         self.advance();
                     }
                 }
                 self.eat(&TokenKind::Dedent);
             } else {
-                while self.check_kw("private")
-                    || self.check_kw("state")
-                    || self.check_kw("require")
+                while !self.nesting_limit_hit
+                    && (self.check_kw("private")
+                        || self.check_kw("state")
+                        || self.check_kw("require"))
                 {
                     let before = self.pos;
                     parse_section(self, &mut private_params, &mut state, &mut requires);
@@ -111,6 +112,15 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_game_decl(&mut self, attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
+        if !self.enter_nesting(start, "game declaration") {
+            return None;
+        }
+        let res = self.parse_game_decl_inner(attrs, start);
+        self.leave_nesting();
+        res
+    }
+
+    fn parse_game_decl_inner(&mut self, attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
         self.advance(); // 'game'
         let name = self.expect_ident("game name")?.node;
         let params = if self.check(&TokenKind::LParen) {
@@ -192,11 +202,11 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LBrace).is_some() {
             let prev = self.in_braced_block;
             self.in_braced_block = true;
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 parse_one(self, patches, body);
                 while self.eat(&TokenKind::Semicolon).is_some() {}
-                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                if self.pos == before && !self.check(&TokenKind::RBrace) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
@@ -209,18 +219,18 @@ impl<'a> Parser<'a> {
         }
         if self.eat(&TokenKind::Newline).is_some() {
             if self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                     let before = self.pos;
                     parse_one(self, patches, body);
                     self.eat_stmt_end();
-                    if self.pos == before && !self.check(&TokenKind::Dedent) {
+                    if self.pos == before && !self.check(&TokenKind::Dedent) && !self.nesting_limit_hit {
                         self.advance();
                     }
                 }
                 self.eat(&TokenKind::Dedent);
             }
         } else {
-            while !self.at_line_end() {
+            while !self.at_line_end() && !self.nesting_limit_hit {
                 let before = self.pos;
                 parse_one(self, patches, body);
                 if self.eat(&TokenKind::Semicolon).is_none() {
@@ -242,13 +252,13 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LBrace).is_some() {
             let prev = self.in_braced_block;
             self.in_braced_block = true;
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 if let Some(p) = self.parse_game_patch_item() {
                     items.push(p);
                 }
                 while self.eat(&TokenKind::Semicolon).is_some() {}
-                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                if self.pos == before && !self.check(&TokenKind::RBrace) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
@@ -260,23 +270,27 @@ impl<'a> Parser<'a> {
             return items;
         }
         if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
-            while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+            while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 if let Some(p) = self.parse_game_patch_item() {
                     items.push(p);
                 }
                 self.eat_stmt_end();
-                if self.pos == before && !self.check(&TokenKind::Dedent) {
+                if self.pos == before && !self.check(&TokenKind::Dedent) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
             self.eat(&TokenKind::Dedent);
         } else {
-            while !self.at_line_end() {
+            while !self.at_line_end() && !self.nesting_limit_hit {
+                let before = self.pos;
                 if let Some(p) = self.parse_game_patch_item() {
                     items.push(p);
                 }
                 if self.eat(&TokenKind::Semicolon).is_none() {
+                    break;
+                }
+                if self.pos == before {
                     break;
                 }
             }

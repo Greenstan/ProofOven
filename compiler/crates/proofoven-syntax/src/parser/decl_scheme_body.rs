@@ -9,7 +9,7 @@ impl<'a> Parser<'a> {
             let mut items = Vec::new();
             let prev = self.in_braced_block;
             self.in_braced_block = true;
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 while matches!(
                     self.peek().kind,
                     TokenKind::Newline | TokenKind::Semicolon | TokenKind::Indent | TokenKind::Dedent
@@ -49,7 +49,7 @@ impl<'a> Parser<'a> {
         }
 
         let mut items = Vec::new();
-        while !self.at_line_end() {
+        while !self.at_line_end() && !self.nesting_limit_hit {
             let before = self.pos;
             let errs_before = self.errors.len();
             if let Some(member) = self.parse_scheme_member() {
@@ -67,7 +67,7 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_indented_scheme_members(&mut self) -> Vec<Spanned<TopDecl>> {
         let mut items = Vec::new();
-        while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+        while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
             self.skip_newlines();
             if self.check(&TokenKind::Dedent) || self.is_eof() {
                 break;

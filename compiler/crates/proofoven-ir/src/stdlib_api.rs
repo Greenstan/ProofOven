@@ -607,7 +607,14 @@ pub fn lookup_deprecated_alias_path(path: &str) -> Option<&'static StdlibAliasIn
         if !alias.deprecated {
             continue;
         }
-        if path == alias.alias || path.ends_with(&format!(".{}", alias.alias)) {
+        if path == alias.alias {
+            return Some(alias);
+        }
+        // Only namespace-member aliases match as a dotted suffix (prevents global
+        // names like `append` / `ROM` from falsely matching `std.list.append` or `foo.ROM`).
+        if alias.kind == AliasKind::NamespaceMember
+            && path.ends_with(&format!(".{}", alias.alias))
+        {
             return Some(alias);
         }
         // Aliases may appear as the root of a longer namespace path, e.g.

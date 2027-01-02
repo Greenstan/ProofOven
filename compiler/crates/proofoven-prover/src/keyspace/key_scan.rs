@@ -155,7 +155,7 @@ fn visit_expr_keys(
             visit_expr_keys(&base.node, entropy, env, aliases, fn_defs, out);
             visit_expr_keys(&index.node, entropy, env, aliases, fn_defs, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             visit_expr_keys(&base.node, entropy, env, aliases, fn_defs, out);
             if let Some(s) = start {
                 visit_expr_keys(&s.node, entropy, env, aliases, fn_defs, out);
@@ -217,7 +217,7 @@ fn visit_stmt_keys(
                     0,
                 );
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 visit_expr_keys(&dist.node, entropy, env, aliases, fn_defs, out);
                 record_sample_pattern(pattern, &dist.node, env, "", next_sample_id, entropy);
             }

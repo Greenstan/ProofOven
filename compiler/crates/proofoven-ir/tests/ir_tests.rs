@@ -20,6 +20,7 @@ fn param(name: &str, ty: Option<TypeExpr>) -> Param {
         default: None,
         is_secparam: false,
         is_const: false,
+        attrs: Vec::new(),
     }
 }
 
@@ -184,6 +185,7 @@ fn stratified_lowering_and_effects() {
                                     party: "P".to_string(),
                                     body: vec![sp(Stmt::Sample {
                                         pattern: Pattern::Ident("r".to_string()),
+                                        ty: None,
                                         dist: ident("Z_q"),
                                     })],
                                 }),

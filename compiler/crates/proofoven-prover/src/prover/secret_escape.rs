@@ -126,7 +126,7 @@ impl<'a> ProofContext<'a> {
                 collect_pattern_idents(pattern, &mut bound);
                 local_bound.extend(bound);
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 self.check_expr_secret_escape(
                     &dist.node,
                     dist.span,

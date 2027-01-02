@@ -126,7 +126,7 @@ pub(super) fn collect_fn_returns(
                     depth,
                 );
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 record_sample_pattern(pattern, &dist.node, env, ns, next_sample_id, entropy);
             }
             Stmt::Return(Some(e)) => {

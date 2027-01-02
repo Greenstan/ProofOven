@@ -24,7 +24,7 @@ fn stmts_have_free_ident_inner(
                 bound.extend(ids);
                 h
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let h = pattern_has_free_ident(pattern, ident, bound)
                     || expr_has_free_ident(&dist.node, ident, bound);
                 let mut ids = Vec::new();
@@ -135,6 +135,15 @@ fn pattern_has_free_ident(pat: &Pattern, ident: &str, bound: &BTreeSet<String>) 
                 || expr_has_free_ident(&index.node, ident, bound)
         }
         Pattern::Field { base, .. } => base == ident && !bound.contains(ident),
+        Pattern::Place { root, steps } => {
+            (root == ident && !bound.contains(ident))
+                || steps.iter().any(|step| match step {
+                    proofoven_syntax::PlaceStep::Index(i) => {
+                        expr_has_free_ident(&i.node, ident, bound)
+                    }
+                    proofoven_syntax::PlaceStep::Field(_) => false,
+                })
+        }
         Pattern::Literal(e) => expr_has_free_ident(&e.node, ident, bound),
         Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
             ps.iter().any(|p| pattern_has_free_ident(p, ident, bound))
@@ -180,7 +189,7 @@ fn expr_has_free_ident(expr: &Expr, ident: &str, bound: &BTreeSet<String>) -> bo
             expr_has_free_ident(&base.node, ident, bound)
                 || expr_has_free_ident(&index.node, ident, bound)
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             expr_has_free_ident(&base.node, ident, bound)
                 || start
                     .as_ref()

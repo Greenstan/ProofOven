@@ -333,6 +333,7 @@ pub(super) fn probe_key_reuse_game(
             default: None,
             is_secparam: false,
             is_const: false,
+            attrs: Vec::new(),
         })
         .collect();
     let probe_fn = Spanned::new(

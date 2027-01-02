@@ -42,7 +42,9 @@ pub use types::{
     TestDef, ZkTxDef,
 };
 
-pub(crate) use assign::{LhsStep, assign_map_field, extract_nested_lhs_path};
+pub(crate) use assign::{
+    EvalLhsStep, LhsStep, assign_map_field, assign_nested_path, extract_nested_lhs_path,
+};
 pub(crate) use ops_arith::{eval_bin_add, eval_bin_mul, eval_bin_sub};
 pub(crate) use ops_bits::{
     eval_bin_bitand, eval_bin_bitor, eval_bin_clmul, eval_bin_xor, eval_unary_bitnot,

@@ -192,7 +192,7 @@ impl AnProtoFacts {
                 }
                 self.scan_expr_for_integrity(&value.node);
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let mut names = Vec::new();
                 collect_pattern_idents(pattern, &mut names);
                 for n in names {
@@ -327,7 +327,7 @@ impl AnProtoFacts {
                 self.scan_expr_for_integrity(&base.node);
                 self.scan_expr_for_integrity(&index.node);
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice { base, start, end, .. } => {
                 self.scan_expr_for_integrity(&base.node);
                 if let Some(s) = start {
                     self.scan_expr_for_integrity(&s.node);

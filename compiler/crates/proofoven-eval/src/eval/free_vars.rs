@@ -1,5 +1,5 @@
 use crate::value::Value;
-use proofoven_syntax::{Expr, LambdaBody, Param, Pattern, Spanned, Stmt};
+use proofoven_syntax::{Expr, LambdaBody, Param, Pattern, PlaceStep, Spanned, Stmt};
 use std::collections::BTreeSet;
 
 pub(super) fn is_static_global_binding(v: &Value) -> bool {
@@ -28,20 +28,44 @@ pub(super) fn collect_lambda_free_vars(body: &LambdaBody, params: &[Param], out:
     }
 }
 
+fn collect_pattern_idents(pattern: &Pattern, bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+    match pattern {
+        Pattern::Index { base, index } => {
+            if !bound.contains(base) {
+                out.insert(base.clone());
+            }
+            collect_expr_idents(&index.node, bound, out);
+        }
+        Pattern::Field { base, .. } => {
+            if !bound.contains(base) {
+                out.insert(base.clone());
+            }
+        }
+        Pattern::Place { root, steps } => {
+            if !bound.contains(root) {
+                out.insert(root.clone());
+            }
+            for step in steps {
+                if let PlaceStep::Index(index) = step {
+                    collect_expr_idents(&index.node, bound, out);
+                }
+            }
+        }
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                collect_pattern_idents(p, bound, out);
+            }
+        }
+        Pattern::Literal(e) => collect_expr_idents(&e.node, bound, out),
+        Pattern::Ident(_) | Pattern::Wildcard => {}
+    }
+}
+
 fn collect_stmt_idents(stmt: &Stmt, bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
     match stmt {
         Stmt::Assign { value, pattern, .. } => {
             collect_expr_idents(&value.node, bound, out);
-            if let Pattern::Index { base, index } = pattern {
-                if !bound.contains(base) {
-                    out.insert(base.clone());
-                }
-                collect_expr_idents(&index.node, bound, out);
-            } else if let Pattern::Field { base, .. } = pattern {
-                if !bound.contains(base) {
-                    out.insert(base.clone());
-                }
-            }
+            collect_pattern_idents(pattern, bound, out);
         }
         Stmt::Sample { dist, .. } => collect_expr_idents(&dist.node, bound, out),
         Stmt::Recv { source, .. } => collect_expr_idents(&source.node, bound, out),
@@ -130,7 +154,9 @@ fn collect_expr_idents(expr: &Expr, bound: &BTreeSet<String>, out: &mut BTreeSet
             collect_expr_idents(&base.node, bound, out);
             collect_expr_idents(&index.node, bound, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_expr_idents(&base.node, bound, out);
             if let Some(s) = start {
                 collect_expr_idents(&s.node, bound, out);

@@ -116,6 +116,7 @@ fn validate_dem_ind_game(
             Stmt::Sample {
                 pattern: Pattern::Ident(v),
                 dist,
+                ..
             } => {
                 let bits = match &dist.node {
                     Expr::Call { callee, args, .. }

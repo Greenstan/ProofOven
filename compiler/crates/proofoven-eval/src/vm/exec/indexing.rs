@@ -1,9 +1,10 @@
 use super::VmState;
+use crate::eval::{assign_nested_path, EvalLhsStep, EvalSession};
 use crate::stdlib::{self, dist, math};
 use crate::value::Value;
 use crate::vm::builtin_dispatch::with_value_ref;
 use crate::vm::runtime_helpers::val_from_index;
-use crate::vm::types::VmVal;
+use crate::vm::types::{BytecodeChunk, VmPlaceStep, VmVal};
 use std::sync::Arc;
 
 #[inline]
@@ -448,6 +449,42 @@ pub(super) fn exec_index_set2_local(vm: &mut VmState, slot: u32, next_pc: usize)
             }
         },
         other => return Err(format!("cannot index-assign into {}", other.type_name())),
+    }
+    vm.pc = next_pc;
+    Ok(())
+}
+
+#[inline]
+pub(super) fn exec_place_set_local(
+    vm: &mut VmState,
+    session: &EvalSession,
+    cur_chunk: &BytecodeChunk,
+    slot: u32,
+    plan_idx: u32,
+    next_pc: usize,
+) -> Result<(), String> {
+    let plan = &cur_chunk.place_plans[plan_idx as usize];
+    let mut steps = Vec::with_capacity(plan.len());
+    for step in plan.iter().rev() {
+        match step {
+            VmPlaceStep::Index => {
+                steps.push(EvalLhsStep::Index(vm.pop_stack()?.into_value()));
+            }
+            VmPlaceStep::Field(field_idx) => {
+                steps.push(EvalLhsStep::Field(cur_chunk.names[*field_idx as usize].clone()));
+            }
+        }
+    }
+    steps.reverse();
+    let val = vm.pop_stack()?.into_value();
+    match &mut vm.locals[vm.local_base + slot as usize] {
+        VmVal::Shared(arc) => {
+            assign_nested_path(Arc::make_mut(arc), &steps, val, &session.structs)?;
+        }
+        VmVal::Uninit => return Err("undefined variable".to_string()),
+        other => {
+            return Err(format!("cannot assign nested place on {}", other.type_name()));
+        }
     }
     vm.pc = next_pc;
     Ok(())

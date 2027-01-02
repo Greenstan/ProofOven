@@ -211,7 +211,9 @@ impl<'a> ProofContext<'a> {
                 self.validate_proof_expr(&base.node, base.span, local_bound, diags);
                 self.validate_proof_expr(&index.node, index.span, local_bound, diags);
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice {
+                base, start, end, ..
+            } => {
                 self.validate_proof_expr(&base.node, base.span, local_bound, diags);
                 if let Some(s) = start {
                     self.validate_proof_expr(&s.node, s.span, local_bound, diags);

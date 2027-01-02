@@ -1,4 +1,4 @@
-use proofoven_syntax::{CallArg, Expr, LambdaBody, Pattern, Spanned, Stmt};
+use proofoven_syntax::{CallArg, Expr, LambdaBody, Pattern, PlaceStep, Spanned, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::assumptions::ident_expr;
@@ -44,12 +44,17 @@ pub(super) fn rename_syntax_pattern_mode(
                 index: Box::new(subst_syntax_expr(index, &subst_map)),
             }
         }
-        Pattern::Field { base, field } => {
-            let nb = env.get(base).cloned().unwrap_or_else(|| base.clone());
-            Pattern::Field {
-                base: nb,
-                field: field.clone(),
-            }
+        Pattern::Field { base, field } => Pattern::Field {
+            base: env.get(base).cloned().unwrap_or_else(|| base.clone()),
+            field: field.clone(),
+        },
+        Pattern::Place { root, steps } => {
+            let subst_map = env.iter().map(|(k, v)| (k.clone(), ident_expr(v))).collect();
+            let steps = steps.iter().map(|s| match s {
+                PlaceStep::Index(i) => PlaceStep::Index(Box::new(subst_syntax_expr(i, &subst_map))),
+                PlaceStep::Field(f) => PlaceStep::Field(f.clone()),
+            }).collect();
+            Pattern::Place { root: env.get(root).cloned().unwrap_or_else(|| root.clone()), steps }
         }
         Pattern::Literal(e) => {
             let subst_map: BTreeMap<String, Spanned<Expr>> = env
@@ -92,9 +97,13 @@ fn subst_syntax_pattern(pat: &Pattern, subst: &BTreeMap<String, Spanned<Expr>>) 
             args: args.iter().map(|p| subst_syntax_pattern(p, subst)).collect(),
         },
         Pattern::Ident(s) => Pattern::Ident(s.clone()),
-        Pattern::Field { base, field } => Pattern::Field {
-            base: base.clone(),
-            field: field.clone(),
+        Pattern::Field { base, field } => Pattern::Field { base: base.clone(), field: field.clone() },
+        Pattern::Place { root, steps } => Pattern::Place {
+            root: root.clone(),
+            steps: steps.iter().map(|s| match s {
+                PlaceStep::Index(i) => PlaceStep::Index(Box::new(subst_syntax_expr(i, subst))),
+                PlaceStep::Field(f) => PlaceStep::Field(f.clone()),
+            }).collect(),
         },
         Pattern::Wildcard => Pattern::Wildcard,
     }
@@ -158,12 +167,11 @@ pub(super) fn subst_syntax_expr(expr: &Spanned<Expr>, subst: &BTreeMap<String, S
                 index: Box::new(subst_syntax_expr(index, subst)),
             }
         }
-        Expr::Slice { base, start, end } => Expr::Slice {
+        Expr::Slice { base, start, end, inclusive } => Expr::Slice {
             base: Box::new(subst_syntax_expr(base, subst)),
-            start: start
-                .as_ref()
-                .map(|s| Box::new(subst_syntax_expr(s, subst))),
+            start: start.as_ref().map(|s| Box::new(subst_syntax_expr(s, subst))),
             end: end.as_ref().map(|e| Box::new(subst_syntax_expr(e, subst))),
+            inclusive: *inclusive,
         },
         Expr::Range {
             start,
@@ -320,28 +328,17 @@ pub(super) fn subst_syntax_stmts(
                     value: new_val,
                 }
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, ty, dist } => {
                 let new_pat = subst_syntax_pattern(pattern, subst);
                 let new_dist = subst_syntax_expr(dist, subst);
                 remove_pattern_from_subst(pattern, subst);
-                Stmt::Sample {
-                    pattern: new_pat,
-                    dist: new_dist,
-                }
+                Stmt::Sample { pattern: new_pat, ty: ty.clone(), dist: new_dist }
             }
-            Stmt::Recv {
-                pattern,
-                source,
-                from_recv,
-            } => {
+            Stmt::Recv { pattern, ty, source, from_recv } => {
                 let new_pat = subst_syntax_pattern(pattern, subst);
                 let new_src = subst_syntax_expr(source, subst);
                 remove_pattern_from_subst(pattern, subst);
-                Stmt::Recv {
-                    pattern: new_pat,
-                    source: new_src,
-                    from_recv: *from_recv,
-                }
+                Stmt::Recv { pattern: new_pat, ty: ty.clone(), source: new_src, from_recv: *from_recv }
             }
             Stmt::Return(e) => Stmt::Return(e.as_ref().map(|ex| subst_syntax_expr(ex, subst))),
             Stmt::Output(e) => Stmt::Output(subst_syntax_expr(e, subst)),

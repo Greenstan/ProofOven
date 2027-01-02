@@ -306,7 +306,7 @@ fn sample_dist_entropy_bits(expr: &Expr) -> Option<f64> {
 fn collect_samples_in_stmts(stmts: &[Spanned<Stmt>], out: &mut Vec<(String, f64, Span)>) {
     for st in stmts {
         match &st.node {
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 if let (Pattern::Ident(var), Some(bits)) =
                     (pattern, sample_dist_entropy_bits(&dist.node))
                 {

@@ -1,7 +1,9 @@
 //! Span-free canonical AST equality for assumptions, types, patterns, and expressions.
 
 use super::stmt_eq::stmts_eq_ignore_span;
-use proofoven_syntax::{CallArg, Expr, LambdaBody, Param, Pattern, Spanned, TypeArg, TypeExpr};
+use proofoven_syntax::{
+    CallArg, Expr, LambdaBody, Param, Pattern, PlaceStep, Spanned, TypeArg, TypeExpr,
+};
 
 pub(crate) fn normalize_assumption_name(raw: &str) -> String {
     raw.split('(')
@@ -156,6 +158,26 @@ pub(crate) fn pattern_eq_ignore_span(a: &Pattern, b: &Pattern) -> bool {
                 field: f2,
             },
         ) => b1 == b2 && f1 == f2,
+        (
+            Pattern::Place {
+                root: r1,
+                steps: s1,
+            },
+            Pattern::Place {
+                root: r2,
+                steps: s2,
+            },
+        ) => {
+            r1 == r2
+                && s1.len() == s2.len()
+                && s1.iter().zip(s2.iter()).all(|(x, y)| match (x, y) {
+                    (PlaceStep::Index(i1), PlaceStep::Index(i2)) => {
+                        expr_eq_ignore_span(&i1.node, &i2.node)
+                    }
+                    (PlaceStep::Field(f1), PlaceStep::Field(f2)) => f1 == f2,
+                    _ => false,
+                })
+        }
         (Pattern::Literal(e1), Pattern::Literal(e2)) => expr_eq_ignore_span(&e1.node, &e2.node),
         (
             Pattern::Constructor { name: n1, args: a1 },
@@ -280,14 +302,17 @@ pub(crate) fn expr_eq_ignore_span(a: &Expr, b: &Expr) -> bool {
                 base: b1,
                 start: s1,
                 end: e1,
+                inclusive: i1,
             },
             Expr::Slice {
                 base: b2,
                 start: s2,
                 end: e2,
+                inclusive: i2,
             },
         ) => {
-            expr_eq_ignore_span(&b1.node, &b2.node)
+            i1 == i2
+                && expr_eq_ignore_span(&b1.node, &b2.node)
                 && opt_spanned_expr_eq(s1, s2)
                 && opt_spanned_expr_eq(e1, e2)
         }

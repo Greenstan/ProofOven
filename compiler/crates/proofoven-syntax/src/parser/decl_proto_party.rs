@@ -16,7 +16,7 @@ impl<'a> Parser<'a> {
         let mut stmts = Vec::new();
         if self.eat(&TokenKind::Newline).is_some() {
             if self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                     let before = self.pos;
                     let errs_before = self.errors.len();
                     if let Some(s) = self.parse_stmt() {
@@ -25,7 +25,7 @@ impl<'a> Parser<'a> {
                     } else {
                         self.eat_stmt_end();
                     }
-                    if self.pos == before && !self.check(&TokenKind::Dedent) {
+                    if self.pos == before && !self.check(&TokenKind::Dedent) && !self.nesting_limit_hit {
                         self.advance();
                     }
                 }
@@ -34,7 +34,7 @@ impl<'a> Parser<'a> {
             return stmts;
         }
         // Inline first line statements separated by `;`.
-        while !self.at_line_end() {
+        while !self.at_line_end() && !self.nesting_limit_hit {
             let before = self.pos;
             let errs_before = self.errors.len();
             if let Some(s) = self.parse_stmt() {
@@ -53,7 +53,7 @@ impl<'a> Parser<'a> {
         {
             self.advance(); // Newline
             self.advance(); // Indent
-            while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+            while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 let errs_before = self.errors.len();
                 if let Some(s) = self.parse_stmt() {
@@ -62,7 +62,7 @@ impl<'a> Parser<'a> {
                 } else {
                     self.eat_stmt_end();
                 }
-                if self.pos == before && !self.check(&TokenKind::Dedent) {
+                if self.pos == before && !self.check(&TokenKind::Dedent) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
@@ -328,7 +328,9 @@ impl<'a> Parser<'a> {
         let mut out = Vec::new();
         if self.eat(&TokenKind::Newline).is_some() {
             if self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
+                    let before = self.pos;
+                    let errs_before = self.errors.len();
                     if let Some(k) = self.expect_ident("state field name") {
                         self.expect(TokenKind::Eq, "'='");
                         let v = self.parse_expr();
@@ -338,12 +340,22 @@ impl<'a> Parser<'a> {
                     }
                     self.eat(&TokenKind::Comma);
                     self.eat_stmt_end();
+                    if self.pos == before && !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                        let tok = self.advance();
+                        if self.errors.len() == errs_before {
+                            self.error_at(
+                                tok.span,
+                                format!("unexpected token {}", tok.kind.describe()),
+                                None,
+                            );
+                        }
+                    }
                 }
                 self.eat(&TokenKind::Dedent);
             }
             return out;
         }
-        while !self.at_line_end() {
+        while !self.at_line_end() && !self.nesting_limit_hit {
             if let Some(k) = self.expect_ident("state field name") {
                 self.expect(TokenKind::Eq, "'='");
                 let v = self.parse_expr();

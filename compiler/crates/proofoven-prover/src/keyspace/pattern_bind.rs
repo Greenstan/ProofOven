@@ -132,7 +132,7 @@ pub(super) fn bind_match_pattern_from_val(
                 }
             }
         }
-        Pattern::Index { .. } | Pattern::Field { .. } => {}
+        Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Place { .. } => {}
     }
 }
 

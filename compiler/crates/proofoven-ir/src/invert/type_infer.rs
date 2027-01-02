@@ -67,12 +67,35 @@ impl<'a> Deriver<'a> {
                     }
                 }
                 if (last == "Z" || last == "F") && args.len() == 1 {
-                    if let TypeArg::Expr(e) = &args[0] {
-                        if let Expr::Int(n) = &e.node {
-                            if *n > 0 {
-                                return TyKind::Ring(BigInt::from(*n));
+                    match &args[0] {
+                        TypeArg::Expr(e) => {
+                            if let Some(n) = self.eval_const_i128(e) {
+                                if n > 0 {
+                                    return TyKind::Ring(BigInt::from(n));
+                                }
+                            } else if let Expr::Ident(cname) = &e.node {
+                                if let Some(cval) = self.ctx.consts.get(cname) {
+                                    if let Some(big) = self.eval_const_bigint(cval) {
+                                        if big > BigInt::from(0) {
+                                            return TyKind::Ring(big);
+                                        }
+                                    }
+                                }
                             }
                         }
+                        TypeArg::Type(TypeExpr::Named { path: apath, args: aargs })
+                            if aargs.is_empty() && apath.len() == 1 =>
+                        {
+                            let cname = &apath[0];
+                            if let Some(cval) = self.ctx.consts.get(cname) {
+                                if let Some(big) = self.eval_const_bigint(cval) {
+                                    if big > BigInt::from(0) {
+                                        return TyKind::Ring(big);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 if last == "GF" && !args.is_empty() {
@@ -365,16 +388,48 @@ impl<'a> Deriver<'a> {
                 }
             }
             Expr::Ident(n) => self
-                .ctx
-                .consts
+                .local_consts
                 .get(n)
+                .or_else(|| self.ctx.consts.get(n))
                 .and_then(|e| self.eval_const_i128_depth(e, depth + 1)),
             _ => None,
         }
     }
 
     pub(super) fn eval_const_bigint(&self, expr: &Spanned<Expr>) -> Option<BigInt> {
-        self.eval_const_i128(expr).map(BigInt::from)
+        self.eval_const_bigint_depth(expr, 0)
+    }
+
+    fn eval_const_bigint_depth(&self, expr: &Spanned<Expr>, depth: usize) -> Option<BigInt> {
+        if depth > 16 {
+            return None;
+        }
+        self.eval_const_i128_depth(expr, depth)
+            .map(BigInt::from)
+            .or_else(|| match &expr.node {
+                Expr::BigInt(raw) => {
+                    let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
+                    if let Some(hex) = cleaned
+                        .strip_prefix("0x")
+                        .or_else(|| cleaned.strip_prefix("0X"))
+                    {
+                        BigInt::parse_bytes(hex.as_bytes(), 16)
+                    } else if let Some(bin) = cleaned
+                        .strip_prefix("0b")
+                        .or_else(|| cleaned.strip_prefix("0B"))
+                    {
+                        BigInt::parse_bytes(bin.as_bytes(), 2)
+                    } else {
+                        BigInt::parse_bytes(cleaned.as_bytes(), 10)
+                    }
+                }
+                Expr::Ident(n) => self
+                    .local_consts
+                    .get(n)
+                    .or_else(|| self.ctx.consts.get(n))
+                    .and_then(|e| self.eval_const_bigint_depth(e, depth + 1)),
+                _ => None,
+            })
     }
 
 }

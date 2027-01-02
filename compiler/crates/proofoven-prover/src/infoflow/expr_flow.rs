@@ -406,7 +406,9 @@ impl InfoFlowAnalyzer {
                 }
             }
 
-            Expr::Slice { base, start, end } => {
+            Expr::Slice {
+                base, start, end, ..
+            } => {
                 let mut acc = self.eval_expr_val(&base.node, env, pc).as_scalar();
                 if let Some(s) = start {
                     let sv = self.eval_expr_val(&s.node, env, pc).as_scalar();

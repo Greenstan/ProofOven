@@ -210,12 +210,22 @@ impl EvalSession {
         base: &Value,
         start: Option<i128>,
         end: Option<i128>,
+        inclusive: bool,
     ) -> Result<Value, ControlFlow> {
+        let bounds = |len: usize| -> (usize, usize) {
+            let len_i = len as i128;
+            let s = start.unwrap_or(0).clamp(0, len_i) as usize;
+            let raw_end = match (end, inclusive) {
+                (Some(n), true) => n.checked_add(1).unwrap_or(i128::MAX),
+                (Some(n), false) => n,
+                (None, _) => len_i,
+            };
+            let e = raw_end.clamp(0, len_i) as usize;
+            (s, e)
+        };
         match base {
             Value::List(xs) => {
-                let len = xs.len() as i128;
-                let s = start.unwrap_or(0).clamp(0, len) as usize;
-                let e = end.unwrap_or(len).clamp(0, len) as usize;
+                let (s, e) = bounds(xs.len());
                 Ok(Value::List(if s <= e {
                     xs[s..e].to_vec()
                 } else {
@@ -225,9 +235,7 @@ impl EvalSession {
             Value::Bytes(bs) => {
                 // EVL-10: `a[lo..hi]` is always byte/element slicing (no bit/byte heuristic).
                 // Use explicit `a[i : w]` bit-range syntax for bit slices.
-                let len = bs.len() as i128;
-                let s = start.unwrap_or(0).clamp(0, len) as usize;
-                let e = end.unwrap_or(len).clamp(0, len) as usize;
+                let (s, e) = bounds(bs.len());
                 Ok(Value::Bytes(if s <= e {
                     bs[s..e].to_vec()
                 } else {
@@ -236,9 +244,7 @@ impl EvalSession {
             }
             Value::Str(str_val) => {
                 let chars: Vec<char> = str_val.chars().collect();
-                let len = chars.len() as i128;
-                let s = start.unwrap_or(0).clamp(0, len) as usize;
-                let e = end.unwrap_or(len).clamp(0, len) as usize;
+                let (s, e) = bounds(chars.len());
                 Ok(Value::Str(if s <= e {
                     chars[s..e].iter().collect()
                 } else {

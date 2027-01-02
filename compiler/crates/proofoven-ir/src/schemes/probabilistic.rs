@@ -66,7 +66,7 @@ pub fn is_expr_probabilistic(expr: &Expr, probabilistic_fns: &BTreeSet<String>) 
             is_expr_probabilistic(&base.node, probabilistic_fns)
                 || is_expr_probabilistic(&index.node, probabilistic_fns)
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             is_expr_probabilistic(&base.node, probabilistic_fns)
                 || start
                     .as_ref()

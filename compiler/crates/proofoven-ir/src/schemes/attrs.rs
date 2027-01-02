@@ -2,7 +2,7 @@ use proofoven_syntax::lexer::{tokenize, TokenKind};
 use proofoven_syntax::{Attr, CallArg, Expr, UnaryOp};
 use std::collections::BTreeMap;
 
-use super::rational::eval_exact_rational;
+use crate::attrs::eval_exact_rational_strings;
 
 // ===========================================================================
 // 7. Attribute Parsing Helpers (`@roles`, `@allow`, `@auto_test`, `@correctness`)
@@ -123,13 +123,8 @@ pub(super) fn extract_correctness_delta(attrs: &[Attr]) -> Option<(String, Strin
                     }
                     _ => {}
                 }
-                if let Ok(rat) = eval_exact_rational(&arg.value.node) {
-                    let num_s = if rat.neg {
-                        format!("-{}", rat.num.to_decimal_string())
-                    } else {
-                        rat.num.to_decimal_string()
-                    };
-                    return Some((num_s, rat.den.to_decimal_string()));
+                if let Ok((num_s, den_s)) = eval_exact_rational_strings(&arg.value.node) {
+                    return Some((num_s, den_s));
                 }
             }
         }

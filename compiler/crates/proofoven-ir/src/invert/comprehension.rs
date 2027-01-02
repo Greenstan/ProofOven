@@ -126,6 +126,24 @@ impl<'a> Deriver<'a> {
                     if let Expr::Index { base, index } = &elem.node {
                         if matches!(&base.node, Expr::Ident(b) if b == base_var) {
                             let n = end as usize;
+                            let input_len = self.var_shapes.get(base_var).and_then(|s| match s {
+                                super::types::Shape::List(_, Some(l))
+                                | super::types::Shape::Bytes(Some(l)) => Some(*l),
+                                _ => None,
+                            }).or_else(|| self.var_types.get(base_var).and_then(|t| match t {
+                                TyKind::Array(_, Some(l)) => Some(*l),
+                                _ => None,
+                            }));
+                            if let Some(len) = input_len {
+                                if len != n {
+                                    return Err(NotInvertible::new(
+                                        format!(
+                                            "index permutation outputs {n} element(s) from input of length {len} (not bijective)"
+                                        ),
+                                        span,
+                                    ));
+                                }
+                            }
                             let mut mapping: Vec<Option<usize>> = vec![None; n];
                             let mut perm_vec: Vec<u64> = vec![0; n];
                             let mut ok = true;

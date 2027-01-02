@@ -86,7 +86,9 @@ pub(super) fn collect_pattern_names(pat: &Pattern, out: &mut Vec<String>) {
                 collect_pattern_names(p, out);
             }
         }
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } => out.push(base.clone()),
+        Pattern::Index { base, .. }
+        | Pattern::Field { base, .. }
+        | Pattern::Place { root: base, .. } => out.push(base.clone()),
         Pattern::Wildcard | Pattern::Literal(_) => {}
     }
 }
@@ -131,7 +133,9 @@ pub(super) fn collect_expr_refs(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_expr_refs(&base.node, out);
             collect_expr_refs(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_expr_refs(&base.node, out);
             if let Some(s) = start {
                 collect_expr_refs(&s.node, out);

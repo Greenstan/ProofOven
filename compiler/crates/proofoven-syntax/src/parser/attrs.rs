@@ -55,16 +55,13 @@ impl<'a> Parser<'a> {
             return true;
         }
         // Single whitespace-separated attribute like `Byte [constant_time]` or `Byte [device(gpu)]`.
-        if let Some(name) = first_ident {
-            if is_known_type_attr_name(name) {
-                if depth1_len == 1
-                    || (i >= 3
-                        && matches!(self.peek_at(2).kind, TokenKind::LParen)
-                        && matches!(self.peek_at(i - 1).kind, TokenKind::RParen))
-                {
-                    return true;
-                }
-            }
+        if first_ident.is_some()
+            && (depth1_len == 1
+                || (i >= 3
+                    && matches!(self.peek_at(2).kind, TokenKind::LParen)
+                    && matches!(self.peek_at(i - 1).kind, TokenKind::RParen)))
+        {
+            return true;
         }
         false
     }
@@ -117,8 +114,12 @@ impl<'a> Parser<'a> {
             return Vec::new();
         }
         let open_span = self.advance().span; // '['
+        if !self.enter_nesting(open_span, "attribute") {
+            return Vec::new();
+        }
         let mut attrs = Vec::new();
-        while !self.check(&TokenKind::RBracket) && !self.is_eof() {
+        while !self.check(&TokenKind::RBracket) && !self.is_eof() && !self.nesting_limit_hit {
+            let before = self.pos;
             let item_start = self.peek().span;
             let arg = self.parse_single_call_arg();
             let item_span = item_start.merge(self.prev_span());
@@ -168,11 +169,15 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Comma).is_none() {
                 break;
             }
+            if self.pos == before && !self.check(&TokenKind::RBracket) && !self.is_eof() {
+                self.advance();
+            }
         }
         let _close_span = self
             .expect(TokenKind::RBracket, "']'")
             .map(|t| t.span)
             .unwrap_or(open_span);
+        self.leave_nesting();
         attrs
     }
 
@@ -216,38 +221,4 @@ impl<'a> Parser<'a> {
 
 pub(super) fn is_file_allow_attr(attr: &Attr) -> bool {
     attr.name == "allow"
-}
-
-fn is_known_type_attr_name(name: &str) -> bool {
-    matches!(
-        name,
-        "constant_time"
-            | "ct"
-            | "secret"
-            | "ddt"
-            | "lat"
-            | "device"
-            | "allow"
-            | "latex"
-            | "circuit"
-            | "zk"
-            | "zk_circuit"
-            | "r1cs"
-            | "plonk"
-            | "max_concurrency"
-            | "concurrency"
-            | "parallel_sessions"
-            | "concurrent"
-            | "ros_exposed"
-            | "sequential"
-            | "single_session"
-            | "expected_iters"
-            | "one_way"
-            | "roles"
-            | "correctness"
-            | "auto_test"
-            | "no_auto_test"
-            | "inverse"
-            | "seed"
-    )
 }

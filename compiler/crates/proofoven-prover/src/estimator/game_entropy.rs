@@ -123,7 +123,7 @@ fn scan_assumption_game_samples(
 ) {
     for s in stmts {
         match &s.node {
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 // In an `Ideal` game, a uniformly sampled random output (e.g. Goldreich-Levin
                 // `bit <-$ Bits(1); return (F(pre), bit)`) that is returned bare and never fed
                 // into any primitive/operation is an idealized output domain, NOT a secret key.

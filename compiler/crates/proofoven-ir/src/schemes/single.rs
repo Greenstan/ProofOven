@@ -1,8 +1,9 @@
-use proofoven_syntax::{Attr, Span, Spanned, Stmt, TopDecl};
+use proofoven_syntax::{Attr, BinOp, Expr, Span, Spanned, Stmt, TopDecl, UnaryOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::attrs::has_attr;
 use crate::flow::ProgramFlowAnalysis;
+use crate::invert::{derive_inverse, DeriveContext};
 use crate::type_canon::{canonicalize_type, CanonType, TypeAliasTable};
 
 use super::analyze::{expr_fn_path, VisibleFn};
@@ -47,6 +48,7 @@ pub(super) fn analyze_single_scheme<'a>(
     visible_fns: &BTreeMap<String, VisibleFn<'a>>,
     prob_closure: &BTreeSet<String>,
     flow_analysis: &ProgramFlowAnalysis,
+    derive_ctx: &DeriveContext,
     inherited_allow_missing_inverse: bool,
 ) -> SchemeInfo {
     let visible_prob = build_visible_prob_set(prob_closure, qualified_name);
@@ -54,6 +56,8 @@ pub(super) fn analyze_single_scheme<'a>(
     // 1. Collect methods (`TopDecl::Fn` and `TopDecl::SchemeAlias`)
     let mut records: Vec<MethodRecord<'a>> = Vec::new();
     let mut by_role: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut alias_inv_targets: Vec<(String, String, Span)> = Vec::new();
+    let mut unresolved_role_aliases: Vec<(String, String, Span)> = Vec::new();
 
     for member in body {
         match &member.node {
@@ -161,6 +165,15 @@ pub(super) fn analyze_single_scheme<'a>(
                     });
                 } else {
                     let probabilistic = is_expr_probabilistic(&value.node, &visible_prob);
+                    if let Expr::Unary { op: UnaryOp::Inv, expr: inner } = &value.node {
+                        if let Some(target_path) = expr_fn_path(&inner.node) {
+                            alias_inv_targets.push((a_name.clone(), target_path, member.span));
+                        }
+                    } else if let Some(target_path) = expr_fn_path(&value.node) {
+                        if role_key.is_some() {
+                            unresolved_role_aliases.push((a_name.clone(), target_path, member.span));
+                        }
+                    }
                     records.push(MethodRecord {
                         info: SchemeMethodInfo {
                             name: a_name.clone(),
@@ -231,14 +244,21 @@ pub(super) fn analyze_single_scheme<'a>(
         .or_else(|| legacy_bounds.first().copied())
         .or(inferred_kind);
 
-    let applicable_notions = effective_kind
-        .map(|k| {
-            k.applicable_notions()
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect()
-        })
-        .unwrap_or_default();
+    let applicable_notions: Vec<String> = if !declared_kinds.is_empty() {
+        let mut notions: Vec<String> = Vec::new();
+        for &k in &declared_kinds {
+            for &n in k.applicable_notions() {
+                if !notions.iter().any(|existing| existing == n) {
+                    notions.push(n.to_string());
+                }
+            }
+        }
+        notions
+    } else {
+        effective_kind
+            .map(|k| k.applicable_notions().iter().map(|s| (*s).to_string()).collect())
+            .unwrap_or_default()
+    };
 
     let probabilistic_encrypt = by_role
         .get("encrypt")
@@ -259,6 +279,17 @@ pub(super) fn analyze_single_scheme<'a>(
             &by_role,
             &mut contract_diags,
         );
+        for (a_name, target_path, a_span) in &unresolved_role_aliases {
+            contract_diags.push(super::types::SchemeDiag {
+                code: "E_SCHEME_INVALID_MEMBER".to_string(),
+                is_error: true,
+                message: format!(
+                    "scheme '{name}': method alias `{a_name} = {target_path}` references an unresolved or non-function target"
+                ),
+                repair: format!("Point `{a_name}` to an in-scope function with the required `{a_name}` signature."),
+                span: *a_span,
+            });
+        }
     } else {
         check_inferred_missing_partners(
             name,
@@ -270,66 +301,161 @@ pub(super) fn analyze_single_scheme<'a>(
         );
     }
 
-    // Run role inference & partner contract checks for the effective kind.
-    let roles = match effective_kind {
-        Some(SchemeKind::SymEnc | SchemeKind::BlockCipher) => check_symenc_contract(
-            name,
-            strict_contract,
-            &records,
-            &by_role,
-            &mut contract_diags,
-        ),
-        Some(SchemeKind::PKE) => check_pke_contract(
-            name,
-            strict_contract,
-            &records,
-            &by_role,
-            &mut contract_diags,
-        ),
-        Some(SchemeKind::KEM) => check_kem_contract(
-            name,
-            strict_contract,
-            &records,
-            &by_role,
-            &mut contract_diags,
-        ),
-        Some(SchemeKind::Sig) => check_sig_contract(
-            name,
-            strict_contract,
-            &records,
-            &by_role,
-            &mut contract_diags,
-        ),
-        Some(SchemeKind::MAC) => check_mac_contract(
-            name,
-            strict_contract,
-            &records,
-            &by_role,
-            &mut contract_diags,
-        ),
-        Some(SchemeKind::Codec) => check_codec_contract(
-            name,
-            strict_contract,
-            &records,
-            &by_role,
-            &mut contract_diags,
-        ),
-        Some(SchemeKind::Hash) => check_hash_contract(
-            name,
-            strict_contract,
-            &records,
-            &by_role,
-            &mut contract_diags,
-        ),
-        Some(SchemeKind::Commitment) => check_commitment_contract(
-            name,
-            strict_contract,
-            &records,
-            &by_role,
-            &mut contract_diags,
-        ),
-        None => None,
+    // Run role inference & partner contract checks for EVERY declared kind (or effective kind).
+    let kinds_to_check: Vec<SchemeKind> = if !declared_kinds.is_empty() {
+        declared_kinds.clone()
+    } else if let Some(ek) = effective_kind {
+        vec![ek]
+    } else {
+        Vec::new()
     };
+    let mut roles: Option<super::types::InferredRoles> = None;
+    for kind in &kinds_to_check {
+        let next = match kind {
+            SchemeKind::SymEnc | SchemeKind::BlockCipher => check_symenc_contract(name, strict_contract, &records, &by_role, &mut contract_diags),
+            SchemeKind::PKE => check_pke_contract(name, strict_contract, &records, &by_role, &mut contract_diags),
+            SchemeKind::KEM => check_kem_contract(name, strict_contract, &records, &by_role, &mut contract_diags),
+            SchemeKind::Sig => check_sig_contract(name, strict_contract, &records, &by_role, &mut contract_diags),
+            SchemeKind::MAC => check_mac_contract(name, strict_contract, &records, &by_role, &mut contract_diags),
+            SchemeKind::Codec => check_codec_contract(name, strict_contract, &records, &by_role, &mut contract_diags),
+            SchemeKind::Hash => check_hash_contract(name, strict_contract, &records, &by_role, &mut contract_diags),
+            SchemeKind::Commitment => check_commitment_contract(name, strict_contract, &records, &by_role, &mut contract_diags),
+        };
+        if let Some(nr) = next {
+            match &mut roles {
+                None => roles = Some(nr),
+                Some(acc) => {
+                    if acc.msg.is_none() { acc.msg = nr.msg; }
+                    if acc.key.is_none() { acc.key = nr.key; }
+                    if acc.pk.is_none() { acc.pk = nr.pk; }
+                    if acc.sk.is_none() { acc.sk = nr.sk; }
+                    if acc.sig.is_none() { acc.sig = nr.sig; }
+                    if acc.tag.is_none() { acc.tag = nr.tag; }
+                    if acc.ss.is_none() { acc.ss = nr.ss; }
+                    if acc.nonce.is_none() { acc.nonce = nr.nonce; }
+                    if acc.iv.is_none() { acc.iv = nr.iv; }
+                    if acc.aad.is_none() { acc.aad = nr.aad; }
+                    for c in nr.ct { if !acc.ct.contains(&c) { acc.ct.push(c); } }
+                    for s in nr.shared { if !acc.shared.contains(&s) { acc.shared.push(s); } }
+                }
+            }
+        }
+    }
+
+    // DEEP-SYN-12: validate `is AEAD` contracts (nonce/IV, AAD, and auth tag capacity).
+    if is_aead && strict_contract {
+        if let (Some(&ei), Some(&di)) = (by_role.get("encrypt"), by_role.get("decrypt")) {
+            let (enc, dec) = (&records[ei], &records[di]);
+            if !enc.info.is_alias && !dec.info.is_alias {
+                if roles.as_ref().is_none_or(|r| r.nonce.is_none() && r.iv.is_none()) {
+                    contract_diags.push(super::types::SchemeDiag {
+                        code: "E_SCHEME_CONTRACT_MISSING_PARAM".to_string(),
+                        is_error: true,
+                        message: format!("scheme '{name}' declares `is AEAD` but lacks a nonce/IV parameter"),
+                        repair: "Add a shared `nonce` or `iv` parameter to both `encrypt` and `decrypt`.".to_string(),
+                        span: enc.info.span,
+                    });
+                }
+                if roles.as_ref().is_none_or(|r| r.aad.is_none()) {
+                    contract_diags.push(super::types::SchemeDiag {
+                        code: "E_SCHEME_CONTRACT_MISSING_PARAM".to_string(),
+                        is_error: true,
+                        message: format!("scheme '{name}' declares `is AEAD` but lacks an associated-data (`aad`/`ad`) parameter"),
+                        repair: "Add a shared `aad` (or `ad`) parameter to both `encrypt` and `decrypt`.".to_string(),
+                        span: enc.info.span,
+                    });
+                }
+                let msg_ty = roles
+                    .as_ref()
+                    .and_then(|r| r.msg.as_deref())
+                    .and_then(|mn| enc.info.params.iter().find(|p| p.name == mn))
+                    .map(|p| &p.canon_ty);
+                let has_tag_room = matches!(enc.info.canon_ret, CanonType::Any | CanonType::Bytes | CanonType::Tuple(_))
+                    || matches!(&enc.info.canon_ret, CanonType::Array(e, None) if e.is_byte_like());
+                if !has_tag_room && msg_ty == Some(&enc.info.canon_ret) {
+                    contract_diags.push(super::types::SchemeDiag {
+                        code: "E_SCHEME_CONTRACT_TYPE_MISMATCH".to_string(),
+                        is_error: true,
+                        message: format!(
+                            "scheme '{name}' declares `is AEAD` but `{}` returns `{}` matching plaintext width with no room for an authentication tag",
+                            enc.info.name, enc.info.canon_ret
+                        ),
+                        repair: "Return `(ct, tag)` or variable-length `Bytes` including an authentication tag.".to_string(),
+                        span: enc.info.span,
+                    });
+                }
+            }
+        }
+    }
+
+    // R3-INV-09: run static `derive_inverse` validation on scheme-member `decrypt = encrypt^-1` aliases.
+    for (alias_name, target_path, a_span) in &alias_inv_targets {
+        let fq_target = format!("{qualified_name}.{target_path}");
+        let Some(fd) = derive_ctx
+            .functions
+            .get(&fq_target)
+            .or_else(|| derive_ctx.functions.get(target_path))
+        else {
+            continue;
+        };
+        let target_rec = records.iter().find(|r| r.info.name == *target_path);
+        let wrt_cands: Vec<String> = if let Some(msg) = roles.as_ref().and_then(|r| r.msg.as_ref()) {
+            if fd.params.iter().any(|p| &p.name == msg) {
+                vec![msg.clone()]
+            } else {
+                fd.params.iter().map(|p| p.name.clone()).collect()
+            }
+        } else {
+            fd.params.iter().map(|p| p.name.clone()).collect()
+        };
+        let mut last_err = None;
+        let mut any_ok_or_deferred = wrt_cands.is_empty();
+        for wrt in &wrt_cands {
+            let pty = target_rec
+                .and_then(|r| r.info.params.iter().find(|p| &p.name == wrt))
+                .map(|p| &p.canon_ty);
+            let is_finite = pty.is_some_and(|t| match t {
+                CanonType::Byte | CanonType::Bool => true,
+                CanonType::Bits(Some(w)) | CanonType::Word(Some(w)) => *w <= 16,
+                CanonType::ZMod(crate::type_canon::ModSpec::Const(q)) => *q <= 65_536,
+                _ => false,
+            });
+            let is_legacy_int_mod = pty == Some(&CanonType::Int)
+                && fd.body.last().is_some_and(|s| matches!(
+                    &s.node,
+                    Stmt::Return(Some(e)) | Stmt::Expr(e)
+                        if matches!(&e.node, Expr::Binary { op: BinOp::Mod, lhs, .. }
+                            if matches!(lhs.node, Expr::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Xor, .. }))
+                ));
+            if is_finite || is_legacy_int_mod {
+                any_ok_or_deferred = true;
+                break;
+            }
+            match derive_inverse(fd, wrt, derive_ctx) {
+                Ok(_) => {
+                    any_ok_or_deferred = true;
+                    break;
+                }
+                Err(err) => last_err = Some(err),
+            }
+        }
+        if !any_ok_or_deferred {
+            if let Some(err) = last_err {
+                contract_diags.push(super::types::SchemeDiag {
+                    code: "E_NOT_INVERTIBLE".to_string(),
+                    is_error: true,
+                    message: format!(
+                        "scheme '{name}': alias `{alias_name} = {target_path}^-1` cannot be inverted by Tier C derivation: {}",
+                        err.reason
+                    ),
+                    repair: err.hint.unwrap_or_else(|| {
+                        format!("Rewrite `{target_path}` inside the reversible Tier C subset or implement `{alias_name}` explicitly.")
+                    }),
+                    span: *a_span,
+                });
+            }
+        }
+    }
 
     // 5. Body-level warnings (§4.3 — ALWAYS warnings, never errors)
     check_body_warnings(

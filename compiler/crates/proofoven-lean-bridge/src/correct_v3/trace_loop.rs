@@ -268,10 +268,16 @@ fn subst_expr_loop(e: &Spanned<Expr>, var: &str, val: i128) -> Spanned<Expr> {
             base: Box::new(subst_expr_loop(base, var, val)),
             index: Box::new(subst_expr_loop(index, var, val)),
         },
-        Expr::Slice { base, start, end } => Expr::Slice {
+        Expr::Slice {
+            base,
+            start,
+            end,
+            inclusive,
+        } => Expr::Slice {
             base: Box::new(subst_expr_loop(base, var, val)),
             start: start.as_ref().map(|x| Box::new(subst_expr_loop(x, var, val))),
             end: end.as_ref().map(|x| Box::new(subst_expr_loop(x, var, val))),
+            inclusive: *inclusive,
         },
         Expr::Range { start, end, inclusive } => Expr::Range {
             start: Box::new(subst_expr_loop(start, var, val)),
@@ -383,7 +389,9 @@ fn pattern_binds_name(p: &Pattern, name: &str) -> bool {
         Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
             ps.iter().any(|sub| pattern_binds_name(sub, name))
         }
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } => base == name,
+        Pattern::Index { base, .. }
+        | Pattern::Field { base, .. }
+        | Pattern::Place { root: base, .. } => base == name,
         Pattern::Wildcard | Pattern::Literal(_) => false,
     }
 }

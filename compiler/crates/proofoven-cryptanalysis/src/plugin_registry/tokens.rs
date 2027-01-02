@@ -103,6 +103,26 @@ fn collect_pattern_tokens(pat: &Pattern, out: &mut Vec<String>) {
             push_token(out, field);
             push_token(out, &format!("{base}.{field}"));
         }
+        Pattern::Place { root, steps } => {
+            push_token(out, root);
+            let mut dotted = Some(root.clone());
+            for step in steps {
+                match step {
+                    PlaceStep::Index(index) => {
+                        dotted = None;
+                        collect_expr_tokens(&index.node, out);
+                    }
+                    PlaceStep::Field(field) => {
+                        push_token(out, field);
+                        if let Some(prefix) = &mut dotted {
+                            prefix.push('.');
+                            prefix.push_str(field);
+                            push_token(out, prefix);
+                        }
+                    }
+                }
+            }
+        }
         Pattern::Literal(e) => collect_expr_tokens(&e.node, out),
         Pattern::Constructor { name, args } => {
             push_token(out, name);
@@ -167,7 +187,9 @@ pub(super) fn collect_expr_tokens(expr: &Expr, out: &mut Vec<String>) {
             collect_expr_tokens(&base.node, out);
             collect_expr_tokens(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_expr_tokens(&base.node, out);
             if let Some(s) = start {
                 collect_expr_tokens(&s.node, out);
@@ -259,12 +281,23 @@ pub(super) fn collect_stmt_tokens(stmt: &Stmt, out: &mut Vec<String>) {
             }
             collect_expr_tokens(&value.node, out);
         }
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, ty, dist } => {
             collect_pattern_tokens(pattern, out);
+            if let Some(t) = ty {
+                collect_type_tokens(t, out);
+            }
             collect_expr_tokens(&dist.node, out);
         }
-        Stmt::Recv { pattern, source, .. } => {
+        Stmt::Recv {
+            pattern,
+            ty,
+            source,
+            ..
+        } => {
             collect_pattern_tokens(pattern, out);
+            if let Some(t) = ty {
+                collect_type_tokens(t, out);
+            }
             collect_expr_tokens(&source.node, out);
         }
         Stmt::Verify { cond, abort_msg } => {

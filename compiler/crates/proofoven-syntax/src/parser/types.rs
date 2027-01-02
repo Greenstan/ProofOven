@@ -12,7 +12,7 @@ impl<'a> Parser<'a> {
         if self.expect(TokenKind::LParen, "'('").is_none() {
             return params;
         }
-        while !self.check(&TokenKind::RParen) && !self.is_eof() {
+        while !self.check(&TokenKind::RParen) && !self.is_eof() && !self.nesting_limit_hit {
             if let Some(p) = self.parse_param() {
                 params.push(p);
             } else {
@@ -28,7 +28,7 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_unparen_param_list(&mut self) -> Vec<Param> {
         let mut params = Vec::new();
-        while !self.at_line_end() {
+        while !self.at_line_end() && !self.nesting_limit_hit {
             if let Some(p) = self.parse_param() {
                 params.push(p);
             } else {
@@ -46,10 +46,11 @@ impl<'a> Parser<'a> {
         let is_const = self.eat_kw("const").is_some();
         let name_tok = self.expect_ident("parameter name")?;
         let name = name_tok.node;
+        let mut attrs = Vec::new();
         let ty = if self.eat(&TokenKind::Colon).is_some() {
             let parsed_ty = self.parse_type();
             if self.looks_like_type_attr_bracket() {
-                let _ = self.parse_inline_bracket_attrs();
+                attrs = self.parse_inline_bracket_attrs();
             }
             Some(parsed_ty)
         } else {
@@ -75,6 +76,7 @@ impl<'a> Parser<'a> {
             default,
             is_secparam,
             is_const,
+            attrs,
         })
     }
 
@@ -94,7 +96,7 @@ impl<'a> Parser<'a> {
     fn parse_type_inner(&mut self) -> TypeExpr {
         let base = if self.eat(&TokenKind::LParen).is_some() {
             let mut tys = Vec::new();
-            while !self.check(&TokenKind::RParen) && !self.is_eof() {
+            while !self.check(&TokenKind::RParen) && !self.is_eof() && !self.nesting_limit_hit {
                 tys.push(self.parse_type());
                 if self.eat(&TokenKind::Comma).is_none() {
                     break;
@@ -102,7 +104,7 @@ impl<'a> Parser<'a> {
             }
             self.expect(TokenKind::RParen, "')'");
             if tys.len() == 1 {
-                tys.into_iter().next().unwrap()
+                tys.pop().unwrap_or(TypeExpr::Tuple(Vec::new()))
             } else {
                 TypeExpr::Tuple(tys)
             }
@@ -155,7 +157,7 @@ impl<'a> Parser<'a> {
                 }
             } else if path.len() == 1 && head == "Fn" && self.eat(&TokenKind::LParen).is_some() {
                 let mut params = Vec::new();
-                while !self.check(&TokenKind::RParen) && !self.is_eof() {
+                while !self.check(&TokenKind::RParen) && !self.is_eof() && !self.nesting_limit_hit {
                     params.push(self.parse_type());
                     if self.eat(&TokenKind::Comma).is_none() {
                         break;
@@ -192,7 +194,7 @@ impl<'a> Parser<'a> {
             } else {
                 let args = if self.eat(&TokenKind::LParen).is_some() {
                     let mut list = Vec::new();
-                    while !self.check(&TokenKind::RParen) && !self.is_eof() {
+                    while !self.check(&TokenKind::RParen) && !self.is_eof() && !self.nesting_limit_hit {
                         list.push(self.parse_type_arg());
                         if self.eat(&TokenKind::Comma).is_none() {
                             break;
@@ -212,6 +214,7 @@ impl<'a> Parser<'a> {
         let mut ty = base;
         while self.check(&TokenKind::LBracket)
             && !self.looks_like_type_attr_bracket()
+            && !self.nesting_limit_hit
         {
             self.advance(); // '['
             let len = if self.check(&TokenKind::RBracket) {

@@ -6,7 +6,7 @@ use num_traits::{One, ToPrimitive, Zero};
 use proofoven_syntax::*;
 
 use super::types::{Deriver, NotInvertible, Target, TyKind};
-use super::ast_math::{callee_ident, euler_phi, gf_inv_const, mod_inv_big, sp};
+use super::ast_math::{callee_ident, euler_phi_and_squarefree, gf_inv_const, mod_inv_big, sp};
 
 impl<'a> Deriver<'a> {
     pub(super) fn require_ring_arith(
@@ -156,20 +156,48 @@ impl<'a> Deriver<'a> {
                 span,
             ));
         }
+        if e == 1 {
+            return Ok(1);
+        }
         let tty = self.target_type(target);
         let order: BigInt = match tty {
             TyKind::GF { deg, .. } => (BigInt::one() << deg as usize) - BigInt::one(),
-            TyKind::Ring(n) => euler_phi(&n).ok_or_else(|| {
-                NotInvertible::new(
-                    format!("cannot determine multiplicative group order for modulus {n}"),
-                    span,
-                )
-            })?,
-            TyKind::Word(w) => {
-                let n = BigInt::one() << (w as usize);
-                euler_phi(&n).unwrap_or_else(|| BigInt::one() << (w.saturating_sub(1) as usize))
+            TyKind::Ring(n) => {
+                let (phi, squarefree) = euler_phi_and_squarefree(&n).ok_or_else(|| {
+                    NotInvertible::new(
+                        format!("cannot determine multiplicative group order for modulus {n}"),
+                        span,
+                    )
+                })?;
+                if !squarefree {
+                    return Err(NotInvertible::new(
+                        format!(
+                            "power map `x^{e}` is not bijective modulo non-squarefree {n}"
+                        ),
+                        span,
+                    ));
+                }
+                phi
             }
-            TyKind::Byte => euler_phi(&BigInt::from(256u32)).unwrap_or_else(|| BigInt::from(128u32)),
+            TyKind::Word(w) => {
+                if w >= 2 {
+                    return Err(NotInvertible::new(
+                        format!(
+                            "power map `x^{e}` is not bijective on Word({w}) (modulus 2^{w} is not squarefree)"
+                        ),
+                        span,
+                    ));
+                }
+                BigInt::one()
+            }
+            TyKind::Byte => {
+                return Err(NotInvertible::new(
+                    format!(
+                        "power map `x^{e}` is not bijective on Byte (modulus 256 is not squarefree)"
+                    ),
+                    span,
+                ));
+            }
             _ => {
                 return Err(NotInvertible::new(
                     "power-map inversion requires a field or ring with a known group order",
@@ -178,6 +206,9 @@ impl<'a> Deriver<'a> {
             }
         };
         let eb = BigInt::from(e).mod_floor(&order);
+        if order.is_one() {
+            return Ok(1);
+        }
         let g = eb.gcd(&order);
         if !g.is_one() {
             return Err(NotInvertible::new(
@@ -242,6 +273,7 @@ impl<'a> Deriver<'a> {
                 base: Box::new(value_expr.clone()),
                 start: Some(Box::new(sp(Expr::Int(start as i128)))),
                 end: Some(Box::new(sp(Expr::Int((start + w) as i128)))),
+                inclusive: false,
             }));
         }
         Err(NotInvertible::new(

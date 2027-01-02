@@ -630,7 +630,7 @@ impl<'a> CostCtx<'a> {
             Expr::Index { base, index } => {
                 self.expr_cost(&base.node).max_add(self.expr_cost(&index.node))
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice { base, start, end, .. } => {
                 let mut acc = self.expr_cost(&base.node);
                 if let Some(s) = start {
                     acc = acc.max_add(self.expr_cost(&s.node));

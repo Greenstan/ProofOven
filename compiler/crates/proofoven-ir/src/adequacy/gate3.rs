@@ -3,23 +3,34 @@ use std::collections::{BTreeMap, BTreeSet};
 use proofoven_syntax::*;
 
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
-use crate::lower::{callee_base_name, collect_expr_idents, format_expr, is_quantum_text};
+use crate::lower::{callee_base_name, collect_expr_idents, format_expr};
+use crate::threat::{parse_structured_threat, AdversaryClass, IdealizedModel, ThreatMode};
 use crate::types::ProtoItem;
 
 use super::expr_head_name;
+use super::gate3_quantum::{
+    check_quantum_broken_assumptions, find_qrom_query_list_in_proof,
+    find_qrom_query_list_in_stmts,
+};
+use super::gate3_scan::{
+    find_extract_in_stmts_transitive, find_extract_or_ks_in_proof, ExtractCtx,
+};
+use super::qualify_name;
 
 // ---------------------------------------------------------------------------
-// Gate 3: E_ADEQ_WEAK_PRIMITIVE, E_ADEQ_QUANTUM_RO_MISMATCH, E_ADEQ_DOMAIN_SEP_COLLISION
+// Gate 3: E_ADEQ_WEAK_PRIMITIVE, E_ADEQ_QUANTUM_RO_MISMATCH,
+//         E_ADEQ_QROM_CLASSICAL_INSPECT, E_ADEQ_DOMAIN_SEP_COLLISION,
+//         E_ADEQ_QUANTUM_BROKEN_ASSUMP
 // ---------------------------------------------------------------------------
 
 pub(super) fn gate3_primitives_and_oracles(
-    decls: &[&Spanned<TopDecl>],
+    scoped_decls: &[(Vec<String>, &Spanned<TopDecl>)],
     proto_map: &BTreeMap<&str, &ProtoItem>,
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     // 3a. Domain separation collisions across ROM("...") / QROM("...") declarations
     let mut dom_tags: BTreeMap<String, (String, Span)> = BTreeMap::new();
-    for decl in decls {
+    for (_scope, decl) in scoped_decls {
         match &decl.node {
             TopDecl::Protocol { oracles, .. } => {
                 for (oname, oexpr) in oracles {
@@ -42,24 +53,42 @@ pub(super) fn gate3_primitives_and_oracles(
         }
     }
 
-    // Map simulator name -> target protocol name.
+    // Map simulator name -> target protocol name, plus module-qualified helper functions and reductions.
     let mut sim_to_proto: BTreeMap<String, String> = BTreeMap::new();
-    for decl in decls {
-        if let TopDecl::Simulator { name, for_proto, .. } = &decl.node {
-            if let Some(p) = expr_head_name(&for_proto.node) {
-                sim_to_proto.insert(name.clone(), p.to_string());
+    let mut fns: BTreeMap<String, (&[String], &[Spanned<Stmt>])> = BTreeMap::new();
+    let mut reductions: BTreeMap<String, (&[String], &[Spanned<Stmt>])> = BTreeMap::new();
+    for (scope, decl) in scoped_decls {
+        match &decl.node {
+            TopDecl::Simulator { name, for_proto, .. } => {
+                if let Some(p) = expr_head_name(&for_proto.node) {
+                    sim_to_proto.insert(name.clone(), p.to_string());
+                }
             }
+            TopDecl::Fn { name, body, .. } => {
+                fns.insert(qualify_name(scope, name), (scope.as_slice(), body.as_slice()));
+            }
+            TopDecl::Reduction { name, body, .. } => {
+                reductions.insert(qualify_name(scope, name), (scope.as_slice(), body.as_slice()));
+            }
+            _ => {}
         }
     }
+    let ext_ctx = ExtractCtx {
+        fns: &fns,
+        reductions: &reductions,
+    };
 
     // 3b. E_ADEQ_WEAK_PRIMITIVE: extract/ZKP.extract called with Soundness instead of KnowledgeSoundness
-    for decl in decls {
+    for (scope, decl) in scoped_decls {
         match &decl.node {
             TopDecl::Simulator { name, for_proto, body, .. } => {
                 let p_name = expr_head_name(&for_proto.node).unwrap_or("");
                 if let Some(proto) = proto_map.get(p_name) {
                     if has_only_plain_soundness(&proto.requires) {
-                        if let Some(call_span) = find_extract_in_stmts(body) {
+                        let mut visited = BTreeSet::new();
+                        if let Some(call_span) =
+                            find_extract_in_stmts_transitive(body, scope, &ext_ctx, &mut visited)
+                        {
                             diags.push(
                                 DiagnosticEnvelope::error(
                                     "E_ADEQ_WEAK_PRIMITIVE",
@@ -94,7 +123,7 @@ pub(super) fn gate3_primitives_and_oracles(
                     }
                 }
                 if has_only_plain_soundness(&reqs) {
-                    if let Some(span) = find_extract_or_ks_in_proof(proof) {
+                    if let Some(span) = find_extract_or_ks_in_proof(proof, scope, &ext_ctx) {
                         diags.push(
                             DiagnosticEnvelope::error(
                                 "E_ADEQ_WEAK_PRIMITIVE",
@@ -115,12 +144,20 @@ pub(super) fn gate3_primitives_and_oracles(
         }
     }
 
-    // 3c. E_ADEQ_QUANTUM_RO_MISMATCH: classical ROM under quantum / QPT threat
-    for decl in decls {
+    // 3c. E_ADEQ_QUANTUM_RO_MISMATCH & E_ADEQ_QUANTUM_BROKEN_ASSUMP under quantum / QPT threat
+    //     (using structured threat parsing so `label "..."` never triggers false positives).
+    for (_scope, decl) in scoped_decls {
         match &decl.node {
-            TopDecl::Protocol { name, threat, oracles, .. } => {
-                let q_threat = threat.as_deref().is_some_and(is_quantum_text);
+            TopDecl::Protocol {
+                name,
+                threat,
+                oracles,
+                assuming,
+                ..
+            } => {
+                let q_threat = threat.as_deref().is_some_and(is_quantum_threat_structured);
                 if q_threat {
+                    check_quantum_broken_assumptions("protocol", name, assuming, diags);
                     for (oname, oexpr) in oracles {
                         if is_classical_rom_expr(&oexpr.node) {
                             diags.push(
@@ -141,14 +178,24 @@ pub(super) fn gate3_primitives_and_oracles(
                     }
                 }
             }
-            TopDecl::Theorem { name, headers, .. } | TopDecl::Lemma { name, headers, .. } => {
-                let q_threat = headers.threat.as_deref().is_some_and(is_quantum_text);
+            TopDecl::Theorem { name, headers, proof, .. }
+            | TopDecl::Lemma { name, headers, proof, .. } => {
+                let q_threat = headers
+                    .threat
+                    .as_deref()
+                    .is_some_and(is_quantum_threat_structured);
                 if !q_threat {
                     continue;
                 }
+                let kind = if matches!(decl.node, TopDecl::Lemma { .. }) {
+                    "lemma"
+                } else {
+                    "theorem"
+                };
+                check_quantum_broken_assumptions(kind, name, &headers.assuming, diags);
                 let mut flagged = false;
                 if let Some(t) = &headers.threat {
-                    if has_classical_rom_text(t) {
+                    if has_classical_rom_structured(t) {
                         diags.push(
                             DiagnosticEnvelope::error(
                                 "E_ADEQ_QUANTUM_RO_MISMATCH",
@@ -189,7 +236,7 @@ pub(super) fn gate3_primitives_and_oracles(
                     if let Some(claim) = &headers.claim {
                         let mut idents = BTreeSet::new();
                         collect_expr_idents(&claim.node, &mut idents);
-                        for d2 in decls {
+                        for (_, d2) in scoped_decls {
                             if let TopDecl::Protocol { name: pname, oracles, .. } = &d2.node {
                                 if idents.contains(pname) {
                                     for (oname, oexpr) in oracles {
@@ -216,8 +263,67 @@ pub(super) fn gate3_primitives_and_oracles(
                         }
                     }
                 }
+
+                // 3d. E_ADEQ_QROM_CLASSICAL_INSPECT: classical `RO.query_list` inside QROM.
+                let qrom_oracles = headers
+                    .threat
+                    .as_deref()
+                    .map(extract_qrom_oracle_names)
+                    .unwrap_or_default();
+                if !qrom_oracles.is_empty() {
+                    if let Some((access, sp)) = find_qrom_query_list_in_proof(proof, &qrom_oracles)
+                    {
+                        emit_qrom_inspect(name, &access, sp, diags);
+                    }
+                }
             }
             _ => {}
+        }
+    }
+
+    // Also flag `RO.query_list` inside simulators targeting protocols that declare QROM.
+    for (_, decl) in scoped_decls {
+        if let TopDecl::Simulator {
+            name,
+            for_proto,
+            body,
+            ..
+        } = &decl.node
+        {
+            let p_name = expr_head_name(&for_proto.node).unwrap_or("");
+            let qrom_oracles: BTreeSet<String> = scoped_decls
+                .iter()
+                .filter_map(|(_, d)| match &d.node {
+                    TopDecl::Protocol {
+                        name: pn,
+                        threat,
+                        oracles,
+                        ..
+                    } if pn == p_name => {
+                        let mut set = threat
+                            .as_deref()
+                            .map(extract_qrom_oracle_names)
+                            .unwrap_or_default();
+                        for (oname, oexpr) in oracles {
+                            if matches!(
+                                &oexpr.node,
+                                Expr::Call { callee, .. }
+                                    if matches!(callee_base_name(&callee.node), Some("QROM"))
+                            ) {
+                                set.insert(oname.clone());
+                            }
+                        }
+                        Some(set)
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            if !qrom_oracles.is_empty() {
+                if let Some((access, sp)) = find_qrom_query_list_in_stmts(body, &qrom_oracles) {
+                    emit_qrom_inspect(name, &access, sp, diags);
+                }
+            }
         }
     }
 
@@ -278,8 +384,53 @@ fn is_classical_rom_expr(expr: &Expr) -> bool {
     }
 }
 
-fn has_classical_rom_text(text: &str) -> bool {
-    let bytes = text.as_bytes();
+fn strip_quoted_strings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    let mut in_quote = false;
+    while let Some(c) = chars.next() {
+        if in_quote {
+            if c == '\\' {
+                let _ = chars.next();
+            } else if c == '"' {
+                in_quote = false;
+                out.push(' ');
+            }
+        } else if c == '"' {
+            in_quote = true;
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_quantum_threat_structured(text: &str) -> bool {
+    if let Ok(parsed) = parse_structured_threat(text) {
+        return parsed.adversary_class == Some(AdversaryClass::Qpt)
+            || parsed.corruption_modes.contains(&ThreatMode::Quantum)
+            || parsed
+                .models
+                .iter()
+                .any(|(m, _)| *m == IdealizedModel::Qrom);
+    }
+    let stripped = strip_quoted_strings(text).to_ascii_lowercase();
+    stripped.contains("post-quantum")
+        || stripped
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| matches!(tok, "quantum" | "qpt" | "qrom" | "pq"))
+}
+
+fn has_classical_rom_structured(text: &str) -> bool {
+    if let Ok(parsed) = parse_structured_threat(text) {
+        return parsed
+            .models
+            .iter()
+            .any(|(m, _)| *m == IdealizedModel::Rom);
+    }
+    let stripped = strip_quoted_strings(text);
+    let bytes = stripped.as_bytes();
     let needle = b"ROM";
     if bytes.len() < 3 {
         return false;
@@ -297,124 +448,48 @@ fn has_classical_rom_text(text: &str) -> bool {
     false
 }
 
+fn extract_qrom_oracle_names(text: &str) -> BTreeSet<String> {
+    let Ok(parsed) = parse_structured_threat(text) else {
+        return BTreeSet::new();
+    };
+    parsed
+        .models
+        .into_iter()
+        .filter_map(|(m, arg)| (m == IdealizedModel::Qrom).then_some(arg))
+        .collect()
+}
+
+fn emit_qrom_inspect(
+    owner: &str,
+    access: &str,
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    diags.push(
+        DiagnosticEnvelope::error(
+            "E_ADEQ_QROM_CLASSICAL_INSPECT",
+            OvenVerdict::Underbaked,
+            span,
+            format!(
+                "'{owner}' performs classical query-list inspection '{access}' inside a QROM threat model"
+            ),
+        )
+        .with_cause(BurnCause::CapabilityGap)
+        .with_repair("Replace classical query-list inspection with compressed-oracle or O2H reprogramming."),
+    );
+}
+
 fn has_only_plain_soundness(reqs: &[String]) -> bool {
-    let has_soundness = reqs
-        .iter()
-        .any(|r| r == "Soundness" || r.ends_with(".Soundness"));
+    let has_soundness = reqs.iter().any(|r| {
+        let low = r.trim().to_ascii_lowercase();
+        low == "soundness" || low.ends_with(".soundness")
+    });
     let has_ks = reqs.iter().any(|r| {
-        let low = r.to_lowercase();
+        let low = r.trim().to_ascii_lowercase();
         low.contains("knowledgesoundness")
             || low.contains("extract")
             || low.ends_with(".pok")
             || low == "pok"
     });
     has_soundness && !has_ks
-}
-
-fn find_extract_in_stmts(stmts: &[Spanned<Stmt>]) -> Option<Span> {
-    for s in stmts {
-        if let Some(sp) = find_extract_in_stmt(&s.node, s.span) {
-            return Some(sp);
-        }
-    }
-    None
-}
-
-fn find_extract_in_stmt(stmt: &Stmt, span: Span) -> Option<Span> {
-    match stmt {
-        Stmt::Assign { value, .. } => find_extract_in_expr(&value.node, value.span),
-        Stmt::Sample { dist, .. } => find_extract_in_expr(&dist.node, dist.span),
-        Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => find_extract_in_expr(&e.node, e.span),
-        Stmt::Return(Some(e)) => find_extract_in_expr(&e.node, e.span),
-        Stmt::If { cond, then_branch, else_branch } => find_extract_in_expr(&cond.node, cond.span)
-            .or_else(|| find_extract_in_stmts(then_branch))
-            .or_else(|| else_branch.as_deref().and_then(find_extract_in_stmts)),
-        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
-            find_extract_in_stmts(body)
-        }
-        Stmt::Match { arms, .. } => arms.iter().find_map(|(_, b)| find_extract_in_stmts(b)),
-        _ => {
-            let _ = span;
-            None
-        }
-    }
-}
-
-fn find_extract_in_expr(expr: &Expr, span: Span) -> Option<Span> {
-    match expr {
-        Expr::Call { callee, args, .. } => {
-            if matches!(callee_base_name(&callee.node), Some("extract")) {
-                return Some(span);
-            }
-            for a in args {
-                if let Some(sp) = find_extract_in_expr(&a.value.node, a.value.span) {
-                    return Some(sp);
-                }
-            }
-            None
-        }
-        Expr::Unary { expr, .. } => find_extract_in_expr(&expr.node, expr.span),
-        Expr::Binary { lhs, rhs, .. } => find_extract_in_expr(&lhs.node, lhs.span)
-            .or_else(|| find_extract_in_expr(&rhs.node, rhs.span)),
-        Expr::Lambda { body: LambdaBody::Expr(e), .. } => find_extract_in_expr(&e.node, e.span),
-        Expr::Lambda { body: LambdaBody::Block(stmts), .. } => find_extract_in_stmts(stmts),
-        _ => None,
-    }
-}
-
-fn find_extract_or_ks_in_proof(proof: &[Spanned<ProofItem>]) -> Option<Span> {
-    for item in proof {
-        match &item.node {
-            ProofItem::Case { body, .. } => {
-                if let Some(sp) = find_extract_or_ks_in_proof(body) {
-                    return Some(sp);
-                }
-            }
-            ProofItem::Game { patches, body, .. } => {
-                for p in patches {
-                    match &p.node {
-                        GamePatch::OnHandler { body, .. } => {
-                            if let Some(sp) = find_extract_in_stmts(body) {
-                                return Some(sp);
-                            }
-                        }
-                        GamePatch::Stmt(s) => {
-                            if let Some(sp) = find_extract_in_stmt(s, p.span) {
-                                return Some(sp);
-                            }
-                        }
-                        GamePatch::Replace { replacement, .. } => {
-                            if let Some(sp) = find_extract_in_expr(&replacement.node, replacement.span) {
-                                return Some(sp);
-                            }
-                        }
-                    }
-                }
-                if let Some(sp) = find_extract_in_stmts(body) {
-                    return Some(sp);
-                }
-            }
-            ProofItem::HopChain { hops, .. } => {
-                for h in hops {
-                    if h.strategy.kind == "reduce"
-                        && h.strategy.detail.to_lowercase().contains("knowledgesoundness")
-                    {
-                        return Some(item.span);
-                    }
-                }
-            }
-            ProofItem::ByStrategy(strat) => {
-                if strat.kind == "reduce" && strat.detail.to_lowercase().contains("knowledgesoundness") {
-                    return Some(item.span);
-                }
-            }
-            ProofItem::Stmt(s) => {
-                if let Some(sp) = find_extract_in_stmt(s, item.span) {
-                    return Some(sp);
-                }
-            }
-            ProofItem::CheckBound { .. } => {}
-        }
-    }
-    None
 }

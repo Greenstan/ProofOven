@@ -42,7 +42,11 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(TokenKind::RParen, "')'");
                 if pats.len() == 1 {
-                    pats.into_iter().next().unwrap()
+                    if let Some(p) = pats.pop() {
+                        p
+                    } else {
+                        Pattern::Tuple(pats)
+                    }
                 } else {
                     Pattern::Tuple(pats)
                 }
@@ -51,7 +55,7 @@ impl<'a> Parser<'a> {
                 let _ = self.advance().span;
                 if name == "_" {
                     Pattern::Wildcard
-                } else if self.check(&TokenKind::Dot) {
+                } else if self.check(&TokenKind::Dot) || self.check(&TokenKind::LBracket) {
                     let mut parts = vec![name];
                     while self.eat(&TokenKind::Dot).is_some() {
                         if let Some(seg) = self.eat_field_name() {
@@ -69,27 +73,66 @@ impl<'a> Parser<'a> {
                             break;
                         }
                     }
-                    if self.eat(&TokenKind::LParen).is_some() {
+                    if parts.len() > 1 && self.eat(&TokenKind::LParen).is_some() {
                         let args = self.parse_pattern_args();
                         Pattern::Constructor {
                             name: parts.join("."),
                             args,
                         }
+                    } else if !self.check(&TokenKind::LBracket) {
+                        if parts.len() == 1 {
+                            Pattern::Ident(parts.pop().unwrap_or_default())
+                        } else {
+                            let field = parts.pop().unwrap_or_default();
+                            let base = parts.join(".");
+                            Pattern::Field { base, field }
+                        }
                     } else {
-                        let field = parts.pop().unwrap_or_default();
-                        let base = parts.join(".");
-                        Pattern::Field { base, field }
+                        let mut parts_iter = parts.into_iter();
+                        let root = parts_iter.next().unwrap_or_default();
+                        let mut steps: Vec<PlaceStep> =
+                            parts_iter.map(PlaceStep::Field).collect();
+                        while !self.nesting_limit_hit {
+                            if self.eat(&TokenKind::LBracket).is_some() {
+                                let index = self.parse_expr();
+                                self.expect(TokenKind::RBracket, "']'");
+                                steps.push(PlaceStep::Index(Box::new(index)));
+                            } else if self.eat(&TokenKind::Dot).is_some() {
+                                if let Some(seg) = self.eat_field_name() {
+                                    steps.push(PlaceStep::Field(seg.node));
+                                } else {
+                                    let tok = self.peek().clone();
+                                    self.error_at(
+                                        tok.span,
+                                        format!(
+                                            "expected field name after '.', found {}",
+                                            tok.kind.describe()
+                                        ),
+                                        None,
+                                    );
+                                    break;
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                        if steps.len() == 1 {
+                            match steps.pop() {
+                                Some(PlaceStep::Index(index)) => {
+                                    Pattern::Index { base: root, index }
+                                }
+                                Some(PlaceStep::Field(field)) => {
+                                    Pattern::Field { base: root, field }
+                                }
+                                None => Pattern::Ident(root),
+                            }
+                        } else {
+                            Pattern::Place { root, steps }
+                        }
                     }
                 } else if self.eat(&TokenKind::LParen).is_some() {
                     let args = self.parse_pattern_args();
                     Pattern::Constructor { name, args }
-                } else if self.eat(&TokenKind::LBracket).is_some() {
-                    let index = self.parse_expr();
-                    self.expect(TokenKind::RBracket, "']'");
-                    Pattern::Index {
-                        base: name,
-                        index: Box::new(index),
-                    }
                 } else {
                     Pattern::Ident(name)
                 }
@@ -130,27 +173,84 @@ pub(super) fn expr_to_pattern(expr: Spanned<Expr>) -> Pattern {
         Expr::Tuple(elems) => {
             Pattern::Tuple(elems.into_iter().map(expr_to_pattern).collect())
         }
-        Expr::Index { base, index } => Pattern::Index {
-            base: expr_base_name(&base.node),
-            index,
-        },
-        Expr::Field { base, field } => Pattern::Field {
-            base: expr_base_name(&base.node),
-            field,
-        },
-        Expr::Call { callee, args, .. } => Pattern::Constructor {
-            name: expr_base_name(&callee.node),
-            args: args.into_iter().map(|a| expr_to_pattern(a.value)).collect(),
-        },
+        Expr::Index { base, index } => {
+            if let Some((root, mut steps)) = extract_place_path(base.as_ref().clone()) {
+                if steps.is_empty() {
+                    Pattern::Index { base: root, index }
+                } else {
+                    steps.push(PlaceStep::Index(index));
+                    Pattern::Place { root, steps }
+                }
+            } else {
+                Pattern::Literal(Box::new(Spanned::new(Expr::Index { base, index }, span)))
+            }
+        }
+        Expr::Field { base, field } => {
+            if let Some((root, mut steps)) = extract_place_path(base.as_ref().clone()) {
+                if steps.is_empty() {
+                    Pattern::Field { base: root, field }
+                } else {
+                    steps.push(PlaceStep::Field(field));
+                    Pattern::Place { root, steps }
+                }
+            } else {
+                Pattern::Literal(Box::new(Spanned::new(Expr::Field { base, field }, span)))
+            }
+        }
+        Expr::Call { callee, args, using } => {
+            if let Some(name) = extract_dotted_name(&callee.node) {
+                Pattern::Constructor {
+                    name,
+                    args: args.into_iter().map(|a| expr_to_pattern(a.value)).collect(),
+                }
+            } else {
+                Pattern::Literal(Box::new(Spanned::new(
+                    Expr::Call { callee, using, args },
+                    span,
+                )))
+            }
+        }
         other => Pattern::Literal(Box::new(Spanned::new(other, span))),
     }
 }
 
-fn expr_base_name(expr: &Expr) -> String {
-    match expr {
-        Expr::Ident(s) => s.clone(),
-        Expr::Field { base, field } => format!("{}.{}", expr_base_name(&base.node), field),
-        Expr::Index { base, .. } => format!("{}[]", expr_base_name(&base.node)),
-        _ => String::new(),
+fn extract_place_path(expr: Spanned<Expr>) -> Option<(String, Vec<PlaceStep>)> {
+    let mut steps = Vec::new();
+    let mut cur = expr;
+    loop {
+        match cur.node {
+            Expr::Ident(name) => {
+                steps.reverse();
+                return Some((name, steps));
+            }
+            Expr::Index { base, index } => {
+                steps.push(PlaceStep::Index(index));
+                cur = *base;
+            }
+            Expr::Field { base, field } => {
+                steps.push(PlaceStep::Field(field));
+                cur = *base;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn extract_dotted_name(expr: &Expr) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut cur = expr;
+    loop {
+        match cur {
+            Expr::Ident(s) => {
+                parts.push(s.as_str());
+                parts.reverse();
+                return Some(parts.join("."));
+            }
+            Expr::Field { base, field } => {
+                parts.push(field.as_str());
+                cur = &base.node;
+            }
+            _ => return None,
+        }
     }
 }

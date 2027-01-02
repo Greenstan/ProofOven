@@ -69,13 +69,19 @@ pub(super) fn compact_expr(expr: &Expr) -> String {
         Expr::Index { base, index } => {
             format!("{}[{}]", compact_expr(&base.node), compact_expr(&index.node))
         }
-        Expr::Slice { base, start, end } => format!(
-            "{}[{}:{}]",
+        Expr::Slice {
+            base,
+            start,
+            end,
+            inclusive,
+        } => format!(
+            "{}[{}{}{}]",
             compact_expr(&base.node),
             start
                 .as_ref()
                 .map(|e| compact_expr(&e.node))
                 .unwrap_or_default(),
+            if *inclusive { "..=" } else { ":" },
             end.as_ref()
                 .map(|e| compact_expr(&e.node))
                 .unwrap_or_default()

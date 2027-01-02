@@ -862,6 +862,7 @@ game Red:
         default: None,
         is_const: false,
         is_secparam: false,
+        attrs: Vec::new(),
     }];
     let inlined = inline_assumption_into_reduction(abody, &params, rbody);
     let dbg_inlined = format!("{inlined:?}");

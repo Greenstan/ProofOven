@@ -86,12 +86,19 @@ pub enum ProtoStmt {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PlaceStep {
+    Index(Box<Spanned<Expr>>),
+    Field(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Pattern {
     Ident(String),
     Wildcard,
     Tuple(Vec<Pattern>),
     Index { base: String, index: Box<Spanned<Expr>> },
     Field { base: String, field: String },
+    Place { root: String, steps: Vec<PlaceStep> },
     Literal(Box<Spanned<Expr>>),
     Constructor { name: String, args: Vec<Pattern> },
 }
@@ -105,10 +112,14 @@ pub enum Stmt {
     },
     Sample {
         pattern: Pattern,
+        #[serde(default)]
+        ty: Option<TypeExpr>,
         dist: Spanned<Expr>,
     },
     Recv {
         pattern: Pattern,
+        #[serde(default)]
+        ty: Option<TypeExpr>,
         source: Spanned<Expr>,
         #[serde(default)]
         from_recv: bool,

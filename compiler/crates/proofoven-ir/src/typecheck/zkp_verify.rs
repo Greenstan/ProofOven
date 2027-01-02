@@ -249,7 +249,9 @@ fn walk_zkp_stmt(
                         is_state_mutation = true;
                         target_name = Some(n.clone());
                     }
-                    Pattern::Field { base, .. } | Pattern::Index { base, .. } => {
+                    Pattern::Field { base, .. }
+                    | Pattern::Index { base, .. }
+                    | Pattern::Place { root: base, .. } => {
                         if state_vars.is_empty() || state_vars.contains(base) {
                             is_state_mutation = true;
                             target_name = Some(base.clone());

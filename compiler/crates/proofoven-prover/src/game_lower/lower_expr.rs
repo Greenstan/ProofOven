@@ -55,7 +55,9 @@ pub(super) fn pattern_primary_name(pat: &Pattern) -> String {
             .map(pattern_primary_name)
             .collect::<Vec<_>>()
             .join("_"),
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } => base.clone(),
+        Pattern::Index { base, .. }
+        | Pattern::Field { base, .. }
+        | Pattern::Place { root: base, .. } => base.clone(),
         Pattern::Constructor { name, .. } => name.clone(),
         Pattern::Literal(_) => "_lit".to_string(),
     }
@@ -121,7 +123,11 @@ pub(super) fn collect_pattern_bound_idents(pat: &Pattern, out: &mut Vec<String>)
                 collect_pattern_bound_idents(p, out);
             }
         }
-        Pattern::Wildcard | Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Literal(_) => {}
+        Pattern::Wildcard
+        | Pattern::Index { .. }
+        | Pattern::Field { .. }
+        | Pattern::Place { .. }
+        | Pattern::Literal(_) => {}
     }
 }
 
@@ -265,7 +271,12 @@ pub(super) fn lower_syntax_expr_with_counter(expr: &Expr, tmp_counter: &mut usiz
                 lower_syntax_expr_with_counter(&index.node, tmp_counter),
             ],
         },
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base,
+            start,
+            end,
+            inclusive,
+        } => {
             let s_expr = start
                 .as_ref()
                 .map(|s| lower_syntax_expr_with_counter(&s.node, tmp_counter))
@@ -281,7 +292,7 @@ pub(super) fn lower_syntax_expr_with_counter(expr: &Expr, tmp_counter: &mut usiz
                     args: Vec::new(),
                 });
             CanonExpr::Call {
-                callee: "$slice".to_string(),
+                callee: if *inclusive { "$slice_inc" } else { "$slice" }.to_string(),
                 args: vec![
                     lower_syntax_expr_with_counter(&base.node, tmp_counter),
                     s_expr,

@@ -22,7 +22,9 @@ fn pattern_ident_names(pat: &Pattern) -> Vec<String> {
                 out.extend(pattern_ident_names(x));
             }
         }
-        Pattern::Field { base, .. } | Pattern::Index { base, .. } => {
+        Pattern::Field { base, .. }
+        | Pattern::Index { base, .. }
+        | Pattern::Place { root: base, .. } => {
             out.push(base.clone());
         }
         Pattern::Wildcard | Pattern::Literal(_) => {}
@@ -54,6 +56,17 @@ struct HandlerReactivity {
     reads: BTreeSet<String>,
 }
 
+fn merge_taint_map(
+    dst: &mut BTreeMap<String, BTreeSet<String>>,
+    src: BTreeMap<String, BTreeSet<String>>,
+) {
+    for (k, v) in src {
+        if !v.is_empty() {
+            dst.entry(k).or_default().extend(v);
+        }
+    }
+}
+
 fn scan_handler_stmts(
     stmts: &[Spanned<Stmt>],
     state_slots: &[String],
@@ -77,7 +90,7 @@ fn scan_handler_stmts(
                     }
                 }
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let sources = expr_state_sources(&dist.node, state_slots, tainted);
                 for name in pattern_ident_names(pattern) {
                     if state_slots.iter().any(|s| s == &name) {
@@ -109,38 +122,52 @@ fn scan_handler_stmts(
                 reads.extend(expr_state_sources(&cond.node, state_slots, tainted));
                 let mut then_taint = tainted.clone();
                 scan_handler_stmts(then_branch, state_slots, &mut then_taint, writes, reads);
+                let mut else_taint = tainted.clone();
                 if let Some(eb) = else_branch {
-                    let mut else_taint = tainted.clone();
                     scan_handler_stmts(eb, state_slots, &mut else_taint, writes, reads);
                 }
-                // Keep assignments from both branches available conservatively.
-                tainted.extend(then_taint);
+                // Merge taints from both branches conservatively (arm-order independent).
+                merge_taint_map(tainted, then_taint);
+                merge_taint_map(tainted, else_taint);
             }
             Stmt::For { var, iter, body } => {
                 reads.extend(expr_state_sources(&iter.node, state_slots, tainted));
                 let mut inner = tainted.clone();
-                for name in pattern_ident_names(var) {
-                    inner.entry(name).or_default();
+                let bound = pattern_ident_names(var);
+                for name in &bound {
+                    inner.remove(name);
                 }
                 scan_handler_stmts(body, state_slots, &mut inner, writes, reads);
+                for name in &bound {
+                    inner.remove(name);
+                }
+                merge_taint_map(tainted, inner);
             }
             Stmt::While { cond, body, .. } => {
                 reads.extend(expr_state_sources(&cond.node, state_slots, tainted));
                 let mut inner = tainted.clone();
                 scan_handler_stmts(body, state_slots, &mut inner, writes, reads);
+                merge_taint_map(tainted, inner);
             }
             Stmt::Loop { body } => {
                 let mut inner = tainted.clone();
                 scan_handler_stmts(body, state_slots, &mut inner, writes, reads);
+                merge_taint_map(tainted, inner);
             }
             Stmt::Match { scrutinee, arms } => {
                 reads.extend(expr_state_sources(&scrutinee.node, state_slots, tainted));
+                let base = tainted.clone();
                 for (pat, body) in arms {
-                    let mut inner = tainted.clone();
-                    for name in pattern_ident_names(pat) {
-                        inner.entry(name).or_default();
+                    let mut inner = base.clone();
+                    let bound = pattern_ident_names(pat);
+                    for name in &bound {
+                        inner.remove(name);
                     }
                     scan_handler_stmts(body, state_slots, &mut inner, writes, reads);
+                    for name in &bound {
+                        inner.remove(name);
+                    }
+                    merge_taint_map(tainted, inner);
                 }
             }
             Stmt::Recv { pattern, source, .. } => {
@@ -220,69 +247,6 @@ fn collect_handler_reactivity(
             _ => {}
         }
     }
-}
-
-pub(super) fn protocol_has_persistent_locals(body: &[Spanned<ProtoStmt>]) -> bool {
-    for ps in body {
-        match &ps.node {
-            ProtoStmt::State(_) => return true,
-            ProtoStmt::ManualRound { body, .. }
-            | ProtoStmt::LoopRound { body, .. }
-            | ProtoStmt::Phase { body, .. } => {
-                if protocol_has_persistent_locals(body) {
-                    return true;
-                }
-            }
-            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
-                if stmts_have_persistent_binding(body) {
-                    return true;
-                }
-            }
-            ProtoStmt::Stmt(st) => {
-                let sp = Spanned::new(st.clone(), ps.span);
-                if stmts_have_persistent_binding(std::slice::from_ref(&sp)) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn stmts_have_persistent_binding(stmts: &[Spanned<Stmt>]) -> bool {
-    for st in stmts {
-        match &st.node {
-            Stmt::Assign { .. } | Stmt::Sample { .. } | Stmt::Recv { .. } => return true,
-            Stmt::If {
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                if stmts_have_persistent_binding(then_branch)
-                    || else_branch
-                        .as_ref()
-                        .is_some_and(|b| stmts_have_persistent_binding(b))
-                {
-                    return true;
-                }
-            }
-            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
-                if stmts_have_persistent_binding(body) {
-                    return true;
-                }
-            }
-            Stmt::Match { arms, .. } => {
-                for (_, body) in arms {
-                    if stmts_have_persistent_binding(body) {
-                        return true;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 pub(super) fn collect_proto_declared_state(body: &[Spanned<ProtoStmt>], out: &mut Vec<String>) {

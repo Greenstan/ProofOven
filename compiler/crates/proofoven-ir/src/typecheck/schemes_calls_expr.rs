@@ -148,7 +148,7 @@ pub(super) fn check_calls_in_expr(
             check_calls_in_expr(&base.node, base.span, scope, locals, diags);
             check_calls_in_expr(&index.node, index.span, scope, locals, diags);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             check_calls_in_expr(&base.node, base.span, scope, locals, diags);
             if let Some(s) = start {
                 check_calls_in_expr(&s.node, s.span, scope, locals, diags);

@@ -48,12 +48,24 @@ impl<'a> Lexer<'a> {
                         self.pos += 1;
                         self.col += 1;
                         if self.pos < self.bytes.len() {
-                            let _ = self.next_char();
+                            let ch_start = self.pos;
+                            let ch_line = self.line;
+                            let ch_col = self.col;
+                            if let Some(ch) = self.next_char() {
+                                self.report_bidi_if_present(ch, ch_start, ch_line, ch_col);
+                            }
                         }
                         content_end = self.pos;
                     }
                     b if b >= 0x80 => {
-                        let _ = self.next_char();
+                        let ch_start = self.pos;
+                        let ch_line = self.line;
+                        let ch_col = self.col;
+                        if let Some(ch) = self.next_char() {
+                            self.report_bidi_if_present(ch, ch_start, ch_line, ch_col);
+                        } else {
+                            break;
+                        }
                         content_end = self.pos;
                     }
                     _ => {
@@ -63,7 +75,7 @@ impl<'a> Lexer<'a> {
                     }
                 }
             }
-            let content = &self.src[content_start..content_end];
+            let content = self.src.get(content_start..content_end).unwrap_or("");
             let span = Span::new(start, self.pos, line, col);
             self.errors.push(ParseError {
                 code: "E_SYN_INVALID_LITERAL".to_string(),
@@ -79,7 +91,7 @@ impl<'a> Lexer<'a> {
         }
         if text == "xor"
             && self.bytes.get(self.pos) == Some(&b'=')
-            && self.bytes.get(self.pos + 1) != Some(&b'=')
+            && self.peek_byte(1) != Some(b'=')
         {
             self.pos += 1;
             self.col += 1;
@@ -98,7 +110,12 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         let line = self.line;
         let col = self.col;
-        let ch = self.next_char();
+        let Some(ch) = self.next_char() else {
+            return;
+        };
+        if self.report_bidi_if_present(ch, start, line, col) {
+            return;
+        }
         let kind = match ch {
             '←' => {
                 if self.bytes.get(self.pos) == Some(&b'$') {
@@ -132,7 +149,7 @@ impl<'a> Lexer<'a> {
             '≡' => TokenKind::IndistPerf,
             '⊕' => {
                 if self.bytes.get(self.pos) == Some(&b'=')
-                    && self.bytes.get(self.pos + 1) != Some(&b'=')
+                    && self.peek_byte(1) != Some(b'=')
                 {
                     self.pos += 1;
                     self.col += 1;
@@ -158,8 +175,7 @@ impl<'a> Lexer<'a> {
             '∩' => TokenKind::Ident("inter".to_string()),
             '∪' => TokenKind::Ident("union".to_string()),
             _ if ch.is_alphabetic() => {
-                while self.pos < self.bytes.len() {
-                    let next = self.src[self.pos..].chars().next().unwrap();
+                while let Some(next) = self.src.get(self.pos..).and_then(|s| s.chars().next()) {
                     if next.is_alphanumeric() || next == '_' {
                         self.pos += next.len_utf8();
                         self.col += 1;
@@ -167,7 +183,7 @@ impl<'a> Lexer<'a> {
                         break;
                     }
                 }
-                keyword_or_ident(&self.src[start..self.pos])
+                keyword_or_ident(self.src.get(start..self.pos).unwrap_or(""))
             }
             _ => {
                 self.errors.push(ParseError {

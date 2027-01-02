@@ -278,7 +278,12 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::IndexGet);
                 Some(())
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice {
+                base,
+                start,
+                end,
+                inclusive,
+            } => {
                 self.compile_expr(base)?;
                 let has_start = if let Some(s) = start {
                     self.compile_expr(s)?;
@@ -292,7 +297,11 @@ impl<'a> Compiler<'a> {
                 } else {
                     false
                 };
-                self.emit(Op::Slice { has_start, has_end });
+                self.emit(Op::Slice {
+                    has_start,
+                    has_end,
+                    inclusive: *inclusive,
+                });
                 Some(())
             }
             Expr::Range {

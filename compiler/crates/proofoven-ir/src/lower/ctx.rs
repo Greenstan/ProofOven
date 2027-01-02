@@ -27,6 +27,7 @@ pub(super) enum EffectKey {
 
 pub(super) struct LowerCtx {
     pub(super) level: Level,
+    has_explicit_level: bool,
     module_path: Vec<String>,
     current_scheme: Option<String>,
     pub(super) bitword_items: Vec<BitWordItem>,
@@ -44,6 +45,7 @@ impl Default for LowerCtx {
     fn default() -> Self {
         Self {
             level: Level::L1,
+            has_explicit_level: false,
             module_path: Vec::new(),
             current_scheme: None,
             bitword_items: Vec::new(),
@@ -122,7 +124,15 @@ impl LowerCtx {
     fn visit_top_decl(&mut self, decl: &TopDecl, span: Span) {
         match decl {
             TopDecl::Level(lvl) => {
-                self.level = *lvl;
+                // Only accept top-level `level` directives and never downgrade an explicit level.
+                if self.module_path.is_empty() {
+                    if !self.has_explicit_level {
+                        self.level = *lvl;
+                        self.has_explicit_level = true;
+                    } else if level_rank(*lvl) > level_rank(self.level) {
+                        self.level = *lvl;
+                    }
+                }
             }
             TopDecl::Module { name, body, .. } => {
                 self.module_path.push(name.clone());
@@ -246,7 +256,7 @@ impl LowerCtx {
                 self.scan_stmts(body);
                 self.visit_top_decls(games);
             }
-            TopDecl::Reduction { params, assumption, body, .. } => {
+            TopDecl::Reduction { params, assumption, body, methods, .. } => {
                 for p in params {
                     if let Some(t) = &p.ty {
                         self.scan_type(t);
@@ -259,6 +269,7 @@ impl LowerCtx {
                     self.scan_expr(&a.node);
                 }
                 self.scan_stmts(body);
+                self.visit_top_decls(methods);
             }
             TopDecl::Simulator { body, .. }
             | TopDecl::Detector { body, .. }
@@ -316,8 +327,9 @@ impl LowerCtx {
                 } else {
                     Vec::new()
                 };
+                let qname = self.qualified_display_name(name);
                 let proto_item = lower_proto_item(
-                    name,
+                    &qname,
                     parties,
                     &inherited,
                     realizes.as_ref().map(|e| &e.node),
@@ -447,7 +459,7 @@ impl LowerCtx {
 
         let (hop_count, admit_count) = count_hops_and_admits(proof);
         self.theorem_items.push(TheoremItem {
-            name: name.to_string(),
+            name: self.qualified_display_name(name),
             claim: headers.claim.as_ref().map(|e| format_expr(&e.node)),
             bound: headers.bound.as_ref().map(|e| format_expr(&e.node)),
             assuming: headers.assuming.iter().map(|e| format_expr(&e.node)).collect(),
@@ -457,5 +469,14 @@ impl LowerCtx {
             admit_count,
             span,
         });
+    }
+}
+
+fn level_rank(lvl: Level) -> u8 {
+    match lvl {
+        Level::L0 => 0,
+        Level::L1 => 1,
+        Level::L2 => 2,
+        Level::L3 => 3,
     }
 }

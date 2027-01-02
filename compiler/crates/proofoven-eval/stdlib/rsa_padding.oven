@@ -241,12 +241,12 @@ assumption RSA(N):
 game Real_RSA_OAEP_PSS:
   seed <-$ Bits(256)
   c = mod_pow(seed, e, n)
-  masked = xor_bytes(db, mgf1_sha256(c, db_len))
+  masked = xor_bytes(db, mgf1_sha256(to_bytes_be(c, 32), db_len))
   return (c, masked)
 
 game H_MGF1_RO:
   c <-$ Z_N
-  masked = xor_bytes(db, mgf1_sha256(c, db_len))
+  masked = xor_bytes(db, mgf1_sha256(to_bytes_be(c, 32), db_len))
   return (c, masked)
 
 game Ideal_CCA2_EUF_CMA:
@@ -255,7 +255,7 @@ game Ideal_CCA2_EUF_CMA:
   return (c, masked)
 
 reduction Red_FOPS_OAEP_PSS(ch) for RSA(N):
-  masked = xor_bytes(db, mgf1_sha256(ch, db_len))
+  masked = xor_bytes(db, mgf1_sha256(to_bytes_be(ch, 32), db_len))
   return (ch, masked)
 
 theorem rsa_oaep_pss_security

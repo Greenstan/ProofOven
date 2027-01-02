@@ -33,6 +33,7 @@ fn make_param(name: &str, ty: TypeExpr) -> Param {
         default: None,
         is_secparam: false,
         is_const: false,
+        attrs: Vec::new(),
     }
 }
 
@@ -311,6 +312,7 @@ scheme GoodBlock is BlockCipher:
                 vec![
                     sp(Stmt::Sample {
                         pattern: proofoven_syntax::Pattern::Ident("sk".to_string()),
+                        ty: None,
                         dist: sp(Expr::Ident("Int".to_string())),
                     }),
                     sp(Stmt::Return(Some(sp(Expr::Tuple(vec![
@@ -367,6 +369,7 @@ scheme GoodBlock is BlockCipher:
                 vec![
                     sp(Stmt::Sample {
                         pattern: proofoven_syntax::Pattern::Ident("k".to_string()),
+                        ty: None,
                         dist: sp(Expr::Ident("Bytes".to_string())),
                     }),
                     sp(Stmt::Return(Some(sp(Expr::Ident("k".to_string()))))),

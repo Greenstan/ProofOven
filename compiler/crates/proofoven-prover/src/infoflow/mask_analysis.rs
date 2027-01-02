@@ -169,7 +169,7 @@ impl InfoFlowAnalyzer {
                     depth,
                 )
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice { base, start, end, .. } => {
                 self.expr_references_mask(
                     &base.node,
                     target_mask,

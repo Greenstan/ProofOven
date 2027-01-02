@@ -254,7 +254,9 @@ pub(super) fn collect_pattern_idents(pat: &Pattern, out: &mut Vec<String>) {
                 collect_pattern_idents(p, out);
             }
         }
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } => out.push(base.clone()),
+        Pattern::Index { base, .. }
+        | Pattern::Field { base, .. }
+        | Pattern::Place { root: base, .. } => out.push(base.clone()),
         Pattern::Wildcard | Pattern::Literal(_) => {}
     }
 }
@@ -283,7 +285,9 @@ pub(super) fn find_prob_card_weight(expr: &Expr, span: Span) -> Option<(&'static
         Expr::Field { base, .. } => find_prob_card_weight(&base.node, base.span),
         Expr::Index { base, index } => find_prob_card_weight(&base.node, base.span)
             .or_else(|| find_prob_card_weight(&index.node, index.span)),
-        Expr::Slice { base, start, end } => find_prob_card_weight(&base.node, base.span)
+        Expr::Slice {
+            base, start, end, ..
+        } => find_prob_card_weight(&base.node, base.span)
             .or_else(|| {
                 start
                     .as_ref()
@@ -376,7 +380,9 @@ pub(super) fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_expr_idents(&base.node, out);
             collect_expr_idents(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_expr_idents(&base.node, out);
             if let Some(s) = start {
                 collect_expr_idents(&s.node, out);

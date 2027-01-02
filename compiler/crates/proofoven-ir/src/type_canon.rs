@@ -49,15 +49,25 @@ pub enum CanonType {
     Lattice,
     Matrix,
     Point(Option<String>),
+    Secret(Box<CanonType>),
+    Public(Box<CanonType>),
     Named(String),
     Any,
 }
 
 impl CanonType {
+    /// Unwrap `Secret(_)` / `Public(_)` qualifiers to inspect the underlying carrier type.
+    pub fn strip_label(&self) -> &CanonType {
+        match self {
+            CanonType::Secret(inner) | CanonType::Public(inner) => inner.strip_label(),
+            other => other,
+        }
+    }
+
     /// Returns `true` if this type represents a numeric scalar (or unknown `Any`) valid in arithmetic.
     pub fn is_numeric(&self) -> bool {
         matches!(
-            self,
+            self.strip_label(),
             CanonType::Int
                 | CanonType::Nat
                 | CanonType::Float
@@ -72,20 +82,20 @@ impl CanonType {
 
     /// Returns `true` if this type is a concrete (non-`Any`) numeric scalar.
     pub fn is_concrete_numeric(&self) -> bool {
-        !matches!(self, CanonType::Any) && self.is_numeric()
+        !matches!(self.strip_label(), CanonType::Any) && self.is_numeric()
     }
 
     /// Returns `true` if this type is a single byte or 8-bit bitvector.
     pub fn is_byte_like(&self) -> bool {
-        matches!(self, CanonType::Byte | CanonType::Bits(Some(8)))
+        matches!(self.strip_label(), CanonType::Byte | CanonType::Bits(Some(8)))
     }
 
     /// Returns `true` if this type is a byte sequence (`Bytes`, `Bits(_)`, `Byte[*]`, or `Byte[N]`).
     pub fn is_bytes_like(&self) -> bool {
-        match self {
+        match self.strip_label() {
             CanonType::Bytes | CanonType::Bits(_) => true,
             CanonType::Array(elem, _) => {
-                elem.is_byte_like() || matches!(elem.as_ref(), CanonType::Bits(_) | CanonType::Any)
+                elem.is_byte_like() || matches!(elem.strip_label(), CanonType::Bits(_) | CanonType::Any)
             }
             _ => false,
         }
@@ -94,7 +104,7 @@ impl CanonType {
     /// Returns `true` if this type is concretely non-boolean (cannot be used as an `if`/`while`/logical condition).
     pub fn is_concrete_non_bool(&self) -> bool {
         matches!(
-            self,
+            self.strip_label(),
             CanonType::Int
                 | CanonType::Nat
                 | CanonType::Float
@@ -167,6 +177,8 @@ impl fmt::Display for CanonType {
             CanonType::Matrix => f.write_str("Matrix"),
             CanonType::Point(Some(g)) => write!(f, "Point({g})"),
             CanonType::Point(None) => f.write_str("Point"),
+            CanonType::Secret(inner) => write!(f, "Secret({inner})"),
+            CanonType::Public(inner) => write!(f, "Public({inner})"),
             CanonType::Named(n) => f.write_str(n),
             CanonType::Any => f.write_str("Any"),
         }
@@ -218,6 +230,35 @@ impl TypeAliasTable {
             }
         }
         table
+    }
+
+    /// Collect all `TopDecl::TypeAlias` declarations directly inside `items` (non-recursive,
+    /// so nested `module`/`scheme`/`algebra` aliases never overwrite outer scopes).
+    pub fn from_items(items: &[Spanned<TopDecl>]) -> Self {
+        let mut table = Self::new();
+        table.extend_from_items(items);
+        table
+    }
+
+    /// Insert direct `TopDecl::TypeAlias` declarations from `items` into this table.
+    pub fn extend_from_items(&mut self, items: &[Spanned<TopDecl>]) {
+        for item in items {
+            if let TopDecl::TypeAlias {
+                name,
+                target: Some(target),
+                ..
+            } = &item.node
+            {
+                self.insert(name.clone(), target.clone());
+            }
+        }
+    }
+
+    /// Build a child table extending `self` with direct `TopDecl::TypeAlias` declarations from `items`.
+    pub fn clone_with_items(&self, items: &[Spanned<TopDecl>]) -> Self {
+        let mut child = self.clone();
+        child.extend_from_items(items);
+        child
     }
 
     /// Canonicalize `ty` using this alias table.
@@ -375,13 +416,19 @@ fn canonicalize_type_inner(
                 "Byte" | "u8" => CanonType::Byte,
                 "Bytes" | "bytes" => CanonType::Bytes,
                 "Unit" | "Void" | "None" => CanonType::Unit,
-                "Any" | "Unknown" | "Elem" | "Msg" => CanonType::Any,
-                "Secret" | "Public" => {
-                    if let Some(inner) = first_type_arg(args) {
-                        canonicalize_type_inner(inner, aliases, visiting)
-                    } else {
-                        CanonType::Any
-                    }
+                "Any" | "Unknown" => CanonType::Any,
+                "Elem" | "Msg" if path.len() == 1 => CanonType::Any,
+                "Secret" => {
+                    let inner = first_type_arg(args)
+                        .map(|t| canonicalize_type_inner(t, aliases, visiting))
+                        .unwrap_or(CanonType::Any);
+                    CanonType::Secret(Box::new(inner))
+                }
+                "Public" => {
+                    let inner = first_type_arg(args)
+                        .map(|t| canonicalize_type_inner(t, aliases, visiting))
+                        .unwrap_or(CanonType::Any);
+                    CanonType::Public(Box::new(inner))
                 }
                 "Bits" | "BitVec" => CanonType::Bits(first_u64_arg(args)),
                 "Word" => CanonType::Word(first_u64_arg(args)),
@@ -472,21 +519,38 @@ pub fn types_compatible(a: &CanonType, b: &CanonType) -> bool {
     }
 
     match (a, b) {
-        // Numeric scalar family: Int, Nat, Float, Byte, Word, ZMod, Field
+        // Secrecy labels: preserve Secret/Public distinctions (no silent Secret -> Public erasure).
+        (CanonType::Secret(x), CanonType::Secret(y))
+        | (CanonType::Public(x), CanonType::Public(y)) => types_compatible(x, y),
+        (CanonType::Secret(_), _) | (_, CanonType::Secret(_)) => false,
+        (CanonType::Public(x), other) | (other, CanonType::Public(x)) => {
+            types_compatible(x, other)
+        }
+
+        // Exact modulus/field matching (DEEP-SYN-02): distinct Z(p)/F(q) are incompatible.
+        (CanonType::ZMod(m1), CanonType::ZMod(m2)) => m1 == m2,
+        (CanonType::Field(m1), CanonType::Field(m2)) => m1 == m2,
+        (CanonType::ZMod(_), CanonType::Field(_))
+        | (CanonType::Field(_), CanonType::ZMod(_)) => false,
+        (CanonType::Float, CanonType::ZMod(_) | CanonType::Field(_))
+        | (CanonType::ZMod(_) | CanonType::Field(_), CanonType::Float) => false,
+
+        // Curve scalar fields (`Scalar`, `P256.Scalar`, `Ristretto255.Scalar`, etc.) accept
+        // integer / ZMod scalars while still rejecting Str, Bool, Bytes, and EC Points.
+        (CanonType::Int | CanonType::Nat | CanonType::ZMod(_), CanonType::Named(n))
+        | (CanonType::Named(n), CanonType::Int | CanonType::Nat | CanonType::ZMod(_))
+            if n == "Scalar" || n.ends_with(".Scalar") =>
+        {
+            true
+        }
+
+        // Scalar integer/byte/float compatibility (preserving Byte <-> Int per existing rules).
         (
-            CanonType::Int
-            | CanonType::Nat
-            | CanonType::Float
-            | CanonType::Byte
-            | CanonType::ZMod(_)
-            | CanonType::Field(_),
-            CanonType::Int
-            | CanonType::Nat
-            | CanonType::Float
-            | CanonType::Byte
-            | CanonType::ZMod(_)
-            | CanonType::Field(_),
+            CanonType::Int | CanonType::Nat | CanonType::Float | CanonType::Byte,
+            CanonType::Int | CanonType::Nat | CanonType::Float | CanonType::Byte,
         ) => true,
+        (CanonType::ZMod(_) | CanonType::Field(_), CanonType::Int | CanonType::Nat | CanonType::Byte)
+        | (CanonType::Int | CanonType::Nat | CanonType::Byte, CanonType::ZMod(_) | CanonType::Field(_)) => true,
 
         // Word <-> numeric scalars & Word <-> Word
         (CanonType::Word(w1), CanonType::Word(w2)) => {
@@ -509,7 +573,7 @@ pub fn types_compatible(a: &CanonType, b: &CanonType) -> bool {
             CanonType::Word(_),
         ) => true,
 
-        // Bits <-> Bits / Word / Byte / Int / Nat / Bytes
+        // Bits <-> Bits / Word / Byte / Bytes
         (CanonType::Bits(w1), CanonType::Bits(w2)) => {
             w1.is_none() || w2.is_none() || w1 == w2
         }
@@ -521,7 +585,7 @@ pub fn types_compatible(a: &CanonType, b: &CanonType) -> bool {
         }
         (CanonType::Bits(_), CanonType::Bytes) | (CanonType::Bytes, CanonType::Bits(_)) => true,
 
-        // G12: Byte[*] / Byte[N] compatible with Bytes and Bits(_)
+        // G12: Byte[*] / Byte[N] compatible with Bytes and matching-width Bits(8*N)
         (CanonType::Array(elem, _), CanonType::Bytes)
         | (CanonType::Bytes, CanonType::Array(elem, _)) => {
             matches!(
@@ -534,16 +598,23 @@ pub fn types_compatible(a: &CanonType, b: &CanonType) -> bool {
                     | CanonType::Any
             )
         }
-        (CanonType::Array(elem, _), CanonType::Bits(_))
-        | (CanonType::Bits(_), CanonType::Array(elem, _)) => {
-            matches!(
+        (CanonType::Array(elem, len), CanonType::Bits(w))
+        | (CanonType::Bits(w), CanonType::Array(elem, len)) => {
+            let elem_ok = matches!(
                 elem.as_ref(),
                 CanonType::Byte
                     | CanonType::Bits(_)
                     | CanonType::Int
                     | CanonType::Nat
                     | CanonType::Any
-            )
+            );
+            let width_ok = match (len, w) {
+                (Some(n), Some(bw)) if !matches!(elem.as_ref(), CanonType::Bits(Some(eb)) if *eb != 8) => {
+                    n.checked_mul(8) == Some(*bw)
+                }
+                _ => true,
+            };
+            elem_ok && width_ok
         }
 
         // Array <-> Array
@@ -584,12 +655,19 @@ pub fn types_compatible(a: &CanonType, b: &CanonType) -> bool {
                 && types_compatible(r1, r2)
         }
 
-        // Point <-> Point / Named (e.g. `algebra G` used as group element type)
+        // Point <-> Point / matching Named (avoid collapsing distinct groups G1 vs G2)
         (CanonType::Point(g1), CanonType::Point(g2)) => {
             g1.is_none() || g2.is_none() || g1 == g2
         }
-        (CanonType::Point(_), CanonType::Named(_))
-        | (CanonType::Named(_), CanonType::Point(_)) => true,
+        (CanonType::Point(g), CanonType::Named(n))
+        | (CanonType::Named(n), CanonType::Point(g)) => match g {
+            None => true,
+            Some(group) => {
+                n == group
+                    || n.strip_prefix(group.as_str())
+                        .is_some_and(|rest| rest == ".Point" || rest == ".Elem")
+            }
+        },
 
         // Named user/algebraic types: allow interop with opaque non-Str/non-Bool types if algebra/struct,
         // while keeping Str and Bool strictly distinct from Named types.
@@ -740,6 +818,32 @@ pub fn comparison_rule(
 /// Evaluate a constant non-negative `u64` expression (e.g., `8`, `128`, `2^8`, `4 * 4`).
 pub fn eval_const_u64(expr: &Expr) -> Option<u64> {
     eval_const_u128(expr).and_then(|v| u64::try_from(v).ok())
+}
+
+/// Evaluate a constant signed `i128` expression (including unary `-`).
+pub fn eval_const_i128(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Int(n) => Some(*n),
+        Expr::BigInt(raw) => parse_u128_literal(raw).and_then(|v| i128::try_from(v).ok()),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => eval_const_i128(&inner.node).and_then(|v| v.checked_neg()),
+        Expr::Binary { op, lhs, rhs } => {
+            let a = eval_const_i128(&lhs.node)?;
+            let b = eval_const_i128(&rhs.node)?;
+            match op {
+                BinOp::Add => a.checked_add(b),
+                BinOp::Sub => a.checked_sub(b),
+                BinOp::Mul => a.checked_mul(b),
+                BinOp::Div if b != 0 => a.checked_div(b),
+                BinOp::Mod if b != 0 => a.checked_rem(b),
+                BinOp::Pow => u32::try_from(b).ok().and_then(|e| a.checked_pow(e)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Evaluate a constant non-negative `u128` expression.

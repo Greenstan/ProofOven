@@ -21,7 +21,7 @@ fn collect_pattern_bound_ident_set(pat: &Pattern, out: &mut BTreeSet<String>) {
                 collect_pattern_bound_ident_set(p, out);
             }
         }
-        Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Literal(_) | Pattern::Wildcard => {}
+        Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Place { .. } | Pattern::Literal(_) | Pattern::Wildcard => {}
     }
 }
 
@@ -118,26 +118,15 @@ fn alpha_rename_assump_stmts_env(
                     value: nv,
                 }
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, ty, dist } => {
                 let nd = subst_syntax_expr(dist, &subst_map);
                 let np = rename_syntax_pattern_mode(pattern, env, forbidden, true);
-                Stmt::Sample {
-                    pattern: np,
-                    dist: nd,
-                }
+                Stmt::Sample { pattern: np, ty: ty.clone(), dist: nd }
             }
-            Stmt::Recv {
-                pattern,
-                source,
-                from_recv,
-            } => {
+            Stmt::Recv { pattern, ty, source, from_recv } => {
                 let ns = subst_syntax_expr(source, &subst_map);
                 let np = rename_syntax_pattern_mode(pattern, env, forbidden, true);
-                Stmt::Recv {
-                    pattern: np,
-                    source: ns,
-                    from_recv: *from_recv,
-                }
+                Stmt::Recv { pattern: np, ty: ty.clone(), source: ns, from_recv: *from_recv }
             }
             Stmt::Return(e) => Stmt::Return(e.as_ref().map(|ex| subst_syntax_expr(ex, &subst_map))),
             Stmt::Output(e) => Stmt::Output(subst_syntax_expr(e, &subst_map)),
@@ -419,7 +408,7 @@ fn is_param_called_in_expr(expr: &Expr, param: &str) -> bool {
             is_param_called_in_expr(&base.node, param)
                 || is_param_called_in_expr(&index.node, param)
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             is_param_called_in_expr(&base.node, param)
                 || start
                     .as_ref()

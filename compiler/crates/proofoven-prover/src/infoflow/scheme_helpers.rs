@@ -278,7 +278,9 @@ pub(super) fn collect_pattern_idents(pat: &Pattern, out: &mut Vec<String>) {
                 collect_pattern_idents(p, out);
             }
         }
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } => out.push(base.clone()),
+        Pattern::Index { base, .. }
+        | Pattern::Field { base, .. }
+        | Pattern::Place { root: base, .. } => out.push(base.clone()),
         Pattern::Wildcard | Pattern::Literal(_) => {}
     }
 }

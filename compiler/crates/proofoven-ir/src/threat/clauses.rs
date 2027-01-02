@@ -4,7 +4,7 @@ use super::bounds::{
 };
 use super::lexer::split_top_level_commas;
 use super::model::{ParsedThreat, ThreatAdaptivity, ThreatMode, ThreatParseError};
-use super::parser::{add_mode, set_adaptivity, set_adversary_class};
+use super::parser::{add_mode, set_adaptivity, set_adversary_class, set_threshold};
 use super::suggest::{IDEALIZED_MODEL_NAMES, PAREN_SUGGESTION_VOCAB, SUGGESTION_VOCAB};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +129,7 @@ pub(super) fn parse_top_level_word(
 
     // Top-level `<t>-of-<n>` threshold ratio (e.g. `malicious 1-of-2 PPT`).
     if let Some(thresh) = parse_t_of_n(word)? {
-        parsed.threshold = Some(thresh);
+        set_threshold(parsed, thresh)?;
         return Ok(WordKind::Substantive);
     }
 
@@ -174,15 +174,13 @@ fn parse_paren_item(item: &str, parsed: &mut ParsedThreat) -> Result<(), ThreatP
 
     // 2. `<t>-of-<n>` concrete or symbolic threshold.
     if let Some(thresh) = parse_t_of_n(item)? {
-        parsed.threshold = Some(thresh);
+        set_threshold(parsed, thresh)?;
         return Ok(());
     }
 
     // 3. Comparison constraint (`t_corr < threshold`, `depth < delay_T`, `depth < T`, etc.).
     if let Some(ineq) = parse_threshold_inequality(item)? {
-        if parsed.threshold.is_none() {
-            parsed.threshold = Some(ineq);
-        }
+        set_threshold(parsed, ineq)?;
         return Ok(());
     }
 

@@ -1,4 +1,5 @@
 use proofoven_syntax::*;
+use std::collections::BTreeSet;
 
 use crate::lower::callee_base_name;
 
@@ -44,12 +45,13 @@ pub(super) fn measure_strictly_decreases(
     measure: &Expr,
     param_names: &[&str],
     call_args: &[(Option<String>, Expr)],
+    pos_vars: &BTreeSet<String>,
+    signed_params: &BTreeSet<&str>,
 ) -> bool {
     match measure {
-        // Lexicographic tuple measure: `decreases (a, b, ...)`
         Expr::Tuple(elems) => {
             for elem in elems {
-                if measure_strictly_decreases(&elem.node, param_names, call_args) {
+                if measure_strictly_decreases(&elem.node, param_names, call_args, pos_vars, signed_params) {
                     return true;
                 }
                 if !measure_stays_unchanged(&elem.node, param_names, call_args) {
@@ -58,12 +60,11 @@ pub(super) fn measure_strictly_decreases(
             }
             false
         }
-        // Simple parameter measure: `decreases n`
         Expr::Ident(p) => {
             let Some(arg) = call_arg_for_param(p, param_names, call_args) else {
                 return false;
             };
-            expr_strictly_smaller_than_var(arg, p)
+            expr_strictly_smaller_than_var(arg, p, pos_vars, signed_params)
         }
         // Length measure: `decreases len(xs)` / `decreases |xs|` / `decreases xs.len`
         Expr::Call { callee, args, .. }
@@ -101,28 +102,18 @@ pub(super) fn measure_strictly_decreases(
                 false
             }
         }
-        // Difference measure: `decreases hi - lo` or `decreases len(xs) - i`
-        Expr::Binary {
-            op: BinOp::Sub,
-            lhs,
-            rhs,
-        } => {
-            let lhs_dec = measure_strictly_decreases(&lhs.node, param_names, call_args);
-            let lhs_leq = lhs_dec || measure_stays_leq(&lhs.node, param_names, call_args);
+        Expr::Binary { op: BinOp::Sub, lhs, rhs } => {
+            let lhs_dec = measure_strictly_decreases(&lhs.node, param_names, call_args, pos_vars, signed_params);
+            let lhs_leq = lhs_dec || measure_stays_leq(&lhs.node, param_names, call_args, pos_vars, signed_params);
             let rhs_inc = measure_strictly_increases(&rhs.node, param_names, call_args);
             let rhs_geq = rhs_inc || measure_stays_unchanged(&rhs.node, param_names, call_args);
             (lhs_dec && rhs_geq) || (lhs_leq && rhs_inc)
         }
-        // Sum measure: `decreases a + b`
-        Expr::Binary {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-        } => {
-            let lhs_dec = measure_strictly_decreases(&lhs.node, param_names, call_args);
-            let rhs_dec = measure_strictly_decreases(&rhs.node, param_names, call_args);
-            let lhs_leq = lhs_dec || measure_stays_leq(&lhs.node, param_names, call_args);
-            let rhs_leq = rhs_dec || measure_stays_leq(&rhs.node, param_names, call_args);
+        Expr::Binary { op: BinOp::Add, lhs, rhs } => {
+            let lhs_dec = measure_strictly_decreases(&lhs.node, param_names, call_args, pos_vars, signed_params);
+            let rhs_dec = measure_strictly_decreases(&rhs.node, param_names, call_args, pos_vars, signed_params);
+            let lhs_leq = lhs_dec || measure_stays_leq(&lhs.node, param_names, call_args, pos_vars, signed_params);
+            let rhs_leq = rhs_dec || measure_stays_leq(&rhs.node, param_names, call_args, pos_vars, signed_params);
             (lhs_dec && rhs_leq) || (lhs_leq && rhs_dec)
         }
         _ => false,
@@ -156,15 +147,17 @@ fn measure_stays_leq(
     measure: &Expr,
     param_names: &[&str],
     call_args: &[(Option<String>, Expr)],
+    pos_vars: &BTreeSet<String>,
+    signed_params: &BTreeSet<&str>,
 ) -> bool {
     if measure_stays_unchanged(measure, param_names, call_args)
-        || measure_strictly_decreases(measure, param_names, call_args)
+        || measure_strictly_decreases(measure, param_names, call_args, pos_vars, signed_params)
     {
         return true;
     }
     if let Expr::Ident(p) = measure {
         if let Some(arg) = call_arg_for_param(p, param_names, call_args) {
-            return expr_leq_var(arg, p);
+            return expr_leq_var(arg, p, pos_vars, signed_params);
         }
     }
     false
@@ -184,99 +177,97 @@ fn measure_strictly_increases(
     expr_strictly_greater_than_var(arg, p)
 }
 
-fn expr_leq_var(expr: &Expr, var: &str) -> bool {
+fn expr_leq_var(
+    expr: &Expr,
+    var: &str,
+    pos_vars: &BTreeSet<String>,
+    signed_params: &BTreeSet<&str>,
+) -> bool {
     if matches!(expr, Expr::Ident(v) if v == var) {
         return true;
     }
-    if expr_strictly_smaller_than_var(expr, var) {
+    if expr_strictly_smaller_than_var(expr, var, pos_vars, signed_params) {
         return true;
     }
     match expr {
-        Expr::Binary {
-            op: BinOp::Sub,
-            lhs,
-            rhs,
-        } => expr_leq_var(&lhs.node, var) && eval_const_i128(&rhs.node).is_some_and(|k| k >= 0),
-        Expr::Binary {
-            op: BinOp::Div,
-            lhs,
-            rhs,
-        } => expr_leq_var(&lhs.node, var) && eval_const_i128(&rhs.node).is_some_and(|k| k >= 1),
-        Expr::Binary {
-            op: BinOp::Shr,
-            lhs,
-            rhs,
-        } => expr_leq_var(&lhs.node, var) && eval_const_i128(&rhs.node).is_some_and(|k| k >= 0),
+        Expr::Binary { op: BinOp::Sub, lhs, rhs } => {
+            expr_leq_var(&lhs.node, var, pos_vars, signed_params)
+                && eval_const_i128(&rhs.node).is_some_and(|k| k >= 0)
+        }
+        Expr::Binary { op: BinOp::Div, lhs, rhs } => {
+            expr_leq_var(&lhs.node, var, pos_vars, signed_params)
+                && eval_const_i128(&rhs.node).is_some_and(|k| k >= 1)
+                && (!signed_params.contains(var) || pos_vars.contains(var))
+        }
+        Expr::Binary { op: BinOp::Shr, lhs, rhs } => {
+            expr_leq_var(&lhs.node, var, pos_vars, signed_params)
+                && eval_const_i128(&rhs.node).is_some_and(|k| k >= 0)
+                && (!signed_params.contains(var) || pos_vars.contains(var))
+        }
         _ => false,
     }
 }
 
-pub(super) fn expr_strictly_smaller_than_var(expr: &Expr, var: &str) -> bool {
+pub(super) fn expr_strictly_smaller_than_var(
+    expr: &Expr,
+    var: &str,
+    pos_vars: &BTreeSet<String>,
+    signed_params: &BTreeSet<&str>,
+) -> bool {
     match expr {
-        // Subtraction: `var - k` with `k >= 1` (or `smaller - k` with `k >= 0`)
-        Expr::Binary {
-            op: BinOp::Sub,
-            lhs,
-            rhs,
-        } => {
+        // Subtraction: `var - k` with `k >= 1` (signed params must be proven `> 0`)
+        Expr::Binary { op: BinOp::Sub, lhs, rhs } => {
+            if signed_params.contains(var) && !pos_vars.contains(var) {
+                return false;
+            }
             if let Some(k) = eval_const_i128(&rhs.node) {
-                if k >= 1 && expr_leq_var(&lhs.node, var) {
+                if k >= 1 && expr_leq_var(&lhs.node, var, pos_vars, signed_params) {
                     return true;
                 }
-                if k >= 0 && expr_strictly_smaller_than_var(&lhs.node, var) {
+                if k >= 0 && expr_strictly_smaller_than_var(&lhs.node, var, pos_vars, signed_params) {
                     return true;
                 }
             }
             false
         }
-        // Division: `var / k` with `k >= 2` (or `smaller / k` with `k >= 1`)
-        Expr::Binary {
-            op: BinOp::Div,
-            lhs,
-            rhs,
-        } => {
+        // Division: `var / k` with `k >= 2` requires `var > 0` (`0 / 2 == 0` and `-1 / 2 == -1`)
+        Expr::Binary { op: BinOp::Div, lhs, rhs } => {
+            if !pos_vars.contains(var) {
+                return false;
+            }
             if let Some(k) = eval_const_i128(&rhs.node) {
-                if k >= 2 && expr_leq_var(&lhs.node, var) {
+                if k >= 2 && expr_leq_var(&lhs.node, var, pos_vars, signed_params) {
                     return true;
                 }
-                if k >= 1 && expr_strictly_smaller_than_var(&lhs.node, var) {
+                if k >= 1 && expr_strictly_smaller_than_var(&lhs.node, var, pos_vars, signed_params) {
                     return true;
                 }
             }
             false
         }
-        // Bit shift right: `var >> k` with `k >= 1`
-        Expr::Binary {
-            op: BinOp::Shr,
-            lhs,
-            rhs,
-        } => {
+        // Bit shift right: `var >> k` with `k >= 1` requires `var > 0` (`0 >> 1 == 0`)
+        Expr::Binary { op: BinOp::Shr, lhs, rhs } => {
+            if !pos_vars.contains(var) {
+                return false;
+            }
             if let Some(k) = eval_const_i128(&rhs.node) {
-                if k >= 1 && expr_leq_var(&lhs.node, var) {
+                if k >= 1 && expr_leq_var(&lhs.node, var, pos_vars, signed_params) {
                     return true;
                 }
-                if k >= 0 && expr_strictly_smaller_than_var(&lhs.node, var) {
+                if k >= 0 && expr_strictly_smaller_than_var(&lhs.node, var, pos_vars, signed_params) {
                     return true;
                 }
             }
             false
         }
-        // Remainder / Euclidean GCD: `a % var` is strictly `< var` for `var > 0`
-        Expr::Binary {
-            op: BinOp::Mod,
-            rhs,
-            ..
-        } => expr_leq_var(&rhs.node, var),
-        // Conditional expression: strictly smaller iff both branches strictly decrease
-        Expr::IfExpr {
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            expr_strictly_smaller_than_var(&then_expr.node, var)
-                && expr_strictly_smaller_than_var(&else_expr.node, var)
+        // Remainder / Euclidean GCD: `a % var` is strictly `< var` only for `var > 0`
+        Expr::Binary { op: BinOp::Mod, rhs, .. } => {
+            pos_vars.contains(var) && expr_leq_var(&rhs.node, var, pos_vars, signed_params)
         }
-        // Collection shrinking when parameter itself is used as measure (`decreases xs`)
+        Expr::IfExpr { then_expr, else_expr, .. } => {
+            expr_strictly_smaller_than_var(&then_expr.node, var, pos_vars, signed_params)
+                && expr_strictly_smaller_than_var(&else_expr.node, var, pos_vars, signed_params)
+        }
         other => expr_strictly_smaller_collection(other, var),
     }
 }
@@ -284,7 +275,7 @@ pub(super) fn expr_strictly_smaller_than_var(expr: &Expr, var: &str) -> bool {
 pub(super) fn expr_strictly_smaller_collection(expr: &Expr, var: &str) -> bool {
     match expr {
         // Slice: `xs[1..]`, `xs[k..]` (k >= 1), `xs[..len(xs) - 1]`, `xs[0..len(xs) - k]`
-        Expr::Slice { base, start, end } if matches!(&base.node, Expr::Ident(v) if v == var) => {
+        Expr::Slice { base, start, end, .. } if matches!(&base.node, Expr::Ident(v) if v == var) => {
             let start_advances = start
                 .as_ref()
                 .and_then(|s| eval_const_i128(&s.node))

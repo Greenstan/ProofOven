@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 
-use proofoven_syntax::{Expr, ProtoStmt, Span, Spanned, Stmt};
+use proofoven_syntax::{BinOp, Expr, ProofItem, ProtoStmt, Span, Spanned, Stmt};
 
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
-use crate::lower::{collect_expr_idents, collect_stmts_idents};
-use crate::threat::parse_structured_threat;
+use crate::lower::{collect_expr_idents, collect_stmts_idents, parse_corruption_threshold};
+use crate::threat::{parse_structured_threat, AdversaryClass, ParsedThreat, ThreatThreshold};
 
 pub(super) fn collect_checked_party_uses(
     body: &[Spanned<ProtoStmt>],
@@ -210,4 +210,149 @@ pub(super) fn validate_threat_clause(
             None
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn validate_threat_bounds(
+    kind: &str,
+    name: &str,
+    threat_str: &str,
+    parsed: Option<&ParsedThreat>,
+    capacity: Option<usize>,
+    allowed_ordered: &[String],
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    if let Some(p) = parsed {
+        if let Some(k) = p.mobile_threshold {
+            if k == 0 {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_ADEQ_THREAT_PARTY_COUNT",
+                        OvenVerdict::Underbaked,
+                        span,
+                        format!(
+                            "{kind} '{name}' declares Mobile corruption threshold 0 in threat '{threat_str}' (requires threshold >= 1)"
+                        ),
+                    )
+                    .with_cause(BurnCause::AdequacyCollapse)
+                    .with_repair(format!(
+                        "Set `Mobile(threshold: k)` in {kind} '{name}' with k >= 1."
+                    )),
+                );
+            } else if let Some(cap) = capacity {
+                if cap > 0 && k > cap {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_ADEQ_THREAT_PARTY_COUNT",
+                            OvenVerdict::Underbaked,
+                            span,
+                            format!(
+                                "{kind} '{name}' declares Mobile corruption threshold {k} in threat '{threat_str}' which exceeds its total party/cohort capacity {cap}"
+                            ),
+                        )
+                        .with_cause(BurnCause::AdequacyCollapse)
+                        .with_repair(format!(
+                            "Lower the Mobile threshold to at most {cap} (e.g. `Mobile(threshold: {cap})`) or increase declared party/cohort capacity."
+                        )),
+                    );
+                }
+            }
+        }
+    }
+
+    let concrete_t_of_n = parsed
+        .and_then(|p| match &p.threshold {
+            Some(ThreatThreshold::Concrete { corrupt, total }) => Some((*corrupt, *total)),
+            _ => None,
+        })
+        .or_else(|| parse_corruption_threshold(threat_str));
+
+    if let Some((t, n)) = concrete_t_of_n {
+        if n == 0 || t == 0 || t > n {
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_ADEQ_THREAT_PARTY_COUNT",
+                    OvenVerdict::Underbaked,
+                    span,
+                    format!(
+                        "{kind} '{name}' has invalid corruption threshold `{t}-of-{n}` in threat '{threat_str}' (requires 1 <= t <= n and n >= 1)"
+                    ),
+                )
+                .with_cause(BurnCause::AdequacyCollapse)
+                .with_repair(format!(
+                    "Fix the corruption threshold in {kind} '{name}' so that 1 <= t <= n and n >= 1."
+                )),
+            );
+        } else if !allowed_ordered.is_empty() {
+            if let Some(cap) = capacity {
+                if n > cap {
+                    let valid_list = allowed_ordered.join(", ");
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_ADEQ_THREAT_PARTY_COUNT",
+                            OvenVerdict::Underbaked,
+                            span,
+                            format!(
+                                "{kind} '{name}' declares threat `{t}-of-{n}` which exceeds its {cap} declared/inherited parties [{valid_list}]"
+                            ),
+                        )
+                        .with_cause(BurnCause::AdequacyCollapse)
+                        .with_repair(format!(
+                            "Update the threat threshold to `{}-of-{cap}` or declare all {n} parties in `parties:`.",
+                            t.min(cap)
+                        )),
+                    );
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn check_unbounded_vs_computational(
+    kind: &str,
+    name: &str,
+    parsed: &ParsedThreat,
+    assuming: &[Spanned<Expr>],
+    claim: Option<&Spanned<Expr>>,
+    proof: &[Spanned<ProofItem>],
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    if parsed.adversary_class != Some(AdversaryClass::Unbounded) {
+        return;
+    }
+    let has_comp_claim = claim.is_some_and(|c| {
+        matches!(
+            &c.node,
+            Expr::Binary {
+                op: BinOp::IndistComp,
+                ..
+            }
+        )
+    });
+    let has_reduce = proof_uses_computational_reduce(proof);
+    if !assuming.is_empty() || has_comp_claim || has_reduce {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_THREAT_INVALID",
+                OvenVerdict::Underbaked,
+                span,
+                format!(
+                    "{kind} '{name}' declares an 'unbounded' adversary model but relies on computational assumptions, reductions, or computational indistinguishability"
+                ),
+            )
+            .with_cause(BurnCause::AdequacyCollapse)
+            .with_repair("Change the threat adversary class to `PPT`/`QPT` for computational assumptions, or prove the claim information-theoretically using `===` / `~=_s` with no computational `assuming` clause."),
+        );
+    }
+}
+
+fn proof_uses_computational_reduce(proof: &[Spanned<ProofItem>]) -> bool {
+    proof.iter().any(|item| match &item.node {
+        ProofItem::Case { body, .. } => proof_uses_computational_reduce(body),
+        ProofItem::HopChain { hops, .. } => hops.iter().any(|h| h.strategy.kind == "reduce"),
+        ProofItem::ByStrategy(s) => s.kind == "reduce",
+        _ => false,
+    })
 }

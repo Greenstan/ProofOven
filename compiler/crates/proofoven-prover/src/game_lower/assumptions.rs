@@ -62,10 +62,12 @@ pub(super) fn builtin_assumption_game_variants(
             let real_mul = vec![
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("a".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("b".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Return(Some(sp_expr(Expr::Tuple(vec![
@@ -81,14 +83,17 @@ pub(super) fn builtin_assumption_game_variants(
             let ideal_mul = vec![
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("a".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("b".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("c".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Return(Some(sp_expr(Expr::Tuple(vec![
@@ -101,10 +106,12 @@ pub(super) fn builtin_assumption_game_variants(
             let real_add = vec![
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("a".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("b".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Return(Some(sp_expr(Expr::Tuple(vec![
@@ -120,14 +127,17 @@ pub(super) fn builtin_assumption_game_variants(
             let ideal_add = vec![
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("a".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("b".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("c".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Return(Some(sp_expr(Expr::Tuple(vec![
@@ -143,6 +153,7 @@ pub(super) fn builtin_assumption_game_variants(
             let real = vec![
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("k".to_string()),
+                    ty: None,
                     dist: bits_lambda.clone(),
                 }),
                 sp_stmt(Stmt::Assign {
@@ -155,6 +166,7 @@ pub(super) fn builtin_assumption_game_variants(
             let ideal = vec![
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("y".to_string()),
+                    ty: None,
                     dist: bits_lambda,
                 }),
                 sp_stmt(Stmt::Return(Some(ident_expr("y")))),
@@ -165,6 +177,7 @@ pub(super) fn builtin_assumption_game_variants(
             let real_mul = vec![
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("x".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Return(Some(bin_expr(
@@ -176,6 +189,7 @@ pub(super) fn builtin_assumption_game_variants(
             let ideal_mul = vec![
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("y".to_string()),
+                    ty: None,
                     dist: ident_expr("G"),
                 }),
                 sp_stmt(Stmt::Return(Some(ident_expr("y")))),
@@ -183,6 +197,7 @@ pub(super) fn builtin_assumption_game_variants(
             let real_add = vec![
                 sp_stmt(Stmt::Sample {
                     pattern: Pattern::Ident("x".to_string()),
+                    ty: None,
                     dist: ident_expr("Z_q"),
                 }),
                 sp_stmt(Stmt::Return(Some(bin_expr(
@@ -232,7 +247,7 @@ pub(super) fn collect_syntax_stmts_all_idents(stmts: &[Spanned<Stmt>], out: &mut
                 collect_syntax_pattern_idents(pattern, out);
                 collect_syntax_expr_idents(&value.node, out);
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 collect_syntax_pattern_idents(pattern, out);
                 collect_syntax_expr_idents(&dist.node, out);
             }
@@ -332,6 +347,14 @@ pub(super) fn collect_syntax_pattern_idents(pat: &Pattern, out: &mut BTreeSet<St
         Pattern::Field { base, .. } => {
             out.insert(base.clone());
         }
+        Pattern::Place { root, steps } => {
+            out.insert(root.clone());
+            for step in steps {
+                if let proofoven_syntax::PlaceStep::Index(i) = step {
+                    collect_syntax_expr_idents(&i.node, out);
+                }
+            }
+        }
         Pattern::Literal(e) => collect_syntax_expr_idents(&e.node, out),
         Pattern::Wildcard => {}
     }
@@ -379,7 +402,7 @@ pub(super) fn collect_syntax_expr_idents(expr: &Expr, out: &mut BTreeSet<String>
             collect_syntax_expr_idents(&base.node, out);
             collect_syntax_expr_idents(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             collect_syntax_expr_idents(&base.node, out);
             if let Some(s) = start {
                 collect_syntax_expr_idents(&s.node, out);

@@ -311,7 +311,7 @@ pub(super) fn lower_sim_body(
             return Err("simulator has unreachable statement after output/return".to_string());
         }
         match &sp.node {
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 // AUD-SIM-1: Validate simulator sampling distribution strictly (`Z(q)` with `q >= 2`).
                 let q = extract_z_modulus_strict(&dist.node)?;
                 if let Some(prev_q) = modulus {

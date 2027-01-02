@@ -88,7 +88,7 @@ impl<'a> Deriver<'a> {
                 self.scan_expr_forbidden(&base.node, span)?;
                 self.scan_expr_forbidden(&index.node, span)
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice { base, start, end, .. } => {
                 self.scan_expr_forbidden(&base.node, span)?;
                 if let Some(s) = start {
                     self.scan_expr_forbidden(&s.node, span)?;

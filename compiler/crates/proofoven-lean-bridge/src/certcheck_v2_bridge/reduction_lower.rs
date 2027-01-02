@@ -114,7 +114,7 @@ pub(super) fn lower_oracle_reduction_ctx(
                 let expr = canon_expr_to_crypto(&lower_syntax_expr(&value.node));
                 out.push(GameStmt::Assign { var, expr });
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let var = lower_pattern_var(pattern);
                 let domain = lower_domain(&dist.node);
                 out.push(GameStmt::Sample { var, domain });

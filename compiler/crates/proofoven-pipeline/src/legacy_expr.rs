@@ -233,7 +233,9 @@ pub(crate) fn expr_references_broken_primitive_bake(expr: &Expr, prim_name: &str
             expr_references_broken_primitive_bake(&k.node, prim_name)
                 || expr_references_broken_primitive_bake(&v.node, prim_name)
         }),
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             expr_references_broken_primitive_bake(&base.node, prim_name)
                 || start.as_ref().is_some_and(|s| expr_references_broken_primitive_bake(&s.node, prim_name))
                 || end.as_ref().is_some_and(|e| expr_references_broken_primitive_bake(&e.node, prim_name))
@@ -360,7 +362,9 @@ pub(crate) fn expr_has_critical_hash_call_bake(
             expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, ir)
                 || expr_has_critical_hash_call_bake(&index.node, prim_name, hash_vars, ir)
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, ir)
                 || start.as_ref().is_some_and(|s| expr_has_critical_hash_call_bake(&s.node, prim_name, hash_vars, ir))
                 || end.as_ref().is_some_and(|e| expr_has_critical_hash_call_bake(&e.node, prim_name, hash_vars, ir))

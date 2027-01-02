@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use proofoven_syntax::{Expr, ProofItem, Spanned, TopDecl};
+use proofoven_syntax::{Expr, Spanned, TopDecl};
 
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
 use crate::lower::collect_expr_idents;
@@ -16,9 +16,9 @@ pub(super) fn gate1_stateful_collapse(
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     for decl in decls {
-        let (name, headers, proof) = match &decl.node {
-            TopDecl::Theorem { name, headers, proof, .. }
-            | TopDecl::Lemma { name, headers, proof, .. } => (name, headers, proof),
+        let (name, headers) = match &decl.node {
+            TopDecl::Theorem { name, headers, .. }
+            | TopDecl::Lemma { name, headers, .. } => (name, headers),
             _ => continue,
         };
 
@@ -28,10 +28,6 @@ pub(super) fn gate1_stateful_collapse(
 
         // Reactive UC-style `realizes` / indifferentiability `indiff` claims are NOT a single-round stateless collapse.
         if matches!(claim.node, Expr::Realizes { .. } | Expr::Indiff { .. }) {
-            continue;
-        }
-        let has_reactive_case = proof_has_reactive_simulator(proof);
-        if has_reactive_case {
             continue;
         }
 
@@ -62,13 +58,4 @@ pub(super) fn gate1_stateful_collapse(
             }
         }
     }
-}
-
-fn proof_has_reactive_simulator(proof: &[Spanned<ProofItem>]) -> bool {
-    proof.iter().any(|item| match &item.node {
-        ProofItem::Case { using: Some(_), .. } => true,
-        ProofItem::Case { body, .. } => proof_has_reactive_simulator(body),
-        ProofItem::ByStrategy(s) if s.kind == "sim_synth" => true,
-        _ => false,
-    })
 }

@@ -1,7 +1,125 @@
 use super::expr_eval::eval_expr;
-use super::types::{FlowVal, FunctionFlowSummary, ParamFlow};
-use proofoven_syntax::{Pattern, Span, Spanned, Stmt};
+use super::types::{merge_elem_uses, FlowVal, FunctionFlowSummary, ParamFlow};
+use proofoven_syntax::{BinOp, Expr, Pattern, Span, Spanned, Stmt, UnaryOp};
 use std::collections::BTreeMap;
+
+pub(super) fn eval_const_int(expr: &Expr) -> Option<i64> {
+    match expr {
+        Expr::Int(n) => i64::try_from(*n).ok(),
+        Expr::BigInt(s) => s.parse::<i64>().ok(),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => eval_const_int(&expr.node)?.checked_neg(),
+        Expr::Binary { op, lhs, rhs } => {
+            let l = eval_const_int(&lhs.node)?;
+            let r = eval_const_int(&rhs.node)?;
+            match op {
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r),
+                BinOp::Mul => l.checked_mul(r),
+                BinOp::Div if r != 0 => l.checked_div(r),
+                BinOp::Mod if r != 0 => l.checked_rem(r),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn eval_const_bool(expr: &Expr) -> Option<bool> {
+    match expr {
+        Expr::Bool(b) => Some(*b),
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr,
+        } => eval_const_bool(&expr.node).map(|b| !b),
+        Expr::Binary { op, lhs, rhs } => match op {
+            BinOp::And => match (eval_const_bool(&lhs.node), eval_const_bool(&rhs.node)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(a), Some(b)) => Some(a && b),
+                _ => None,
+            },
+            BinOp::Or => match (eval_const_bool(&lhs.node), eval_const_bool(&rhs.node)) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(a), Some(b)) => Some(a || b),
+                _ => None,
+            },
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let l = eval_const_int(&lhs.node)?;
+                let r = eval_const_int(&rhs.node)?;
+                Some(match op {
+                    BinOp::Eq => l == r,
+                    BinOp::Ne => l != r,
+                    BinOp::Lt => l < r,
+                    BinOp::Le => l <= r,
+                    BinOp::Gt => l > r,
+                    BinOp::Ge => l >= r,
+                    _ => false,
+                })
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn static_for_trip_count(iter: &Expr) -> Option<usize> {
+    match iter {
+        Expr::Range {
+            start,
+            end,
+            inclusive,
+        } => {
+            let s = eval_const_int(&start.node)?;
+            let e = eval_const_int(&end.node)?;
+            let diff = e.checked_sub(s)?;
+            if *inclusive {
+                if diff < 0 {
+                    Some(0)
+                } else {
+                    usize::try_from(diff.checked_add(1)?).ok()
+                }
+            } else if diff <= 0 {
+                Some(0)
+            } else {
+                usize::try_from(diff).ok()
+            }
+        }
+        Expr::List(xs) | Expr::Tuple(xs) | Expr::Set(xs) => Some(xs.len()),
+        Expr::Map(xs) => Some(xs.len()),
+        _ => None,
+    }
+}
+
+pub(super) fn merge_param_flows(dst: &mut [ParamFlow], branches: &[Vec<ParamFlow>]) {
+    for (i, pf) in dst.iter_mut().enumerate() {
+        let mut max_mask_cnt = pf.mask_use_count;
+        let mut max_nonce_cnt = pf.nonce_use_count;
+        for br in branches {
+            if let Some(bp) = br.get(i) {
+                pf.flows_to_output |= bp.flows_to_output;
+                pf.used_in_mask |= bp.used_in_mask;
+                pf.used_as_nonce |= bp.used_as_nonce;
+                max_mask_cnt = max_mask_cnt.max(bp.mask_use_count);
+                max_nonce_cnt = max_nonce_cnt.max(bp.nonce_use_count);
+                merge_elem_uses(&mut pf.mask_elem_uses, &bp.mask_elem_uses);
+                merge_elem_uses(&mut pf.nonce_elem_uses, &bp.nonce_elem_uses);
+                if pf.policy_override.is_none() {
+                    pf.policy_override = bp.policy_override;
+                }
+                if pf.mask_sink.is_none() {
+                    pf.mask_sink = bp.mask_sink.clone();
+                }
+                if pf.nonce_sink.is_none() {
+                    pf.nonce_sink = bp.nonce_sink.clone();
+                }
+            }
+        }
+        pf.mask_use_count = max_mask_cnt;
+        pf.nonce_use_count = max_nonce_cnt;
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn eval_stmts(
@@ -32,17 +150,37 @@ fn bind_pattern(pat: &Pattern, val: &FlowVal, env: &mut BTreeMap<String, FlowVal
         Pattern::Ident(name) if name != "_" => {
             env.insert(name.clone(), val.clone());
         }
-        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
-            for p in ps {
-                bind_pattern(p, val, env);
+        Pattern::Tuple(ps) => {
+            let has_tuple_aliases = val.tuple_alias_params.len() == ps.len();
+            for (i, p) in ps.iter().enumerate() {
+                let mut elem_val = val.clone();
+                if has_tuple_aliases {
+                    elem_val.alias_params = val.tuple_alias_params[i].clone();
+                    elem_val.mask_params.extend(elem_val.alias_params.iter().copied());
+                    elem_val.tuple_alias_params.clear();
+                    elem_val.elem_access = None;
+                } else {
+                    elem_val.alias_params.clear();
+                    elem_val.tuple_alias_params.clear();
+                    elem_val.elem_access = None;
+                }
+                bind_pattern(p, &elem_val, env);
             }
         }
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } => {
+        Pattern::Constructor { args: ps, .. } => {
+            let elem_val = val.clone().without_aliases();
+            for p in ps {
+                bind_pattern(p, &elem_val, env);
+            }
+        }
+        Pattern::Index { base, .. }
+        | Pattern::Field { base, .. }
+        | Pattern::Place { root: base, .. } => {
             // Assignment mutates a container; conservatively taint the base binding.
             if let Some(prev) = env.get(base).cloned() {
-                env.insert(base.clone(), prev.union(val));
+                env.insert(base.clone(), prev.union(val).without_aliases());
             } else {
-                env.insert(base.clone(), val.clone());
+                env.insert(base.clone(), val.clone().without_aliases());
             }
         }
         _ => {}
@@ -78,7 +216,7 @@ fn eval_stmt(
             let val = eval_expr(&value.node, env, param_flows, scope, summaries, suffix_index);
             bind_pattern(pattern, &val, env);
         }
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, dist, .. } => {
             let mut val = eval_expr(&dist.node, env, param_flows, scope, summaries, suffix_index);
             val.random = true;
             bind_pattern(pattern, &val, env);
@@ -117,8 +255,13 @@ fn eval_stmt(
             var, iter, body, ..
         } => {
             let it = eval_expr(&iter.node, env, param_flows, scope, summaries, suffix_index);
+            let trips = static_for_trip_count(&iter.node);
+            if trips == Some(0) {
+                return;
+            }
             bind_pattern(var, &it, env);
-            for _ in 0..2 {
+            let iters = if trips == Some(1) { 1 } else { 2 };
+            for _ in 0..iters {
                 eval_stmts(body, env, param_flows, output, scope, summaries, suffix_index);
             }
         }
@@ -130,6 +273,9 @@ fn eval_stmt(
             let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, suffix_index);
             if let Some(it) = expected_iters {
                 let _ = eval_expr(&it.node, env, param_flows, scope, summaries, suffix_index);
+            }
+            if eval_const_bool(&cond.node) == Some(false) {
+                return;
             }
             for _ in 0..2 {
                 eval_stmts(body, env, param_flows, output, scope, summaries, suffix_index);
@@ -146,29 +292,60 @@ fn eval_stmt(
             else_branch,
         } => {
             let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, suffix_index);
-            let mut then_env = env.clone();
-            eval_stmts(
-                then_branch,
-                &mut then_env,
-                param_flows,
-                output,
-                scope,
-                summaries,
-                suffix_index,
-            );
-            let mut else_env = env.clone();
-            if let Some(eb) = else_branch {
-                eval_stmts(
-                    eb,
-                    &mut else_env,
-                    param_flows,
-                    output,
-                    scope,
-                    summaries,
-                    suffix_index,
-                );
+            match eval_const_bool(&cond.node) {
+                Some(true) => {
+                    eval_stmts(
+                        then_branch,
+                        env,
+                        param_flows,
+                        output,
+                        scope,
+                        summaries,
+                        suffix_index,
+                    );
+                }
+                Some(false) => {
+                    if let Some(eb) = else_branch {
+                        eval_stmts(
+                            eb,
+                            env,
+                            param_flows,
+                            output,
+                            scope,
+                            summaries,
+                            suffix_index,
+                        );
+                    }
+                }
+                None => {
+                    let mut then_env = env.clone();
+                    let mut then_flows = param_flows.to_vec();
+                    eval_stmts(
+                        then_branch,
+                        &mut then_env,
+                        &mut then_flows,
+                        output,
+                        scope,
+                        summaries,
+                        suffix_index,
+                    );
+                    let mut else_env = env.clone();
+                    let mut else_flows = param_flows.to_vec();
+                    if let Some(eb) = else_branch {
+                        eval_stmts(
+                            eb,
+                            &mut else_env,
+                            &mut else_flows,
+                            output,
+                            scope,
+                            summaries,
+                            suffix_index,
+                        );
+                    }
+                    merge_param_flows(param_flows, &[then_flows, else_flows]);
+                    *env = merge_envs(&then_env, &else_env);
+                }
             }
-            *env = merge_envs(&then_env, &else_env);
         }
         Stmt::Match { scrutinee, arms } => {
             let _ = eval_expr(
@@ -180,22 +357,28 @@ fn eval_stmt(
                 suffix_index,
             );
             let mut merged: Option<BTreeMap<String, FlowVal>> = None;
+            let mut arm_flows = Vec::with_capacity(arms.len());
             for (pat, body) in arms {
                 let mut arm_env = env.clone();
+                let mut af = param_flows.to_vec();
                 bind_pattern(pat, &FlowVal::default(), &mut arm_env);
                 eval_stmts(
                     body,
                     &mut arm_env,
-                    param_flows,
+                    &mut af,
                     output,
                     scope,
                     summaries,
                     suffix_index,
                 );
+                arm_flows.push(af);
                 merged = Some(match merged {
                     Some(prev) => merge_envs(&prev, &arm_env),
                     None => arm_env,
                 });
+            }
+            if !arm_flows.is_empty() {
+                merge_param_flows(param_flows, &arm_flows);
             }
             if let Some(m) = merged {
                 *env = merge_envs(env, &m);

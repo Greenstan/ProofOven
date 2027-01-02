@@ -314,7 +314,13 @@ impl<'a> Parser<'a> {
                     self.advance();
                     break;
                 }
-                TokenKind::Dedent | TokenKind::RBrace => break,
+                TokenKind::Dedent => break,
+                TokenKind::RBrace => {
+                    if !self.in_braced_block {
+                        self.advance();
+                    }
+                    break;
+                }
                 _ => {
                     self.advance();
                 }

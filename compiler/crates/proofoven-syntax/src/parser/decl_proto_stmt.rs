@@ -89,8 +89,18 @@ impl<'a> Parser<'a> {
         if self.check_kw("round") {
             if let TokenKind::Int { raw, radix } = self.peek_at(1).kind.clone() {
                 self.advance(); // 'round'
-                self.advance(); // int
-                let round_num = parse_int_u64(&raw, radix).unwrap_or(0);
+                let num_tok = self.advance(); // int
+                let round_num = match parse_int_u64(&raw, radix) {
+                    Some(n) => n,
+                    None => {
+                        self.error_at(
+                            num_tok.span,
+                            format!("round number `{raw}` is out of range (expected u64 integer)"),
+                            Some("Use a non-negative integer round number that fits in u64.".to_string()),
+                        );
+                        0
+                    }
+                };
                 let errs_before = self.errors.len();
                 let body = self.parse_proto_block();
                 if body.is_empty() && self.errors.len() == errs_before {
@@ -137,7 +147,18 @@ impl<'a> Parser<'a> {
                 let _ = self.parse_proto_block();
                 return None;
             }
-            if self.is_ident_at(1) {
+            if self.is_ident_at(1)
+                || matches!(
+                    self.peek_at(1).kind,
+                    TokenKind::Float { .. }
+                        | TokenKind::Str(_)
+                        | TokenKind::HexBytes(_)
+                        | TokenKind::True
+                        | TokenKind::False
+                        | TokenKind::Minus
+                        | TokenKind::LParen
+                )
+            {
                 self.advance(); // 'round'
                 let bad_tok = self.peek().clone();
                 self.error_at(
@@ -241,7 +262,22 @@ impl<'a> Parser<'a> {
                     ),
                     Some("Write `phase <name>:` followed by rounds or party blocks.".to_string()),
                 );
-                self.sync_to_next_stmt();
+                while !self.is_eof()
+                    && !matches!(
+                        self.peek().kind,
+                        TokenKind::Colon
+                            | TokenKind::LBrace
+                            | TokenKind::Newline
+                            | TokenKind::Semicolon
+                            | TokenKind::Dedent
+                            | TokenKind::RBrace
+                    )
+                {
+                    self.advance();
+                }
+                if matches!(self.peek().kind, TokenKind::Colon | TokenKind::LBrace) {
+                    let _ = self.parse_proto_block();
+                }
                 return None;
             }
             if matches!(
@@ -390,6 +426,28 @@ impl<'a> Parser<'a> {
         }
 
         let stmt = self.parse_stmt()?;
+        if let Stmt::Expr(Spanned {
+            node: Expr::Ident(ref name),
+            span,
+        }) = stmt.node
+        {
+            let msg = match name.as_str() {
+                "phase" => "protocol `phase` requires a name and block (`phase <name>:`)".to_string(),
+                "round" => "protocol `round` requires a round number or `<var> in <range>`".to_string(),
+                "party" => "protocol `party` block requires a party name before ':'".to_string(),
+                "parties" => "`parties` clause requires `:` and at least one party name".to_string(),
+                "threat" | "requires" | "assuming" | "realizes" => {
+                    format!("`{name}` clause in protocol is missing its argument")
+                }
+                other => format!("unexpected bare identifier `{other}` in protocol body"),
+            };
+            self.error_at(
+                span,
+                msg,
+                Some("Protocol bodies accept `parties:`, `state:`, `phase`, `round`, `party`/`<P>:`, `<A> -> <B>:`, `on` handlers, and statements.".to_string()),
+            );
+            return None;
+        }
         let sp = stmt.span;
         Some(Spanned::new(ProtoStmt::Stmt(stmt.node), sp))
     }

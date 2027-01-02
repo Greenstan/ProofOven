@@ -681,6 +681,7 @@ test "param defaults":
                     default: Some(sp(Expr::Int(26))),
                     is_secparam: false,
                     is_const: false,
+                    attrs: Vec::new(),
                 }],
                 kinds: vec!["SymEnc".to_string()],
                 bounds: Vec::new(),
@@ -698,6 +699,7 @@ test "param defaults":
                                 default: None,
                                 is_secparam: false,
                                 is_const: false,
+                                attrs: Vec::new(),
                             },
                             Param {
                                 name: "k".to_string(),
@@ -708,6 +710,7 @@ test "param defaults":
                                 default: None,
                                 is_secparam: false,
                                 is_const: false,
+                                attrs: Vec::new(),
                             },
                         ],
                         ret: Some(TypeExpr::Named {

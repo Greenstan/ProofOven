@@ -343,6 +343,7 @@ pub(super) fn validate_mac_keygen(
             Stmt::Sample {
                 pattern: Pattern::Ident(var),
                 dist,
+                ..
             } => {
                 let bits = match &dist.node {
                     Expr::Call { callee, args, .. }

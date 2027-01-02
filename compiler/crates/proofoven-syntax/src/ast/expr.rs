@@ -102,6 +102,8 @@ pub enum Expr {
         base: Box<Spanned<Expr>>,
         start: Option<Box<Spanned<Expr>>>,
         end: Option<Box<Spanned<Expr>>>,
+        #[serde(default)]
+        inclusive: bool,
     },
     Range {
         start: Box<Spanned<Expr>>,

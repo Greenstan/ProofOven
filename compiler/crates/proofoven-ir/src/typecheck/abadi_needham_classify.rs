@@ -402,7 +402,7 @@ pub(super) fn expr_contains_integrity_call(expr: &Expr, schemes: &SchemeKindTabl
             expr_contains_integrity_call(&base.node, schemes)
                 || expr_contains_integrity_call(&index.node, schemes)
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             expr_contains_integrity_call(&base.node, schemes)
                 || start
                     .as_ref()

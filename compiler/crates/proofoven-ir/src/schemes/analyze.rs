@@ -22,6 +22,7 @@ pub fn analyze_all_schemes(ast: &SourceFile) -> Vec<SchemeInfo> {
     }
     let prob_closure = compute_probabilistic_fn_closure(ast);
     let flow_analysis = ProgramFlowAnalysis::new(ast);
+    let derive_ctx = crate::invert::context_from_source_file(ast);
     let file_allow_missing_inverse = source_has_unattached_allow_tag(&ast.source, "scheme_missing_inverse");
     let mut root_aliases = TypeAliasTable::new();
     collect_local_type_aliases(&ast.items, &mut root_aliases);
@@ -36,6 +37,7 @@ pub fn analyze_all_schemes(ast: &SourceFile) -> Vec<SchemeInfo> {
         &root_fns,
         &prob_closure,
         &flow_analysis,
+        &derive_ctx,
         file_allow_missing_inverse,
         &mut results,
     );
@@ -56,27 +58,38 @@ fn collect_local_fns<'a>(
     fns: &mut BTreeMap<String, VisibleFn<'a>>,
 ) {
     for item in items {
-        if let TopDecl::Fn {
-            name,
-            params,
-            ret,
-            body,
-            ..
-        } = &item.node
-        {
-            let qualified_name = if module_prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{}.{name}", module_prefix.join("."))
-            };
-            let entry = VisibleFn {
-                qualified_name: qualified_name.clone(),
+        match &item.node {
+            TopDecl::Fn {
+                name,
                 params,
-                ret: ret.as_ref(),
+                ret,
                 body,
-            };
-            fns.insert(name.clone(), entry.clone());
-            fns.insert(qualified_name, entry);
+                ..
+            } => {
+                let qualified_name = if module_prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{name}", module_prefix.join("."))
+                };
+                let entry = VisibleFn {
+                    qualified_name: qualified_name.clone(),
+                    params,
+                    ret: ret.as_ref(),
+                    body,
+                };
+                if module_prefix.is_empty() {
+                    fns.insert(name.clone(), entry.clone());
+                } else {
+                    fns.entry(name.clone()).or_insert_with(|| entry.clone());
+                }
+                fns.insert(qualified_name, entry);
+            }
+            TopDecl::Module { name, body, .. } => {
+                let mut child = module_prefix.to_vec();
+                child.push(name.clone());
+                collect_local_fns(body, &child, fns);
+            }
+            _ => {}
         }
     }
 }
@@ -122,6 +135,7 @@ fn collect_local_type_aliases(items: &[Spanned<TopDecl>], aliases: &mut TypeAlia
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn analyze_decls_recursive<'a>(
     items: &'a [Spanned<TopDecl>],
     module_prefix: &[String],
@@ -129,6 +143,7 @@ fn analyze_decls_recursive<'a>(
     inherited_fns: &BTreeMap<String, VisibleFn<'a>>,
     prob_closure: &BTreeSet<String>,
     flow_analysis: &ProgramFlowAnalysis,
+    derive_ctx: &crate::invert::DeriveContext,
     inherited_allow_missing_inverse: bool,
     out: &mut Vec<SchemeInfo>,
 ) {
@@ -152,6 +167,7 @@ fn analyze_decls_recursive<'a>(
                     &child_fns,
                     prob_closure,
                     flow_analysis,
+                    derive_ctx,
                     child_allow,
                     out,
                 );
@@ -187,6 +203,7 @@ fn analyze_decls_recursive<'a>(
                     &scheme_fns,
                     prob_closure,
                     flow_analysis,
+                    derive_ctx,
                     inherited_allow_missing_inverse,
                 );
                 out.push(info);

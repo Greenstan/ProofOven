@@ -452,6 +452,24 @@ impl InfoFlowAnalyzer {
                 }
             }
             Pattern::Wildcard | Pattern::Literal(_) => {}
+            Pattern::Place { root, steps } => {
+                let mut elem_val = val.clone();
+                for step in steps {
+                    if let proofoven_syntax::PlaceStep::Index(index) = step {
+                        let idx_val = self.eval_expr_val(&index.node, env, pc);
+                        elem_val = FlowVal::join(&elem_val, &idx_val);
+                    }
+                }
+                let updated = if let Some(existing) = env.get(root).cloned() {
+                    FlowVal::join(&existing, &elem_val.as_scalar())
+                } else {
+                    elem_val.as_scalar()
+                };
+                if updated.label() == Label::Secret && self.emit_effects {
+                    self.secret_vars.insert(root.clone());
+                }
+                env.set_overwrite(root.clone(), updated);
+            }
         }
     }
 

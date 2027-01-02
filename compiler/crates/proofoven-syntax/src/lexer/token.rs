@@ -108,6 +108,24 @@ pub enum TokenKind {
 }
 
 impl TokenKind {
+    pub fn ends_expr(&self) -> bool {
+        matches!(
+            self,
+            TokenKind::Ident(_)
+                | TokenKind::Int { .. }
+                | TokenKind::Float { .. }
+                | TokenKind::Str(_)
+                | TokenKind::HexBytes(_)
+                | TokenKind::True
+                | TokenKind::False
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::RBrace
+                | TokenKind::Forall
+                | TokenKind::Exists
+        )
+    }
+
     pub fn describe(&self) -> &'static str {
         match self {
             TokenKind::Indent => "indentation",

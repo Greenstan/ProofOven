@@ -168,8 +168,53 @@ pub(super) fn infer_u64_param_from_strategy(strategy: &HopStrategy, keys: &[&str
     default
 }
 
+fn strip_quoted_strings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quoted = String::new();
+    let mut chars = text.chars();
+    let mut in_quote = false;
+    while let Some(c) = chars.next() {
+        if in_quote {
+            if c == '\\' {
+                quoted.push(c);
+                if let Some(esc) = chars.next() {
+                    quoted.push(esc);
+                }
+            } else if c == '"' {
+                in_quote = false;
+                quoted.clear();
+                out.push(' ');
+            } else {
+                quoted.push(c);
+            }
+        } else if c == '"' {
+            in_quote = true;
+            quoted.clear();
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    if in_quote {
+        // Unclosed quote: preserve trailing text so keywords like `QPT` are not swallowed.
+        out.push_str(&quoted);
+    }
+    out
+}
+
 pub(super) fn is_quantum_threat_text(text: &str) -> bool {
-    let low = text.to_ascii_lowercase();
+    if let Ok(parsed) = proofoven_ir::threat::parse_structured_threat(text) {
+        return parsed.adversary_class == Some(proofoven_ir::threat::AdversaryClass::Qpt)
+            || parsed
+                .corruption_modes
+                .contains(&proofoven_ir::threat::ThreatMode::Quantum)
+            || parsed
+                .models
+                .iter()
+                .any(|(m, _)| *m == proofoven_ir::threat::IdealizedModel::Qrom);
+    }
+    let stripped = strip_quoted_strings(text);
+    let low = stripped.to_ascii_lowercase();
     low.contains("quantum")
         || low
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')

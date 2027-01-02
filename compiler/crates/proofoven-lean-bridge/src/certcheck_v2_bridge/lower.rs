@@ -143,7 +143,11 @@ pub(super) fn lower_pattern_var(pat: &Pattern) -> String {
                 joined
             }
         }
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } if !base.trim().is_empty() => {
+        Pattern::Index { base, .. }
+        | Pattern::Field { base, .. }
+        | Pattern::Place { root: base, .. }
+            if !base.trim().is_empty() =>
+        {
             base.clone()
         }
         Pattern::Constructor { name, .. } if !name.trim().is_empty() => name.clone(),
@@ -202,7 +206,7 @@ pub(super) fn lower_ast_stmts(stmts: &[Spanned<Stmt>]) -> Vec<GameStmt> {
                 let expr = canon_expr_to_crypto(&lower_syntax_expr(&value.node));
                 out.push(GameStmt::Assign { var, expr });
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let var = lower_pattern_var(pattern);
                 let domain = lower_domain(&dist.node);
                 out.push(GameStmt::Sample { var, domain });

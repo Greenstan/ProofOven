@@ -275,7 +275,9 @@ impl InfoFlowAnalyzer {
                 self.collect_secret_params_in_expr(&base.node, params, scope, out, visited_fns);
                 self.collect_secret_params_in_expr(&index.node, params, scope, out, visited_fns);
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice {
+                base, start, end, ..
+            } => {
                 self.collect_secret_params_in_expr(&base.node, params, scope, out, visited_fns);
                 if let Some(s) = start {
                     self.collect_secret_params_in_expr(&s.node, params, scope, out, visited_fns);

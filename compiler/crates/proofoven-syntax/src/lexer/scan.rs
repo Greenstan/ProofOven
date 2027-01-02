@@ -11,6 +11,25 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Vec<ParseError>> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DelimiterKind {
+    Paren,
+    ListBracket,
+    PostfixBracket,
+    Brace,
+}
+
+pub(super) fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+    )
+}
+
 pub(super) struct Lexer<'a> {
     pub(super) src: &'a str,
     pub(super) bytes: &'a [u8],
@@ -19,7 +38,7 @@ pub(super) struct Lexer<'a> {
     pub(super) col: usize,
     at_line_start: bool,
     indent_stack: Vec<usize>,
-    bracket_depth: usize,
+    pub(super) delim_stack: Vec<DelimiterKind>,
     pub(super) tokens: Vec<Token>,
     pub(super) errors: Vec<ParseError>,
 }
@@ -34,7 +53,7 @@ impl<'a> Lexer<'a> {
             col: 1,
             at_line_start: true,
             indent_stack: vec![0],
-            bracket_depth: 0,
+            delim_stack: Vec::new(),
             tokens: Vec::with_capacity(src.len() / 6 + 16),
             errors: Vec::new(),
         }
@@ -42,7 +61,7 @@ impl<'a> Lexer<'a> {
 
     fn run(&mut self) {
         while self.pos < self.bytes.len() {
-            if self.at_line_start && self.bracket_depth == 0 {
+            if self.at_line_start && self.delim_stack.is_empty() {
                 if !self.handle_indentation() {
                     continue;
                 }
@@ -74,27 +93,34 @@ impl<'a> Lexer<'a> {
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.lex_ident_ascii(),
                 b'(' => {
                     self.emit_single(TokenKind::LParen);
-                    self.bracket_depth += 1;
+                    self.delim_stack.push(DelimiterKind::Paren);
                 }
                 b')' => {
                     self.emit_single(TokenKind::RParen);
-                    self.bracket_depth = self.bracket_depth.saturating_sub(1);
+                    self.pop_matching_delim(|d| d == DelimiterKind::Paren);
                 }
                 b'[' => {
+                    let is_postfix = self.tokens.last().is_some_and(|t| t.kind.ends_expr());
                     self.emit_single(TokenKind::LBracket);
-                    self.bracket_depth += 1;
+                    self.delim_stack.push(if is_postfix {
+                        DelimiterKind::PostfixBracket
+                    } else {
+                        DelimiterKind::ListBracket
+                    });
                 }
                 b']' => {
                     self.emit_single(TokenKind::RBracket);
-                    self.bracket_depth = self.bracket_depth.saturating_sub(1);
+                    self.pop_matching_delim(|d| {
+                        matches!(d, DelimiterKind::ListBracket | DelimiterKind::PostfixBracket)
+                    });
                 }
                 b'{' => {
                     self.emit_single(TokenKind::LBrace);
-                    self.bracket_depth += 1;
+                    self.delim_stack.push(DelimiterKind::Brace);
                 }
                 b'}' => {
                     self.emit_single(TokenKind::RBrace);
-                    self.bracket_depth = self.bracket_depth.saturating_sub(1);
+                    self.pop_matching_delim(|d| d == DelimiterKind::Brace);
                 }
                 b'<' => self.lex_lt(),
                 b'>' => self.lex_gt(),
@@ -173,35 +199,48 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        if self.pos >= self.bytes.len() {
-            self.at_line_start = false;
-            return false;
-        }
+        loop {
+            if self.pos >= self.bytes.len() {
+                self.at_line_start = false;
+                return false;
+            }
 
-        match self.bytes[self.pos] {
-            b'\r' => {
-                self.handle_newline(true);
-                return false;
+            match self.bytes[self.pos] {
+                b'\r' => {
+                    self.handle_newline(true);
+                    return false;
+                }
+                b'\n' => {
+                    self.handle_newline(false);
+                    return false;
+                }
+                b'/' if self.peek_byte(1) == Some(b'/') => {
+                    self.skip_line_comment();
+                    return false;
+                }
+                b'/' if self.peek_byte(1) == Some(b'*') => {
+                    self.skip_block_comment();
+                    // Continue scanning the rest of the line so comment-only lines
+                    // produce no INDENT/DEDENT while trailing code preserves `width`.
+                    while self.pos < self.bytes.len()
+                        && matches!(self.bytes[self.pos], b' ' | b'\t')
+                    {
+                        self.pos += 1;
+                        self.col += 1;
+                    }
+                    continue;
+                }
+                _ => break,
             }
-            b'\n' => {
-                self.handle_newline(false);
-                return false;
-            }
-            b'/' if self.peek_byte(1) == Some(b'/') => {
-                self.skip_line_comment();
-                return false;
-            }
-            b'/' if self.peek_byte(1) == Some(b'*') => {
-                self.skip_block_comment();
-                // Remain at_line_start if block comment ended right at newline/spaces.
-                return false;
-            }
-            _ => {}
         }
 
         self.at_line_start = false;
         let current = *self.indent_stack.last().unwrap_or(&0);
-        let span = Span::new(line_start_pos, self.pos, line_num, 1);
+        let span = if self.line == line_num {
+            Span::new(line_start_pos, self.pos, line_num, 1)
+        } else {
+            Span::new(self.pos, self.pos, self.line, self.col)
+        };
 
         if width > current {
             self.indent_stack.push(width);
@@ -239,7 +278,7 @@ impl<'a> Lexer<'a> {
         }
         self.line += 1;
         self.col = 1;
-        if self.bracket_depth == 0 {
+        if self.delim_stack.is_empty() {
             if let Some(last) = self.tokens.last() {
                 if !matches!(
                     last.kind,
@@ -261,8 +300,18 @@ impl<'a> Lexer<'a> {
             if b == b'\n' || b == b'\r' {
                 break;
             }
-            self.pos += 1;
-            self.col += 1;
+            if b >= 0x80 {
+                let ch_start = self.pos;
+                let ch_line = self.line;
+                let ch_col = self.col;
+                let Some(ch) = self.next_char() else {
+                    break;
+                };
+                self.report_bidi_if_present(ch, ch_start, ch_line, ch_col);
+            } else {
+                self.pos += 1;
+                self.col += 1;
+            }
         }
     }
 
@@ -296,8 +345,13 @@ impl<'a> Lexer<'a> {
                 self.line += 1;
                 self.col = 1;
             } else if b >= 0x80 {
-                let ch = self.next_char();
-                let _ = ch;
+                let ch_start = self.pos;
+                let ch_line = self.line;
+                let ch_col = self.col;
+                let Some(ch) = self.next_char() else {
+                    break;
+                };
+                self.report_bidi_if_present(ch, ch_start, ch_line, ch_col);
             } else {
                 self.pos += 1;
                 self.col += 1;
@@ -314,6 +368,12 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn pop_matching_delim(&mut self, matches_delim: impl FnOnce(DelimiterKind) -> bool) {
+        if self.delim_stack.last().copied().is_some_and(matches_delim) {
+            self.delim_stack.pop();
+        }
+    }
+
     fn emit_single(&mut self, kind: TokenKind) {
         let start = self.pos;
         let line = self.line;
@@ -325,21 +385,25 @@ impl<'a> Lexer<'a> {
     }
 
     pub(super) fn peek_byte(&self, offset: usize) -> Option<u8> {
-        self.bytes.get(self.pos + offset).copied()
+        self.pos
+            .checked_add(offset)
+            .and_then(|idx| self.bytes.get(idx))
+            .copied()
     }
 
     pub(super) fn is_ident_continue_at(&self, offset: usize) -> bool {
-        let idx = self.pos + offset;
-        if idx >= self.bytes.len() {
+        let Some(idx) = self.pos.checked_add(offset) else {
             return false;
-        }
-        let b = self.bytes[idx];
+        };
+        let Some(&b) = self.bytes.get(idx) else {
+            return false;
+        };
         if b < 0x80 {
             b.is_ascii_alphanumeric() || b == b'_'
         } else {
-            self.src[idx..]
-                .chars()
-                .next()
+            self.src
+                .get(idx..)
+                .and_then(|s| s.chars().next())
                 .is_some_and(|c| c.is_alphanumeric())
         }
     }
@@ -354,10 +418,35 @@ impl<'a> Lexer<'a> {
         self.col += n;
     }
 
-    pub(super) fn next_char(&mut self) -> char {
-        let ch = self.src[self.pos..].chars().next().unwrap();
+    pub(super) fn next_char(&mut self) -> Option<char> {
+        let ch = self.src.get(self.pos..)?.chars().next()?;
         self.pos += ch.len_utf8();
         self.col += 1;
-        ch
+        Some(ch)
+    }
+
+    pub(super) fn report_bidi_if_present(
+        &mut self,
+        ch: char,
+        start: usize,
+        line: usize,
+        col: usize,
+    ) -> bool {
+        if !is_bidi_control(ch) {
+            return false;
+        }
+        self.errors.push(ParseError {
+            code: "E_SYN_INVALID_LITERAL".to_string(),
+            message: format!(
+                "forbidden Unicode bidirectional control character U+{:04X}",
+                ch as u32
+            ),
+            span: Span::new(start, self.pos, line, col),
+            hint: Some(
+                "remove the invisible bidirectional formatting character (use '\\u{...}' inside strings if needed)"
+                    .to_string(),
+            ),
+        });
+        true
     }
 }

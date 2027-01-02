@@ -72,6 +72,35 @@ pub(super) fn rewrite_oracle_calls_in_pattern(
                 field: field.clone(),
             }
         }
+        Pattern::Place { root, steps } => {
+            if root == oracle_param {
+                *has_residual = true;
+            }
+            Pattern::Place {
+                root: root.clone(),
+                steps: steps
+                    .iter()
+                    .map(|step| match step {
+                        proofoven_syntax::PlaceStep::Index(index) => {
+                            proofoven_syntax::PlaceStep::Index(Box::new(
+                                rewrite_oracle_calls_in_expr(
+                                    index,
+                                    oracle_param,
+                                    repl,
+                                    lifted_samples,
+                                    forbidden,
+                                    in_lazy,
+                                    has_residual,
+                                ),
+                            ))
+                        }
+                        proofoven_syntax::PlaceStep::Field(f) => {
+                            proofoven_syntax::PlaceStep::Field(f.clone())
+                        }
+                    })
+                    .collect(),
+            }
+        }
         Pattern::Literal(e) => Pattern::Literal(Box::new(rewrite_oracle_calls_in_expr(
             e,
             oracle_param,
@@ -152,7 +181,7 @@ pub(super) fn rewrite_oracle_calls_in_stmts(
                     has_residual,
                 ),
             },
-            Stmt::Sample { pattern, dist } => Stmt::Sample {
+            Stmt::Sample { pattern, ty, dist } => Stmt::Sample {
                 pattern: rewrite_oracle_calls_in_pattern(
                     pattern,
                     oracle_param,
@@ -162,6 +191,7 @@ pub(super) fn rewrite_oracle_calls_in_stmts(
                     in_lazy,
                     has_residual,
                 ),
+                ty: ty.clone(),
                 dist: rewrite_oracle_calls_in_expr(
                     dist,
                     oracle_param,
@@ -174,6 +204,7 @@ pub(super) fn rewrite_oracle_calls_in_stmts(
             },
             Stmt::Recv {
                 pattern,
+                ty,
                 source,
                 from_recv,
             } => Stmt::Recv {
@@ -186,6 +217,7 @@ pub(super) fn rewrite_oracle_calls_in_stmts(
                     in_lazy,
                     has_residual,
                 ),
+                ty: ty.clone(),
                 source: rewrite_oracle_calls_in_expr(
                     source,
                     oracle_param,

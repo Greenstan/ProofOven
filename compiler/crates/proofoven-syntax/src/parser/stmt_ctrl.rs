@@ -63,8 +63,9 @@ impl<'a> Parser<'a> {
             self.eat(&TokenKind::Newline);
             self.advance(); // 'else'
             if self.check(&TokenKind::If) {
-                let estart = self.peek().span;
-                Some(vec![self.parse_if_stmt(estart)])
+                // Route `else if` through `parse_stmt` so deeply chained `else if`s hit
+                // `E_SYN_NESTING_LIMIT` instead of overflowing the stack (R2-SEC-06).
+                self.parse_stmt().map(|s| vec![s])
             } else {
                 Some(self.parse_stmt_block())
             }
@@ -132,7 +133,7 @@ impl<'a> Parser<'a> {
         let parse_arm = |p: &mut Parser<'_>| -> (Pattern, Vec<Spanned<Stmt>>) {
             let pat = p.parse_pattern();
             let body = if p.eat(&TokenKind::FatArrow).is_some() {
-                if p.check(&TokenKind::LBrace) {
+                if p.check(&TokenKind::LBrace) && p.looks_like_braced_stmt_block() {
                     p.parse_braced_stmt_block()
                 } else {
                     let e = p.parse_expr();
@@ -235,7 +236,10 @@ impl<'a> Parser<'a> {
                 self.advance(); // 'vary'
                 self.advance(); // '='
                 if self.eat(&TokenKind::LParen).is_some() {
-                    while !self.check(&TokenKind::RParen) && !self.is_eof() {
+                    while !self.check(&TokenKind::RParen)
+                        && !self.is_eof()
+                        && !self.nesting_limit_hit
+                    {
                         if let Some(vname) = self.expect_ident("vary parameter") {
                             self.expect(TokenKind::Colon, "':'");
                             let range = self.parse_expr();

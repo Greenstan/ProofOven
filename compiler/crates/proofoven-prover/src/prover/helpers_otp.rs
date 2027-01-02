@@ -16,7 +16,7 @@ pub(super) fn collect_protocol_mask_facts_stmt(
     sends: &mut Vec<Expr>,
 ) {
     match stmt {
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, dist, .. } => {
             if let Pattern::Ident(name) = pattern {
                 samples.push((name.clone(), dist.node.clone()));
             }

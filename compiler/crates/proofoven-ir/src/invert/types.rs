@@ -204,6 +204,7 @@ impl Target {
 pub(super) struct Deriver<'a> {
     pub(super) ctx: &'a DeriveContext,
     pub(super) stack: &'a mut BTreeSet<String>,
+    pub(super) local_consts: BTreeMap<String, Spanned<Expr>>,
     pub(super) var_types: BTreeMap<String, TyKind>,
     pub(super) var_shapes: BTreeMap<String, Shape>,
     pub(super) trace: Vec<TraceRule>,

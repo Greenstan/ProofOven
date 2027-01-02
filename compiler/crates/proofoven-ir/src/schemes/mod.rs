@@ -23,6 +23,7 @@ mod single;
 mod types;
 
 pub use analyze::analyze_all_schemes;
+pub use kind_infer::check_theorem_claim_notions;
 pub use kinds::{canonical_method_role, KindContract, MethodRoleSpec, SchemeKind};
 pub use probabilistic::{is_expr_probabilistic, is_stmts_probabilistic};
 pub use types::{InferredRoles, MethodParamInfo, SchemeDiag, SchemeInfo, SchemeMethodInfo};

@@ -50,10 +50,10 @@ protocol AuthStreamGcm:
   round 1:
     A:
       iv <-$ Bits(96)
-      ct = AES_GCM.encrypt(k, iv, msg)
+      ct = AES_GCM.encrypt(k, iv, "", msg)
     A -> B: (iv, ct)
     B:
-      pt = AES_GCM.decrypt(k, iv, ct)
+      pt = AES_GCM.decrypt(k, iv, "", ct, "")
       output pt
 "#;
     let diags_gcm = check_src(good_gcm);

@@ -12,6 +12,7 @@ pub use proof::{
     parse_threat_models,
 };
 pub use stmt::{
-    AttackAction, AttackBlock, AttackHandler, InputBind, InputBindKind, Pattern, ProtoStmt, Stmt,
+    AttackAction, AttackBlock, AttackHandler, InputBind, InputBindKind, Pattern, PlaceStep,
+    ProtoStmt, Stmt,
 };
 pub use types::{Level, Param, ParseError, Span, Spanned, TypeArg, TypeExpr};

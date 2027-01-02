@@ -356,7 +356,11 @@ pub(super) fn pattern_idents(pat: &Pattern) -> Vec<String> {
         Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
             ps.iter().flat_map(pattern_idents).collect()
         }
-        Pattern::Wildcard | Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Literal(_) => {
+        Pattern::Wildcard
+        | Pattern::Index { .. }
+        | Pattern::Field { .. }
+        | Pattern::Place { .. }
+        | Pattern::Literal(_) => {
             Vec::new()
         }
     }

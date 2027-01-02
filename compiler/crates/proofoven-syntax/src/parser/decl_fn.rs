@@ -230,7 +230,8 @@ impl<'a> Parser<'a> {
         }
         let mut spec = CostSpec::default();
         let mut seen_keys = std::collections::BTreeSet::new();
-        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
+            let before = self.pos;
             let key_tok = match self.peek().kind.clone() {
                 TokenKind::Ident(s) => {
                     let tok = self.advance();
@@ -295,6 +296,9 @@ impl<'a> Parser<'a> {
             }
             if self.eat(&TokenKind::Comma).is_none() {
                 break;
+            }
+            if self.pos == before && !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                self.advance();
             }
         }
         self.expect(TokenKind::RBrace, "'}'");

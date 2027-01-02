@@ -12,7 +12,7 @@ fn render_stmt_algorithm2e(stmt: &Stmt, indent: usize) -> Vec<String> {
             render_pattern(pattern),
             render_expr(&value.node)
         )],
-        Stmt::Sample { pattern, dist } => vec![format!(
+        Stmt::Sample { pattern, dist, .. } => vec![format!(
             "{pad}${} \\sample {}$\\;",
             render_pattern(pattern),
             render_expr(&dist.node)

@@ -38,14 +38,14 @@ impl<'a> Parser<'a> {
             stmts.push(s);
         };
         if self.eat(&TokenKind::LBrace).is_some() {
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 if let Some(s) = self.parse_refine_entry() {
                     record(&mut stmts, &mut seen_fields, self, s);
                 }
                 self.eat(&TokenKind::Semicolon);
                 self.skip_newlines();
-                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                if self.pos == before && !self.check(&TokenKind::RBrace) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
@@ -56,13 +56,13 @@ impl<'a> Parser<'a> {
             return stmts;
         }
         if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
-            while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+            while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 if let Some(s) = self.parse_refine_entry() {
                     record(&mut stmts, &mut seen_fields, self, s);
                 }
                 self.eat_stmt_end();
-                if self.pos == before && !self.check(&TokenKind::Dedent) {
+                if self.pos == before && !self.check(&TokenKind::Dedent) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
@@ -427,7 +427,7 @@ impl<'a> Parser<'a> {
                         self.advance();
                         let mut all_entries = Vec::new();
                         if self.eat(&TokenKind::Indent).is_some() {
-                            while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                            while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                                 let before = self.pos;
                                 let line_tokens = self.refine_line_tokens();
                                 all_entries.extend(self.parse_refine_estimator_tokens(

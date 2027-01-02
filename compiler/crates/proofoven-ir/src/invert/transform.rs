@@ -105,14 +105,23 @@ impl<'a> Deriver<'a> {
                     BinOp::Mul => {
                         self.trace_unsupported("multiplication inverse rule not in derived kernel lemma set");
                         if self.is_matrix_expr(other) {
-                            sp(Expr::Binary {
-                                op: BinOp::Mul,
-                                lhs: Box::new(sp(Expr::Unary {
-                                    op: UnaryOp::Inv,
-                                    expr: Box::new(other.clone()),
-                                })),
-                                rhs: Box::new(value_expr.clone()),
-                            })
+                            let inv_mat = sp(Expr::Unary {
+                                op: UnaryOp::Inv,
+                                expr: Box::new(other.clone()),
+                            });
+                            if ld {
+                                sp(Expr::Binary {
+                                    op: BinOp::Mul,
+                                    lhs: Box::new(value_expr.clone()),
+                                    rhs: Box::new(inv_mat),
+                                })
+                            } else {
+                                sp(Expr::Binary {
+                                    op: BinOp::Mul,
+                                    lhs: Box::new(inv_mat),
+                                    rhs: Box::new(value_expr.clone()),
+                                })
+                            }
                         } else {
                             let inv_mult = self.invert_multiplier(other, target, span)?;
                             sp(Expr::Binary {
@@ -130,7 +139,7 @@ impl<'a> Deriver<'a> {
                             ));
                         }
                         let ty = self.expr_ty(lhs);
-                        match ty {
+                        let lhs_mod = match ty {
                             TyKind::Int | TyKind::Unknown => {
                                 return Err(NotInvertible::new(
                                     "`%` on plain Int is not invertible (it is only a bijection on a typed ring)",
@@ -138,17 +147,37 @@ impl<'a> Deriver<'a> {
                                 )
                                 .with_hint("annotate the parameter as Z(n) (e.g. `Z_26`) instead of plain `Int`"));
                             }
-                            TyKind::Ring(_)
-                            | TyKind::Word(_)
-                            | TyKind::Byte
-                            | TyKind::GF { .. } => value_expr.clone(),
+                            TyKind::Ring(ref n) => n.clone(),
+                            TyKind::Word(w) => num_bigint::BigInt::from(1u8) << (w as usize),
+                            TyKind::Byte => num_bigint::BigInt::from(256u32),
+                            TyKind::GF { .. } => {
+                                return Err(NotInvertible::new(
+                                    "integer modulo on a finite field element is not invertible",
+                                    span,
+                                ));
+                            }
                             _ => {
                                 return Err(NotInvertible::new(
                                     "modulo on an untyped/unsupported value is not invertible",
                                     span,
                                 ));
                             }
+                        };
+                        let Some(rhs_mod) = self.eval_const_bigint(rhs) else {
+                            return Err(NotInvertible::new(
+                                "modulo with non-constant modulus is not guaranteed bijective",
+                                span,
+                            ));
+                        };
+                        if rhs_mod != lhs_mod {
+                            return Err(NotInvertible::new(
+                                format!(
+                                    "modulo by {rhs_mod} truncates domain of modulus {lhs_mod} (not bijective)"
+                                ),
+                                span,
+                            ));
                         }
+                        value_expr.clone()
                     }
                     BinOp::RotL | BinOp::RotR => {
                         if self.target_is_list(target) {

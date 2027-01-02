@@ -31,7 +31,9 @@ pub(crate) fn collect_pattern_names(pat: &Pattern, out: &mut Vec<String>) {
                 collect_pattern_names(p, out);
             }
         }
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } => out.push(base.clone()),
+        Pattern::Index { base, .. }
+        | Pattern::Field { base, .. }
+        | Pattern::Place { root: base, .. } => out.push(base.clone()),
         Pattern::Wildcard | Pattern::Literal(_) => {}
     }
 }

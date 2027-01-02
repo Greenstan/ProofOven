@@ -26,7 +26,7 @@ impl<'a> Deriver<'a> {
             Expr::Index { base, index } => {
                 self.expr_uses_vars(&base.node, vars) || self.expr_uses_vars(&index.node, vars)
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice { base, start, end, .. } => {
                 self.expr_uses_vars(&base.node, vars)
                     || start
                         .as_ref()
@@ -169,7 +169,7 @@ impl<'a> Deriver<'a> {
             Expr::Index { base, index } => {
                 self.target_depends(base, target) || self.target_depends(index, target)
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice { base, start, end, .. } => {
                 self.target_depends(base, target)
                     || start
                         .as_ref()

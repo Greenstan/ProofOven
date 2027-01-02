@@ -4,7 +4,7 @@ use proofoven_syntax::*;
 use std::collections::BTreeSet;
 
 use super::types::{Deriver, NotInvertible, Target, TraceRule};
-use super::ast_math::{collect_ident_refs, const_range, map_expr, sp, sp_stmt};
+use super::ast_math::{collect_ident_refs, collect_stmt_ident_refs, const_range, map_expr, sp, sp_stmt};
 
 impl<'a> Deriver<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -26,6 +26,9 @@ impl<'a> Deriver<'a> {
         match stmt {
             Stmt::Assign { pattern, value, .. } => match pattern {
                 Pattern::Ident(v) => {
+                    if !active.contains(v) {
+                        return Ok(());
+                    }
                     let refs = self.expr_data_refs(&value.node, data_vars);
                     if active.len() == 2 && active.contains(v) {
                         return Err(NotInvertible::new(
@@ -227,15 +230,49 @@ impl<'a> Deriver<'a> {
                 }));
                 Ok(())
             }
-            Stmt::If { cond, .. } => {
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
                 if self.expr_uses_vars(&cond.node, data_vars) {
-                    Err(NotInvertible::new(
+                    return Err(NotInvertible::new(
                         "branch condition depends on the data path (data-dependent branches are not invertible)",
                         span,
-                    ))
-                } else {
-                    Ok(())
+                    ));
                 }
+                let entry_active = active.clone();
+                let mut then_active = entry_active.clone();
+                let (then_ctx, then_inv) =
+                    self.invert_loop_body(then_branch, &mut then_active, data_vars, "")?;
+                let mut else_active = entry_active;
+                let (else_ctx, else_inv) = if let Some(eb) = else_branch {
+                    self.invert_loop_body(eb, &mut else_active, data_vars, "")?
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                if then_active != else_active {
+                    return Err(NotInvertible::new(
+                        "branch arms produce divergent active data variables",
+                        span,
+                    ));
+                }
+                self.trace_unsupported("branch inverse rule not in derived kernel lemma set");
+                let mut full_then = then_ctx;
+                full_then.extend(then_inv);
+                let mut full_else = else_ctx;
+                full_else.extend(else_inv);
+                out.push(sp_stmt(Stmt::If {
+                    cond: cond.clone(),
+                    then_branch: full_then,
+                    else_branch: if full_else.is_empty() {
+                        None
+                    } else {
+                        Some(full_else)
+                    },
+                }));
+                *active = then_active;
+                Ok(())
             }
             Stmt::Assert { .. } | Stmt::Verify { .. } => Ok(()),
             _ => Err(NotInvertible::new(
@@ -255,14 +292,36 @@ impl<'a> Deriver<'a> {
         let mut is_data = Vec::with_capacity(body.len());
         let mut data_indices = Vec::new();
         let mut ctx_out = Vec::new();
+        let mut ctx_assigned: BTreeSet<String> = BTreeSet::new();
+        let mut data_read_ctx: BTreeSet<String> = BTreeSet::new();
         for (i, st) in body.iter().enumerate() {
             let d = self.stmt_affects_data(&st.node, data_vars);
             if d {
                 is_data.push(true);
                 data_indices.push(i);
+                let mut refs = BTreeSet::new();
+                collect_stmt_ident_refs(&st.node, &mut refs);
+                for r in refs {
+                    if !data_vars.contains(&r) {
+                        data_read_ctx.insert(r);
+                    }
+                }
             } else {
                 is_data.push(false);
+                if let Stmt::Assign { pattern, .. } = &st.node {
+                    super::ast_math::collect_pattern_names(pattern, &mut ctx_assigned);
+                }
                 ctx_out.push(st.clone());
+            }
+        }
+        if !_loop_var.is_empty() {
+            if let Some(mutated) = ctx_assigned.iter().find(|v| data_read_ctx.contains(*v)) {
+                return Err(NotInvertible::new(
+                    format!(
+                        "context variable `{mutated}` is mutated inside reversible loop body (cannot replay forward in reversed loop)"
+                    ),
+                    body.first().map(|s| s.span).unwrap_or_default(),
+                ));
             }
         }
         let mut inv = Vec::new();
@@ -323,13 +382,42 @@ impl<'a> Deriver<'a> {
         let Stmt::Assign { pattern: Pattern::Ident(n2), value: v2, .. } = &all_stmts[i2].node else {
             return None;
         };
-        if n1 == tmp1 && n2 == tmp2 {
-            return Some((v1.clone(), v2.clone(), vec![i1, i2]));
+        let (name_a, val_a, name_b, val_b) = if n1 == tmp1 && n2 == tmp2 {
+            (n1, v1, n2, v2)
+        } else if n1 == tmp2 && n2 == tmp1 {
+            (n2, v2, n1, v1)
+        } else {
+            return None;
+        };
+        let mut refs_a = BTreeSet::new();
+        let mut refs_b = BTreeSet::new();
+        collect_ident_refs(&val_a.node, &mut refs_a);
+        collect_ident_refs(&val_b.node, &mut refs_b);
+        let a_uses_b = refs_a.contains(name_b);
+        let b_uses_a = refs_b.contains(name_a);
+        if a_uses_b && b_uses_a {
+            return None;
         }
-        if n1 == tmp2 && n2 == tmp1 {
-            return Some((v2.clone(), v1.clone(), vec![i1, i2]));
+        if refs_a.contains(name_a) || refs_b.contains(name_b) {
+            return None;
         }
-        None
+        let sub_a = if a_uses_b {
+            map_expr(val_a, &mut |e| match &e.node {
+                Expr::Ident(n) if n == name_b => val_b.clone(),
+                _ => e.clone(),
+            })
+        } else {
+            val_a.clone()
+        };
+        let sub_b = if b_uses_a {
+            map_expr(val_b, &mut |e| match &e.node {
+                Expr::Ident(n) if n == name_a => val_a.clone(),
+                _ => e.clone(),
+            })
+        } else {
+            val_b.clone()
+        };
+        Some((sub_a, sub_b, vec![i1, i2]))
     }
 
     fn feistel_inverse_tuple(
@@ -345,8 +433,8 @@ impl<'a> Deriver<'a> {
         {
             return Ok((
                 sp(Expr::Tuple(vec![
-                    sp(Expr::Ident(a)),
                     sp(Expr::Ident(b)),
+                    sp(Expr::Ident(a)),
                 ])),
                 TraceRule::SwapPair,
             ));

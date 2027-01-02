@@ -652,12 +652,12 @@ fn test_negative_impossibilities_legacy_only_and_exact_mus_15_plus() {
         other => panic!("expected NoMatch for PQ pairing, got {other:?}"),
     }
 
-    // 19. Post-quantum runtime-backed digital signature (3-constraint exact MUS!)
+    // 19. Post-quantum runtime-backed constant-time digital signature (honest S17-A-11 flags!)
     let q_pq_rt_sig = ResolveQuery::new()
         .with_cap(CapTag::DigitalSignature)
         .with_threat(ThreatLevel::Qpt)
         .with_runtime_backed(true)
-        .with_constant_time(true); // redundant: MLDSA, RSA_PSS, FROST, AdaptorSig are all constant_time!
+        .with_constant_time(true);
     match resolve_primitive(&q_pq_rt_sig) {
         ResolveOutcome::NoMatch {
             code,
@@ -670,15 +670,19 @@ fn test_negative_impossibilities_legacy_only_and_exact_mus_15_plus() {
                 minimal_unsat_subset,
                 vec![
                     "property(DIGITAL_SIGNATURE)",
-                    "threat(QPT)",
-                    "runtime_backed == true"
+                    "constant_time == true"
                 ]
             );
             let mldsa = rejected_near_misses
                 .iter()
                 .find(|r| r.name == "MLDSA")
                 .expect("MLDSA must appear as near miss");
-            assert_eq!(mldsa.failed_constraints, vec!["runtime_backed == true"]);
+            assert!(
+                mldsa.failed_constraints.contains(&"runtime_backed == true".to_string())
+                    && mldsa.failed_constraints.contains(&"constant_time == true".to_string()),
+                "MLDSA must honestly fail runtime_backed and unverified constant_time, got: {:?}",
+                mldsa.failed_constraints
+            );
         }
         other => panic!("expected NoMatch for runtime-backed PQ sig, got {other:?}"),
     }

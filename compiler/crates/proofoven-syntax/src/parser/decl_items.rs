@@ -85,7 +85,8 @@ impl<'a> Parser<'a> {
         let name = self.expect_ident("struct name")?.node;
         let mut fields = Vec::new();
         if self.eat(&TokenKind::LBrace).is_some() {
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
+                let before = self.pos;
                 if let Some(fname) = self.expect_ident("field name") {
                     self.expect(TokenKind::Colon, "':'");
                     let fty = self.parse_type();
@@ -96,11 +97,16 @@ impl<'a> Parser<'a> {
                 if self.eat(&TokenKind::Comma).is_none() {
                     self.eat(&TokenKind::Semicolon);
                 }
+                if self.pos == before && !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                    self.advance();
+                }
             }
             self.expect(TokenKind::RBrace, "'}'");
         } else if self.expect(TokenKind::Colon, "':' or '{'").is_some() {
             if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
+                    let before = self.pos;
+                    let errs_before = self.errors.len();
                     if let Some(fname) = self.expect_ident("field name") {
                         self.expect(TokenKind::Colon, "':'");
                         let fty = self.parse_type();
@@ -110,6 +116,16 @@ impl<'a> Parser<'a> {
                     }
                     self.eat(&TokenKind::Comma);
                     self.eat_stmt_end();
+                    if self.pos == before && !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                        let tok = self.advance();
+                        if self.errors.len() == errs_before {
+                            self.error_at(
+                                tok.span,
+                                format!("unexpected token {}", tok.kind.describe()),
+                                None,
+                            );
+                        }
+                    }
                 }
                 self.eat(&TokenKind::Dedent);
             }
@@ -146,7 +162,8 @@ impl<'a> Parser<'a> {
 
         let errs_before = self.errors.len();
         if self.eat(&TokenKind::LBrace).is_some() {
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
+                let before = self.pos;
                 if let Some(v) = parse_variant(self) {
                     variants.push(v);
                 } else {
@@ -154,11 +171,16 @@ impl<'a> Parser<'a> {
                 }
                 self.eat(&TokenKind::Comma);
                 self.eat(&TokenKind::Semicolon);
+                if self.pos == before && !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                    self.advance();
+                }
             }
             self.expect(TokenKind::RBrace, "'}'");
         } else if self.expect(TokenKind::Colon, "':' or '{'").is_some() {
             if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
+                    let before = self.pos;
+                    let errs_loop = self.errors.len();
                     if let Some(v) = parse_variant(self) {
                         variants.push(v);
                     } else {
@@ -166,6 +188,16 @@ impl<'a> Parser<'a> {
                     }
                     self.eat(&TokenKind::Comma);
                     self.eat_stmt_end();
+                    if self.pos == before && !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                        let tok = self.advance();
+                        if self.errors.len() == errs_loop {
+                            self.error_at(
+                                tok.span,
+                                format!("unexpected token {}", tok.kind.describe()),
+                                None,
+                            );
+                        }
+                    }
                 }
                 self.eat(&TokenKind::Dedent);
             }
@@ -278,6 +310,7 @@ impl<'a> Parser<'a> {
             default: None,
             is_secparam: false,
             is_const: false,
+            attrs: Vec::new(),
         });
         if param_count > 1 {
             let params_span_end = self.prev_span();
@@ -325,10 +358,14 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::Eq).is_some() {
             if self.eat(&TokenKind::LBracket).is_some() {
                 let mut elems = Vec::new();
-                while !self.check(&TokenKind::RBracket) && !self.is_eof() {
+                while !self.check(&TokenKind::RBracket) && !self.is_eof() && !self.nesting_limit_hit {
+                    let before = self.pos;
                     elems.push(self.parse_expr());
                     if self.eat(&TokenKind::Comma).is_none() {
                         break;
+                    }
+                    if self.pos == before {
+                        self.advance();
                     }
                 }
                 self.expect(TokenKind::RBracket, "']'");

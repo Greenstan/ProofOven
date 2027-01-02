@@ -172,6 +172,17 @@ impl SchemeKind {
         }
     }
 
+    /// Whether `notion` (including standard aliases) is applicable to this scheme kind.
+    pub fn accepts_notion(self, notion: &str) -> bool {
+        let canonical = match notion {
+            "IND_CCA" => "IND_CCA2",
+            "SUF_CMA" => "sUF_CMA",
+            "CRHF" => "CR",
+            other => other,
+        };
+        self.applicable_notions().contains(&canonical)
+    }
+
     /// Return the static interface contract specification for this kind.
     pub const fn contract(self) -> KindContract {
         match self {

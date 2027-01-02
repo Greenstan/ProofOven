@@ -94,6 +94,7 @@ pub(super) fn inline_assumption_into_reduction_variants_checked(
                 Stmt::Sample {
                     pattern: Pattern::Ident(sv),
                     dist,
+                    ..
                 },
                 Expr::Ident(rv),
             ) = (&setup_stmts[0].node, &template.node)

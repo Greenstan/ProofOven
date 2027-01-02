@@ -85,6 +85,7 @@ scheme MyShift is SymEnc + MAC:
                                     default: None,
                                     is_secparam: false,
                                     is_const: false,
+                                    attrs: Vec::new(),
                                 },
                                 Param {
                                     name: "k".to_string(),
@@ -95,6 +96,7 @@ scheme MyShift is SymEnc + MAC:
                                     default: None,
                                     is_secparam: false,
                                     is_const: false,
+                                    attrs: Vec::new(),
                                 },
                             ],
                             ret: Some(TypeExpr::Array {

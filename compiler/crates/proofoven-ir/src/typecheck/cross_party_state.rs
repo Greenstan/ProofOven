@@ -1,5 +1,5 @@
 use proofoven_syntax::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
 use crate::lower::{collect_pattern_idents, format_expr};
@@ -17,14 +17,52 @@ pub(super) struct CrossPartyState {
     pub(super) party_visible_exprs: BTreeMap<String, BTreeSet<String>>,
     /// Variables bound inside a party block (maps var -> (owner_party, def_span)).
     pub(super) party_private_defs: BTreeMap<String, (String, Span)>,
-    /// Tuple arity of variables bound to tuple literals within each party.
-    pub(super) party_tuple_arities: BTreeMap<(String, String), usize>,
-    /// Last wire tuple arity sent on a directed edge `(from, to)`.
-    pub(super) last_wire_arity: BTreeMap<(String, String), (usize, Span)>,
-    /// Last wire tuple arity sent to receiver `to` from any sender.
-    pub(super) last_wire_to: BTreeMap<String, (String, usize, Span)>,
+    /// Tuple arity of variables bound within each party (`None` when unknown / non-literal).
+    pub(super) party_tuple_arities: BTreeMap<(String, String), Option<usize>>,
+    /// FIFO wire tuple-arity queue on a directed edge `(from, to)`.
+    pub(super) wire_queues: BTreeMap<(String, String), VecDeque<(Option<usize>, Span)>>,
+    /// FIFO wire tuple-arity queue for messages sent to receiver `to` from any sender.
+    pub(super) wire_queues_to: BTreeMap<String, VecDeque<(String, Option<usize>, Span)>>,
     /// Deduplicate cross-party read diagnostics per (reader_party, var).
     pub(super) reported_reads: BTreeSet<(String, String)>,
+}
+
+impl CrossPartyState {
+    pub(super) fn push_wire_msg(&mut self, from: &str, to: &str, arity: Option<usize>, span: Span) {
+        self.wire_queues
+            .entry((from.to_string(), to.to_string()))
+            .or_default()
+            .push_back((arity, span));
+        self.wire_queues_to
+            .entry(to.to_string())
+            .or_default()
+            .push_back((from.to_string(), arity, span));
+    }
+
+    pub(super) fn pop_wire_msg(
+        &mut self,
+        receiver: &str,
+        sender: Option<&str>,
+    ) -> Option<(String, Option<usize>, Span)> {
+        if let Some(src) = sender {
+            if let Some(q) = self.wire_queues.get_mut(&(src.to_string(), receiver.to_string())) {
+                if let Some((arity, sp)) = q.pop_front() {
+                    if let Some(to_q) = self.wire_queues_to.get_mut(receiver) {
+                        if let Some(pos) = to_q.iter().position(|(s, _, _)| s == src) {
+                            to_q.remove(pos);
+                        }
+                    }
+                    return Some((src.to_string(), arity, sp));
+                }
+            }
+            return None;
+        }
+        let (from_party, arity, sp) = self.wire_queues_to.get_mut(receiver)?.pop_front()?;
+        if let Some(q) = self.wire_queues.get_mut(&(from_party.clone(), receiver.to_string())) {
+            q.pop_front();
+        }
+        Some((from_party, arity, sp))
+    }
 }
 
 pub(super) fn collect_transmitted_expr_forms(expr: &Expr, out: &mut BTreeSet<String>) {
@@ -88,7 +126,7 @@ pub(super) fn check_party_expr_reads(
             check_party_expr_reads(party, &base.node, base.span, state, lexical_shadow, diags);
             check_party_expr_reads(party, &index.node, index.span, state, lexical_shadow, diags);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             check_party_expr_reads(party, &base.node, base.span, state, lexical_shadow, diags);
             if let Some(s) = start {
                 check_party_expr_reads(party, &s.node, s.span, state, lexical_shadow, diags);
@@ -143,7 +181,18 @@ pub(super) fn check_party_expr_reads(
                 }
             }
         }
-        _ => {}
+        Expr::Realizes { proto, func } => {
+            check_party_expr_reads(party, &proto.node, proto.span, state, lexical_shadow, diags);
+            check_party_expr_reads(party, &func.node, func.span, state, lexical_shadow, diags);
+        }
+        Expr::Indiff { construction, ideal, simulator } => {
+            check_party_expr_reads(party, &construction.node, construction.span, state, lexical_shadow, diags);
+            check_party_expr_reads(party, &ideal.node, ideal.span, state, lexical_shadow, diags);
+            if let Some(sim) = simulator {
+                check_party_expr_reads(party, &sim.node, sim.span, state, lexical_shadow, diags);
+            }
+        }
+        Expr::Int(_) | Expr::BigInt(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bits { .. } | Expr::HexBytes(_) => {}
     }
 }
 
@@ -168,10 +217,7 @@ impl CrossPartyState {
         lexical_shadow: &BTreeSet<String>,
         diags: &mut Vec<DiagnosticEnvelope>,
     ) {
-        if lexical_shadow.contains(var)
-            || self.global_names.contains(var)
-            || self.shared_vars.contains(var)
-        {
+        if lexical_shadow.contains(var) {
             return;
         }
         if self
@@ -203,6 +249,10 @@ impl CrossPartyState {
                     )),
                 );
             }
+            return;
+        }
+        if self.global_names.contains(var) || self.shared_vars.contains(var) {
+            return;
         }
     }
 }
@@ -218,53 +268,19 @@ pub(super) fn collect_transmitted_idents(expr: &Expr, out: &mut BTreeSet<String>
             }
         }
         Expr::Map(entries) => {
-            for (_, v) in entries {
+            for (k, v) in entries {
+                collect_transmitted_idents(&k.node, out);
                 collect_transmitted_idents(&v.node, out);
             }
         }
-        Expr::Index { base, .. } => {
-            if let Expr::Ident(id) = &base.node {
-                out.insert(id.clone());
-            }
-        }
-        Expr::Field { base, .. } => {
-            if let Expr::Ident(id) = &base.node {
-                out.insert(id.clone());
-            }
-        }
-        Expr::Call { callee, args, .. } => {
-            // Message wrapper / constructor tags like `Msg(a, b)` or `Cipher(c)` propagate their
-            // direct arguments, whereas cryptographic functions (H, Enc, Sign, etc.) do NOT
-            // expose their secret inputs.
-            if let Expr::Ident(name) = &callee.node {
-                let is_msg_ctor = name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                    && !matches!(
-                        name.as_str(),
-                        "H" | "Hash"
-                            | "SHA256"
-                            | "SHA3"
-                            | "SHA3_256"
-                            | "BLAKE3"
-                            | "Poseidon2"
-                            | "PRF"
-                            | "MAC"
-                            | "HMAC"
-                            | "Enc"
-                            | "AEAD"
-                            | "Sign"
-                            | "Commit"
-                            | "Prove"
-                            | "ZKP"
-                            | "Encaps"
-                            | "HashToCurve"
-                    );
-                if is_msg_ctor {
-                    for a in args {
-                        collect_transmitted_idents(&a.value.node, out);
-                    }
-                }
-            }
-        }
+        // Container projections (`pair.0`, `s.pub_field`, `arr[0]`, `arr[0..2]`) expose
+        // only the exact projected path recorded in `party_visible_exprs`, never the
+        // whole root container. Calls (`Wrap(sk)`, `HKDF(sk, salt)`, `H(sk)`, ...)
+        // never expose argument identifiers regardless of callee name or casing.
+        Expr::Field { .. }
+        | Expr::Index { .. }
+        | Expr::Slice { .. }
+        | Expr::Call { .. } => {}
         _ => {}
     }
 }
@@ -272,15 +288,28 @@ pub(super) fn collect_transmitted_idents(expr: &Expr, out: &mut BTreeSet<String>
 pub(super) fn expr_wire_arity(
     expr: &Expr,
     sender: &str,
-    tuple_arities: &BTreeMap<(String, String), usize>,
-) -> usize {
+    tuple_arities: &BTreeMap<(String, String), Option<usize>>,
+) -> Option<usize> {
     match expr {
-        Expr::Tuple(xs) => xs.len(),
+        Expr::Tuple(xs) => Some(xs.len()),
         Expr::Ident(id) => tuple_arities
             .get(&(sender.to_string(), id.clone()))
             .copied()
-            .unwrap_or(1),
-        _ => 1,
+            .flatten(),
+        Expr::Int(_)
+        | Expr::BigInt(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::Bits { .. }
+        | Expr::HexBytes(_)
+        | Expr::List(_)
+        | Expr::Set(_)
+        | Expr::Map(_)
+        | Expr::Range { .. }
+        | Expr::ListComp { .. }
+        | Expr::SetComp { .. } => Some(1),
+        _ => None,
     }
 }
 
@@ -359,8 +388,8 @@ pub(super) fn check_cross_party_and_wire_arity(
             party_visible_exprs: BTreeMap::new(),
             party_private_defs: BTreeMap::new(),
             party_tuple_arities: BTreeMap::new(),
-            last_wire_arity: BTreeMap::new(),
-            last_wire_to: BTreeMap::new(),
+            wire_queues: BTreeMap::new(),
+            wire_queues_to: BTreeMap::new(),
             reported_reads: BTreeSet::new(),
         };
 

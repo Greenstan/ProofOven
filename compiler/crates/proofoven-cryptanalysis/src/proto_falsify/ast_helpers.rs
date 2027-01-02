@@ -104,7 +104,9 @@ pub(super) fn collect_pattern_idents(pat: &Pattern, out: &mut Vec<String>) {
                 collect_pattern_idents(x, out);
             }
         }
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } => out.push(base.clone()),
+        Pattern::Index { base, .. }
+        | Pattern::Field { base, .. }
+        | Pattern::Place { root: base, .. } => out.push(base.clone()),
         Pattern::Wildcard | Pattern::Literal(_) => {}
     }
 }
@@ -117,7 +119,7 @@ pub(super) fn collect_stmt_all_idents(stmt: &Stmt, out: &mut BTreeSet<String>) {
             out.extend(ps);
             collect_expr_idents(&value.node, out);
         }
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, dist, .. } => {
             let mut ps = Vec::new();
             collect_pattern_idents(pattern, &mut ps);
             out.extend(ps);
@@ -213,7 +215,9 @@ pub(super) fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_expr_idents(&base.node, out);
             collect_expr_idents(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_expr_idents(&base.node, out);
             if let Some(s) = start {
                 collect_expr_idents(&s.node, out);

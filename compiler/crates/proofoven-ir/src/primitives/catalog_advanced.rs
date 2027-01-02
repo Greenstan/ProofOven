@@ -16,7 +16,6 @@ pub(super) static ADVANCED: &[PrimitiveInfo] = &[
             CapTag::Threshold,
             CapTag::EufCma,
             CapTag::QuantumBroken,
-            CapTag::ConstantTime,
             CapTag::Standardized,
         ],
         views: &[
@@ -33,7 +32,7 @@ pub(super) static ADVANCED: &[PrimitiveInfo] = &[
         classical_bits_num: 126,
         quantum_bits_num: 0,
         assumptions: &["OMDL", "ROM"],
-        constant_time: true,
+        constant_time: false,
         runtime_backed: true,
         perf_tier: 3,
     },
@@ -51,7 +50,6 @@ pub(super) static ADVANCED: &[PrimitiveInfo] = &[
             CapTag::Adaptor,
             CapTag::EufCma,
             CapTag::QuantumBroken,
-            CapTag::ConstantTime,
         ],
         views: &[
             ViewTrait::Stateless,
@@ -67,7 +65,7 @@ pub(super) static ADVANCED: &[PrimitiveInfo] = &[
         classical_bits_num: 126,
         quantum_bits_num: 0,
         assumptions: &["DLOG", "ROM"],
-        constant_time: true,
+        constant_time: false,
         runtime_backed: true,
         perf_tier: 3,
     },
@@ -200,13 +198,11 @@ pub(super) static ADVANCED: &[PrimitiveInfo] = &[
         caps: &[
             CapTag::Puncturable,
             CapTag::PqSafe,
-            CapTag::ConstantTime,
         ],
         views: &[
             ViewTrait::Stateless,
             ViewTrait::Keyed,
             ViewTrait::DeterministicApi,
-            ViewTrait::SoftwareConstantTime,
         ],
         signature: SignatureSpec {
             ops: &["keygen", "eval", "puncture", "eval_punctured"],
@@ -217,7 +213,7 @@ pub(super) static ADVANCED: &[PrimitiveInfo] = &[
         classical_bits_num: 128,
         quantum_bits_num: 64,
         assumptions: &["PRG"],
-        constant_time: true,
+        constant_time: false,
         runtime_backed: true,
         perf_tier: 2,
     },
@@ -295,12 +291,10 @@ pub(super) static ADVANCED: &[PrimitiveInfo] = &[
             CapTag::TimeLock,
             CapTag::PqSafe,
             CapTag::IndCpa,
-            CapTag::ConstantTime,
         ],
         views: &[
             ViewTrait::Stateless,
             ViewTrait::RandomizedApi,
-            ViewTrait::SoftwareConstantTime,
         ],
         signature: SignatureSpec {
             ops: &["setup", "lock", "unlock", "trapdoor_unlock"],
@@ -311,7 +305,7 @@ pub(super) static ADVANCED: &[PrimitiveInfo] = &[
         classical_bits_num: 128,
         quantum_bits_num: 128,
         assumptions: &["CircSmallSecretLWE", "MLWE"],
-        constant_time: true,
+        constant_time: false,
         runtime_backed: true,
         perf_tier: 4,
     },
@@ -328,7 +322,6 @@ pub(super) static ADVANCED: &[PrimitiveInfo] = &[
         caps: &[
             CapTag::ObliviousRam,
             CapTag::PqSafe,
-            CapTag::ConstantTime,
         ],
         views: &[ViewTrait::Stateful, ViewTrait::Keyed, ViewTrait::RandomizedApi],
         signature: SignatureSpec {
@@ -340,7 +333,7 @@ pub(super) static ADVANCED: &[PrimitiveInfo] = &[
         classical_bits_num: 128,
         quantum_bits_num: 64,
         assumptions: &["IND-CPA-SymEnc"],
-        constant_time: true,
+        constant_time: false,
         runtime_backed: true,
         perf_tier: 4,
     },

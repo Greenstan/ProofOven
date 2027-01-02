@@ -103,7 +103,8 @@ pub(super) fn check_symenc_contract(
         .params
         .iter()
         .filter(|p| {
-            !shared_set.contains(p.name.as_str())
+            !p.has_default
+                && !shared_set.contains(p.name.as_str())
                 && explicit_key_enc.as_deref() != Some(p.name.as_str())
                 && first_override(&overrides, "nonce").as_deref() != Some(p.name.as_str())
                 && first_override(&overrides, "iv").as_deref() != Some(p.name.as_str())

@@ -45,7 +45,7 @@ fn lower_ind_cpa_real_game(
 
     for sp in game_body {
         match &sp.node {
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let Pattern::Ident(raw) = pattern else {
                     return Err("IND_CPA sample pattern must be identifier".to_string());
                 };
@@ -196,7 +196,7 @@ fn lower_ddh_composed_game(
     while idx < game_body.len() {
         let sp = &game_body[idx];
         match &sp.node {
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let Pattern::Ident(raw) = pattern else {
                     return Err("DDH sample pattern must be identifier".to_string());
                 };

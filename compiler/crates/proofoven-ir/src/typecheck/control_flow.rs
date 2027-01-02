@@ -1,6 +1,60 @@
 use proofoven_syntax::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
+
+#[derive(Default, Clone)]
+struct EnumTable {
+    by_name: BTreeMap<String, Vec<String>>,
+    all_variants: BTreeSet<String>,
+}
+
+impl EnumTable {
+    fn from_items_with_outer(outer: &EnumTable, items: &[Spanned<TopDecl>]) -> Self {
+        let mut table = outer.clone();
+        for item in items {
+            if let TopDecl::Enum { name, variants, .. } = &item.node {
+                let vnames: Vec<String> = variants.iter().map(|(v, _)| v.clone()).collect();
+                for v in &vnames {
+                    table.all_variants.insert(v.clone());
+                }
+                table.by_name.insert(name.clone(), vnames);
+            }
+        }
+        collect_qualified_enums(items, "", &mut table);
+        table
+    }
+}
+
+fn collect_qualified_enums(items: &[Spanned<TopDecl>], prefix: &str, table: &mut EnumTable) {
+    for item in items {
+        if let TopDecl::Module { name, body, .. }
+        | TopDecl::Scheme { name, body, .. }
+        | TopDecl::Algebra { name, body, .. } = &item.node
+        {
+            let full = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            for sub in body {
+                if let TopDecl::Enum {
+                    name: ename,
+                    variants,
+                    ..
+                } = &sub.node
+                {
+                    let vnames: Vec<String> = variants.iter().map(|(v, _)| v.clone()).collect();
+                    for v in &vnames {
+                        table.all_variants.insert(v.clone());
+                    }
+                    table.by_name.insert(format!("{full}.{ename}"), vnames);
+                }
+            }
+            collect_qualified_enums(body, &full, table);
+        }
+    }
+}
 
 pub(super) fn check_control_flow_in_decls(
     items: &[Spanned<TopDecl>],
@@ -8,6 +62,18 @@ pub(super) fn check_control_flow_in_decls(
     loop_depth: usize,
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
+    let empty = EnumTable::default();
+    check_control_flow_in_decls_with_enums(items, &empty, in_callable, loop_depth, diags);
+}
+
+fn check_control_flow_in_decls_with_enums(
+    items: &[Spanned<TopDecl>],
+    outer_enums: &EnumTable,
+    in_callable: bool,
+    loop_depth: usize,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let enums = EnumTable::from_items_with_outer(outer_enums, items);
     for item in items {
         match &item.node {
             TopDecl::Module { params, body, .. }
@@ -18,18 +84,19 @@ pub(super) fn check_control_flow_in_decls(
                         check_control_flow_in_expr(&d.node, diags);
                     }
                 }
-                check_control_flow_in_decls(body, false, 0, diags);
+                check_control_flow_in_decls_with_enums(body, &enums, false, 0, diags);
             }
             TopDecl::Const { value, .. } | TopDecl::SchemeAlias { value, .. } => {
                 check_control_flow_in_expr(&value.node, diags);
             }
-            TopDecl::Fn { params, body, .. } => {
+            TopDecl::Fn { params, ret, body, .. } => {
                 for p in params {
                     if let Some(d) = &p.default {
                         check_control_flow_in_expr(&d.node, diags);
                     }
                 }
                 check_control_flow_in_stmts(body, true, 0, diags);
+                check_fn_returns(item.span, ret.as_ref(), body, &enums, diags);
             }
             TopDecl::SBox { param, table, body, .. } => {
                 if let Some(d) = &param.default {
@@ -44,11 +111,11 @@ pub(super) fn check_control_flow_in_decls(
             }
             TopDecl::Reduction { body, methods, .. } => {
                 check_control_flow_in_stmts(body, true, 0, diags);
-                check_control_flow_in_decls(methods, true, 0, diags);
+                check_control_flow_in_decls_with_enums(methods, &enums, true, 0, diags);
             }
             TopDecl::Assumption { body, games, .. } => {
                 check_control_flow_in_stmts(body, true, 0, diags);
-                check_control_flow_in_decls(games, true, 0, diags);
+                check_control_flow_in_decls_with_enums(games, &enums, true, 0, diags);
             }
             TopDecl::Game { patches, body, .. } => {
                 for p in patches {
@@ -289,7 +356,7 @@ fn check_control_flow_in_expr(expr: &Expr, diags: &mut Vec<DiagnosticEnvelope>) 
             check_control_flow_in_expr(&base.node, diags);
             check_control_flow_in_expr(&index.node, diags);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             check_control_flow_in_expr(&base.node, diags);
             if let Some(s) = start {
                 check_control_flow_in_expr(&s.node, diags);
@@ -345,6 +412,208 @@ fn check_control_flow_in_expr(expr: &Expr, diags: &mut Vec<DiagnosticEnvelope>) 
         | Expr::Bits { .. }
         | Expr::HexBytes(_)
         | Expr::Ident(_) => {}
+    }
+}
+
+fn is_unit_ret(ret: &TypeExpr) -> bool {
+    match ret {
+        TypeExpr::Named { path, args } if args.is_empty() => {
+            path.last().is_some_and(|n| n == "Unit" || n == "Void")
+        }
+        TypeExpr::Tuple(xs) => xs.is_empty(),
+        _ => false,
+    }
+}
+
+fn check_fn_returns(
+    fn_span: Span,
+    ret: Option<&TypeExpr>,
+    body: &[Spanned<Stmt>],
+    enums: &EnumTable,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let Some(ret_ty) = ret else {
+        return;
+    };
+    if is_unit_ret(ret_ty) {
+        return;
+    }
+    check_no_bare_return(body, diags);
+    if !stmts_definitely_return(body, true, enums) {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_TYPE_MISMATCH",
+                OvenVerdict::Raw,
+                fn_span,
+                "function with non-Unit return type does not return a value on all control-flow paths",
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair("Add a `return <expr>` statement (or trailing return expression) on every branch."),
+        );
+    }
+}
+
+fn check_no_bare_return(stmts: &[Spanned<Stmt>], diags: &mut Vec<DiagnosticEnvelope>) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Return(None) => {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        s.span,
+                        "bare `return` without value in function with non-Unit return type",
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair("Return an expression matching the declared return type."),
+                );
+            }
+            Stmt::If { then_branch, else_branch, .. } => {
+                check_no_bare_return(then_branch, diags);
+                if let Some(eb) = else_branch {
+                    check_no_bare_return(eb, diags);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, abody) in arms {
+                    check_no_bare_return(abody, diags);
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                check_no_bare_return(body, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn match_arms_exhaustive(arms: &[(Pattern, Vec<Spanned<Stmt>>)], enums: &EnumTable) -> bool {
+    let mut saw_true = false;
+    let mut saw_false = false;
+    for (pat, _) in arms {
+        match pat {
+            Pattern::Wildcard => return true,
+            Pattern::Ident(id) if !enums.all_variants.contains(id) => return true,
+            Pattern::Literal(lit) => match lit.node {
+                Expr::Bool(true) => saw_true = true,
+                Expr::Bool(false) => saw_false = true,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if saw_true && saw_false {
+        return true;
+    }
+    for (ename, variants) in &enums.by_name {
+        if variants.is_empty() {
+            continue;
+        }
+        let mut covered: BTreeSet<&str> = BTreeSet::new();
+        for (pat, _) in arms {
+            match pat {
+                Pattern::Field { base, field } if base == ename => {
+                    if let Some(v) = variants.iter().find(|v| v.as_str() == field.as_str()) {
+                        covered.insert(v.as_str());
+                    }
+                }
+                Pattern::Constructor { name, .. } => {
+                    if let Some((base, var)) = name.rsplit_once('.') {
+                        if base == ename {
+                            if let Some(v) = variants.iter().find(|v| v.as_str() == var) {
+                                covered.insert(v.as_str());
+                            }
+                        }
+                    } else if let Some(v) = variants.iter().find(|v| v.as_str() == name.as_str()) {
+                        covered.insert(v.as_str());
+                    }
+                }
+                Pattern::Ident(id) => {
+                    if let Some(v) = variants.iter().find(|v| v.as_str() == id.as_str()) {
+                        covered.insert(v.as_str());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if covered.len() == variants.len() {
+            return true;
+        }
+    }
+    false
+}
+
+fn stmts_definitely_return(
+    stmts: &[Spanned<Stmt>],
+    allow_tail_expr: bool,
+    enums: &EnumTable,
+) -> bool {
+    let last_idx = match stmts.len().checked_sub(1) {
+        Some(i) => i,
+        None => return false,
+    };
+    for (idx, s) in stmts.iter().enumerate() {
+        let is_last = idx == last_idx;
+        match &s.node {
+            Stmt::Return(Some(_)) | Stmt::Abort(_) => return true,
+            Stmt::If { then_branch, else_branch: Some(eb), .. } => {
+                let tail = allow_tail_expr && is_last;
+                if stmts_definitely_return(then_branch, tail, enums)
+                    && stmts_definitely_return(eb, tail, enums)
+                {
+                    return true;
+                }
+            }
+            Stmt::Match { arms, .. }
+                if !arms.is_empty() && match_arms_exhaustive(arms, enums) =>
+            {
+                let tail = allow_tail_expr && is_last;
+                if arms.iter().all(|(_, b)| stmts_definitely_return(b, tail, enums)) {
+                    return true;
+                }
+            }
+            Stmt::Loop { body } => {
+                let mut saw_bare_break = false;
+                let mut saw_value_break = false;
+                scan_loop_breaks(body, &mut saw_bare_break, &mut saw_value_break);
+                if !saw_bare_break && !saw_value_break {
+                    return true;
+                }
+                if allow_tail_expr && is_last && !saw_bare_break && saw_value_break {
+                    return true;
+                }
+            }
+            Stmt::Expr(_) if allow_tail_expr && is_last => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn scan_loop_breaks(stmts: &[Spanned<Stmt>], saw_bare: &mut bool, saw_val: &mut bool) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Break(None) => *saw_bare = true,
+            Stmt::Break(Some(_)) => *saw_val = true,
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                scan_loop_breaks(then_branch, saw_bare, saw_val);
+                if let Some(eb) = else_branch {
+                    scan_loop_breaks(eb, saw_bare, saw_val);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, b) in arms {
+                    scan_loop_breaks(b, saw_bare, saw_val);
+                }
+            }
+            // Nested loops catch their own breaks.
+            Stmt::For { .. } | Stmt::While { .. } | Stmt::Loop { .. } => {}
+            _ => {}
+        }
     }
 }
 

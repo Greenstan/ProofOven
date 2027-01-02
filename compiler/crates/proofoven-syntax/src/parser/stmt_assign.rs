@@ -74,7 +74,11 @@ impl<'a> Parser<'a> {
             let pattern = expr_to_pattern(lhs);
             let dist = self.parse_expr();
             Spanned::new(
-                Stmt::Sample { pattern, dist },
+                Stmt::Sample {
+                    pattern,
+                    ty: None,
+                    dist,
+                },
                 start.merge(self.prev_span()),
             )
         } else if self.eat(&TokenKind::LeftArrow).is_some() {
@@ -96,6 +100,7 @@ impl<'a> Parser<'a> {
             Spanned::new(
                 Stmt::Recv {
                     pattern,
+                    ty: None,
                     source,
                     from_recv,
                 },
@@ -126,10 +131,58 @@ impl<'a> Parser<'a> {
                     },
                     start.merge(self.prev_span()),
                 )
+            } else if self.eat(&TokenKind::SampleArrow).is_some() {
+                if !is_valid_assign_target(&lhs.node) {
+                    self.error_code_at(
+                        "E_SYN_INVALID_ASSIGN_TARGET",
+                        lhs.span,
+                        "invalid sampling target".to_string(),
+                        Some(
+                            "sampling target must be an identifier, tuple, index, or field"
+                                .to_string(),
+                        ),
+                    );
+                }
+                let pattern = expr_to_pattern(lhs);
+                let dist = self.parse_expr();
+                Spanned::new(
+                    Stmt::Sample {
+                        pattern,
+                        ty: Some(ty),
+                        dist,
+                    },
+                    start.merge(self.prev_span()),
+                )
+            } else if self.eat(&TokenKind::LeftArrow).is_some() {
+                if !is_valid_assign_target(&lhs.node) {
+                    self.error_code_at(
+                        "E_SYN_INVALID_ASSIGN_TARGET",
+                        lhs.span,
+                        "invalid binding target".to_string(),
+                        Some(
+                            "binding target must be an identifier, tuple, index, or field"
+                                .to_string(),
+                        ),
+                    );
+                }
+                let pattern = expr_to_pattern(lhs);
+                let from_recv = self.eat(&TokenKind::Recv).is_some();
+                let source = self
+                    .reject_unsupported_quantum_binding()
+                    .unwrap_or_else(|| self.parse_expr());
+                Spanned::new(
+                    Stmt::Recv {
+                        pattern,
+                        ty: Some(ty),
+                        source,
+                        from_recv,
+                    },
+                    start.merge(self.prev_span()),
+                )
             } else {
                 self.error_at(
                     self.peek().span,
-                    "expected '=' after type annotation".to_string(),
+                    "expected '=', '<-$', or '<-' after type annotation".to_string(),
                     None,
                 );
                 Spanned::new(Stmt::Expr(lhs), start.merge(self.prev_span()))
@@ -148,7 +201,9 @@ impl<'a> Parser<'a> {
             match self.peek_at(i).kind {
                 TokenKind::LParen | TokenKind::LBracket => depth += 1,
                 TokenKind::RParen | TokenKind::RBracket => depth = depth.saturating_sub(1),
-                TokenKind::Eq if depth == 0 => return true,
+                TokenKind::Eq | TokenKind::SampleArrow | TokenKind::LeftArrow if depth == 0 => {
+                    return true;
+                }
                 TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::Eof
                     if depth == 0 =>
                 {
@@ -173,7 +228,7 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::SampleArrow).is_some() {
             let dist = self.parse_expr();
             return Spanned::new(
-                Stmt::Sample { pattern, dist },
+                Stmt::Sample { pattern, ty, dist },
                 start.merge(self.prev_span()),
             );
         }
@@ -185,6 +240,7 @@ impl<'a> Parser<'a> {
             return Spanned::new(
                 Stmt::Recv {
                     pattern,
+                    ty,
                     source,
                     from_recv,
                 },

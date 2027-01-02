@@ -1,10 +1,11 @@
-use super::assign::assign_map_field;
+use super::assign::{EvalLhsStep, assign_map_field, assign_nested_path};
 use super::session::EvalSession;
 use super::types::{ControlFlow, LazyIter};
 use super::value_helpers::is_enum_variant;
 use crate::stdlib::{dist, math, values_equal, values_equal_with_literal};
 use crate::value::Value;
-use proofoven_syntax::{Expr, Pattern, Spanned, Stmt};
+use proofoven_ir::names::{QualifiedName, display_from_any_internal};
+use proofoven_syntax::{Expr, Pattern, PlaceStep, Spanned, Stmt};
 
 impl EvalSession {
     #[inline(never)]
@@ -305,10 +306,65 @@ impl EvalSession {
                 self.set_var(base.clone(), obj);
                 Ok(())
             }
+            Pattern::Place { root, steps } => {
+                if steps.is_empty() {
+                    self.set_var(root.clone(), val);
+                    return Ok(());
+                }
+                let mut eval_steps = Vec::with_capacity(steps.len());
+                for step in steps {
+                    match step {
+                        PlaceStep::Index(idx_expr) => {
+                            let iv = self.eval_expr_cf(idx_expr)?;
+                            eval_steps.push(EvalLhsStep::Index(iv));
+                        }
+                        PlaceStep::Field(f) => {
+                            eval_steps.push(EvalLhsStep::Field(f.clone()));
+                        }
+                    }
+                }
+                let mut root_val = self
+                    .lookup_var(root)
+                    .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {root}")))?;
+                assign_nested_path(&mut root_val, &eval_steps, val, &self.structs)
+                    .map_err(ControlFlow::Error)?;
+                self.set_var(root.clone(), root_val);
+                Ok(())
+            }
             _ => Err(ControlFlow::Error(format!(
                 "unsupported assignment pattern: {pat:?}"
             ))),
         }
+    }
+
+    fn resolve_dotted_var(&self, path: &str) -> Option<Value> {
+        if let Some(v) = self.lookup_var(path) {
+            return Some(v);
+        }
+        let mut parts = path.split('.');
+        let head = parts.next()?;
+        let mut cur = self.lookup_var(head)?;
+        for seg in parts {
+            cur = match cur {
+                Value::Map(m) => m.get(seg)?.clone(),
+                _ => return None,
+            };
+        }
+        Some(cur)
+    }
+
+    fn is_declared_variant_for_enum(&self, enum_name: &str, ident: &str) -> bool {
+        self.enums.iter().any(|(ek, variants)| {
+            let matches_enum = ek == enum_name
+                || QualifiedName::parse_internal(ek).is_some_and(|q| q.member == enum_name);
+            matches_enum && variants.iter().any(|v| v == ident)
+        })
+    }
+
+    fn is_any_declared_enum_variant(&self, ident: &str) -> bool {
+        self.enums
+            .values()
+            .any(|variants| variants.iter().any(|v| v == ident))
     }
 
     fn match_pattern(
@@ -324,6 +380,23 @@ impl EvalSession {
                 if let Some(existing) = self.lookup_var(name) {
                     if is_enum_variant(&existing) {
                         return Ok(values_equal(&existing, val));
+                    }
+                }
+                if let Value::Map(m) = val {
+                    if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Variant") {
+                        let enum_name = m.get("__enum").and_then(|v| v.as_str().ok()).unwrap_or("");
+                        let variant_name =
+                            m.get("__name").and_then(|v| v.as_str().ok()).unwrap_or("");
+                        if self.is_declared_variant_for_enum(enum_name, name) {
+                            let no_payload = match m.get("args") {
+                                Some(Value::List(xs)) => xs.is_empty(),
+                                _ => true,
+                            };
+                            return Ok(no_payload && variant_name == name);
+                        }
+                        if self.is_any_declared_enum_variant(name) {
+                            return Ok(false);
+                        }
                     }
                 }
                 if name != "_" {
@@ -350,7 +423,7 @@ impl EvalSession {
                 Ok(true)
             }
             Pattern::Field { base, field } => {
-                if let Some(Value::Map(enum_map)) = self.lookup_var(base) {
+                if let Some(Value::Map(enum_map)) = self.resolve_dotted_var(base) {
                     if let Some(variant) = enum_map.get(field) {
                         return Ok(values_equal(variant, val));
                     }
@@ -366,7 +439,16 @@ impl EvalSession {
                     return Ok(false);
                 }
                 let vname = m.get("__name").and_then(|v| v.as_str().ok()).unwrap_or("");
-                let full_match = vname == name || name.ends_with(&format!(".{vname}"));
+                let venum = m.get("__enum").and_then(|v| v.as_str().ok()).unwrap_or("");
+                let full_match = if let Some((epath, vn)) = name.rsplit_once('.') {
+                    let ename = epath.rsplit('.').next().unwrap_or(epath);
+                    vn == vname
+                        && (venum.is_empty()
+                            || venum == ename
+                            || display_from_any_internal(venum) == ename)
+                } else {
+                    vname == name
+                };
                 if !full_match {
                     return Ok(false);
                 }
@@ -383,7 +465,7 @@ impl EvalSession {
                 }
                 Ok(true)
             }
-            Pattern::Index { .. } => Ok(false),
+            Pattern::Index { .. } | Pattern::Place { .. } => Ok(false),
         }
     }
 }

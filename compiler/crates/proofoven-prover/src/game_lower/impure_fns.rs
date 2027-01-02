@@ -149,7 +149,7 @@ pub fn collect_impure_fns(decls: &[&Spanned<TopDecl>]) -> BTreeSet<String> {
                 expr_is_directly_impure(&base.node, dyn_params)
                     || expr_is_directly_impure(&index.node, dyn_params)
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice { base, start, end, .. } => {
                 expr_is_directly_impure(&base.node, dyn_params)
                     || start
                         .as_ref()
@@ -197,7 +197,7 @@ pub fn collect_impure_fns(decls: &[&Spanned<TopDecl>]) -> BTreeSet<String> {
                     return true;
                 }
                 Stmt::Assign { pattern, value, .. } => {
-                    if matches!(pattern, Pattern::Index { .. } | Pattern::Field { .. })
+                    if matches!(pattern, Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Place { .. })
                         || expr_is_directly_impure(&value.node, dyn_params)
                     {
                         return true;
@@ -328,7 +328,7 @@ pub fn collect_impure_fns(decls: &[&Spanned<TopDecl>]) -> BTreeSet<String> {
                 collect_dotted_callees_expr(&base.node, out);
                 collect_dotted_callees_expr(&index.node, out);
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice { base, start, end, .. } => {
                 collect_dotted_callees_expr(&base.node, out);
                 if let Some(s) = start {
                     collect_dotted_callees_expr(&s.node, out);

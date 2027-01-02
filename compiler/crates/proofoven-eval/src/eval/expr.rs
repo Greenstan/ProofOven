@@ -32,7 +32,12 @@ impl EvalSession {
             Expr::Call { callee, using, args } => self.eval_call(callee, using, args),
             Expr::Field { base, field } => self.eval_expr_field(base, field),
             Expr::Index { base, index } => self.eval_expr_index(base, index),
-            Expr::Slice { base, start, end } => self.eval_expr_slice(base, start.as_deref(), end.as_deref()),
+            Expr::Slice {
+                base,
+                start,
+                end,
+                inclusive,
+            } => self.eval_expr_slice(base, start.as_deref(), end.as_deref(), *inclusive),
             Expr::Range { start, end, inclusive } => self.eval_expr_range(start, end, *inclusive),
             Expr::Tuple(xs) => self.eval_expr_seq(xs, false),
             Expr::List(xs) => self.eval_expr_seq(xs, true),
@@ -157,7 +162,13 @@ impl EvalSession {
     }
 
     #[inline(never)]
-    fn eval_expr_slice(&mut self, base: &Spanned<Expr>, start: Option<&Spanned<Expr>>, end: Option<&Spanned<Expr>>) -> Result<Value, ControlFlow> {
+    fn eval_expr_slice(
+        &mut self,
+        base: &Spanned<Expr>,
+        start: Option<&Spanned<Expr>>,
+        end: Option<&Spanned<Expr>>,
+        inclusive: bool,
+    ) -> Result<Value, ControlFlow> {
         let bv = self.eval_expr_cf(base)?;
         let s = match start {
             Some(e) => Some(self.eval_expr_cf(e)?.as_i128().map_err(ControlFlow::Error)?),
@@ -167,7 +178,7 @@ impl EvalSession {
             Some(e) => Some(self.eval_expr_cf(e)?.as_i128().map_err(ControlFlow::Error)?),
             None => None,
         };
-        self.eval_slice(&bv, s, e)
+        self.eval_slice(&bv, s, e, inclusive)
     }
 
     #[inline(never)]

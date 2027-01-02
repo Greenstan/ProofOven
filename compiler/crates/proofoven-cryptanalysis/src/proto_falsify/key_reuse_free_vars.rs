@@ -51,7 +51,9 @@ fn collect_key_reuse_pattern(pat: &Pattern, out: &mut BTreeSet<String>) {
                 collect_key_reuse_pattern(x, out);
             }
         }
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } => {
+        Pattern::Index { base, .. }
+        | Pattern::Field { base, .. }
+        | Pattern::Place { root: base, .. } => {
             out.insert(base.clone());
         }
         Pattern::Wildcard | Pattern::Literal(_) => {}
@@ -102,7 +104,9 @@ fn collect_key_reuse_free_expr(
             collect_key_reuse_free_expr(&base.node, bound, known, out);
             collect_key_reuse_free_expr(&index.node, bound, known, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_key_reuse_free_expr(&base.node, bound, known, out);
             if let Some(s) = start {
                 collect_key_reuse_free_expr(&s.node, bound, known, out);
@@ -201,7 +205,7 @@ pub(super) fn collect_key_reuse_free_stmts(
                 collect_key_reuse_free_expr(&value.node, &local, known, out);
                 collect_key_reuse_pattern(pattern, &mut local);
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 collect_key_reuse_free_expr(&dist.node, &local, known, out);
                 collect_key_reuse_pattern(pattern, &mut local);
             }

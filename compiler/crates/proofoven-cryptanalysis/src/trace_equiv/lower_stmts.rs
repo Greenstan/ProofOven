@@ -357,7 +357,7 @@ fn lower_oven_if_stmt(
 pub(super) fn lower_oven_stmts(party: &str, stmts: &[Spanned<Stmt>], ctx: &mut OvenLowerCtx) {
     for s in stmts {
         match &s.node {
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 if let Some(singleton_expr) = extract_singleton_dist_expr(&dist.node, party, ctx) {
                     let bt = lower_oven_expr_to_biterm(&singleton_expr, party, ctx);
                     bind_oven_pattern_value(party, pattern, bt, ctx);

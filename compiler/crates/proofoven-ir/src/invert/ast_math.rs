@@ -74,6 +74,39 @@ pub(super) fn collect_pattern_names(pat: &Pattern, out: &mut BTreeSet<String>) {
     }
 }
 
+pub(super) fn collect_stmt_ident_refs(stmt: &Stmt, out: &mut BTreeSet<String>) {
+    match stmt {
+        Stmt::Assign { value, .. } => collect_ident_refs(&value.node, out),
+        Stmt::Sample { dist, .. } => collect_ident_refs(&dist.node, out),
+        Stmt::For { iter, body, .. } => {
+            collect_ident_refs(&iter.node, out);
+            for s in body {
+                collect_stmt_ident_refs(&s.node, out);
+            }
+        }
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            collect_ident_refs(&cond.node, out);
+            for s in then_branch {
+                collect_stmt_ident_refs(&s.node, out);
+            }
+            if let Some(eb) = else_branch {
+                for s in eb {
+                    collect_stmt_ident_refs(&s.node, out);
+                }
+            }
+        }
+        Stmt::Assert { cond, .. } | Stmt::Verify { cond, .. } => {
+            collect_ident_refs(&cond.node, out);
+        }
+        Stmt::Return(Some(e)) | Stmt::Expr(e) => collect_ident_refs(&e.node, out),
+        _ => {}
+    }
+}
+
 pub(super) fn collect_ident_refs(expr: &Expr, out: &mut BTreeSet<String>) {
     match expr {
         Expr::Ident(n) => {
@@ -95,7 +128,7 @@ pub(super) fn collect_ident_refs(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_ident_refs(&base.node, out);
             collect_ident_refs(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             collect_ident_refs(&base.node, out);
             if let Some(s) = start {
                 collect_ident_refs(&s.node, out);
@@ -207,10 +240,11 @@ pub(super) fn map_expr(
             base: Box::new(map_expr(base, f)),
             index: Box::new(map_expr(index, f)),
         },
-        Expr::Slice { base, start, end } => Expr::Slice {
+        Expr::Slice { base, start, end, inclusive } => Expr::Slice {
             base: Box::new(map_expr(base, f)),
             start: start.as_ref().map(|e| Box::new(map_expr(e, f))),
             end: end.as_ref().map(|e| Box::new(map_expr(e, f))),
+            inclusive: *inclusive,
         },
         Expr::Range { start, end, inclusive } => Expr::Range {
             start: Box::new(map_expr(start, f)),
@@ -357,7 +391,7 @@ fn egcd_big(a: &BigInt, b: &BigInt) -> (BigInt, BigInt, BigInt) {
     (old_r, old_s, old_t)
 }
 
-pub(super) fn euler_phi(n: &BigInt) -> Option<BigInt> {
+pub(super) fn euler_phi_and_squarefree(n: &BigInt) -> Option<(BigInt, bool)> {
     if *n <= BigInt::zero() {
         return None;
     }
@@ -366,12 +400,18 @@ pub(super) fn euler_phi(n: &BigInt) -> Option<BigInt> {
         return None;
     }
     let mut result = BigInt::from(n_u64);
+    let mut squarefree = true;
     let mut temp = n_u64;
     let mut p = 2u64;
     while p * p <= temp {
         if temp % p == 0 {
+            let mut mult = 0u32;
             while temp % p == 0 {
                 temp /= p;
+                mult += 1;
+            }
+            if mult >= 2 {
+                squarefree = false;
             }
             result = result / BigInt::from(p) * BigInt::from(p - 1);
         }
@@ -383,7 +423,12 @@ pub(super) fn euler_phi(n: &BigInt) -> Option<BigInt> {
     if temp > 1 {
         result = result / BigInt::from(temp) * BigInt::from(temp - 1);
     }
-    Some(result)
+    Some((result, squarefree))
+}
+
+#[allow(dead_code)]
+pub(super) fn euler_phi(n: &BigInt) -> Option<BigInt> {
+    euler_phi_and_squarefree(n).map(|(phi, _)| phi)
 }
 
 fn gf_poly_mul_mod_u128(mut a: u128, mut b: u128, m: u128) -> u128 {

@@ -32,7 +32,7 @@ impl<'a> ProofContext<'a> {
                     collect_pattern_idents(pattern, &mut bound);
                     local_bound.extend(bound);
                 }
-                Stmt::Sample { pattern, dist } => {
+                Stmt::Sample { pattern, dist, .. } => {
                     self.scan_expr_for_secret_escapes(
                         &dist.node,
                         corrupted_parties,

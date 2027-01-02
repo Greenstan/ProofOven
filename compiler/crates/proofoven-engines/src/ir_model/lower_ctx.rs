@@ -55,7 +55,7 @@ impl<'a> LowerCtx<'a> {
     ) -> Result<Vec<RoleStep>, ModelError> {
         let mut out = Vec::new();
         match stmt {
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let var = pattern_single_ident(pattern)?;
                 let safe_var = sanitize_ident(&var)?;
                 let is_dh_exp = self

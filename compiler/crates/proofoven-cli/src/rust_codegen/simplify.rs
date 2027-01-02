@@ -1,4 +1,4 @@
-use proofoven_syntax::{BinOp, Expr, Pattern, Spanned, Stmt, UnaryOp};
+use proofoven_syntax::{BinOp, Expr, Pattern, PlaceStep, Spanned, Stmt, UnaryOp};
 
 const MAX_SIMPLIFY_DEPTH: usize = 64;
 
@@ -333,11 +333,17 @@ pub(super) fn simplify_expr(expr: &Spanned<Expr>, depth: usize) -> Spanned<Expr>
             },
             span,
         ),
-        Expr::Slice { base, start, end } => Spanned::new(
+        Expr::Slice {
+            base,
+            start,
+            end,
+            inclusive,
+        } => Spanned::new(
             Expr::Slice {
                 base: Box::new(simplify_expr(base, next)),
                 start: start.as_ref().map(|s| Box::new(simplify_expr(s, next))),
                 end: end.as_ref().map(|e| Box::new(simplify_expr(e, next))),
+                inclusive: *inclusive,
             },
             span,
         ),
@@ -397,6 +403,16 @@ fn simplify_pattern(pattern: &Pattern) -> Pattern {
         Pattern::Index { base, index } => Pattern::Index {
             base: base.clone(),
             index: Box::new(simplify_expr(index, 0)),
+        },
+        Pattern::Place { root, steps } => Pattern::Place {
+            root: root.clone(),
+            steps: steps
+                .iter()
+                .map(|step| match step {
+                    PlaceStep::Index(index) => PlaceStep::Index(Box::new(simplify_expr(index, 0))),
+                    PlaceStep::Field(field) => PlaceStep::Field(field.clone()),
+                })
+                .collect(),
         },
         Pattern::Tuple(pats) => Pattern::Tuple(pats.iter().map(simplify_pattern).collect()),
         other => other.clone(),

@@ -224,7 +224,15 @@ impl Codegen {
                     Ok((format!("({bc})[({ic}) as usize].clone()"), elem_ty))
                 }
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice {
+                base,
+                start,
+                end,
+                inclusive,
+            } => {
+                if *inclusive && end.is_none() {
+                    return Err("inclusive slice requires an end bound".to_string());
+                }
                 let (bc, bt) = self.emit_expr_borrowed(&base.node, None)?;
                 let elem_ty = bt
                     .seq_elem()
@@ -250,8 +258,9 @@ impl Codegen {
                     }
                     None => String::new(),
                 };
+                let sep = if *inclusive { "..=" } else { ".." };
                 Ok((
-                    format!("({bc})[{s_code}..{e_code}].to_vec()"),
+                    format!("({bc})[{s_code}{sep}{e_code}].to_vec()"),
                     RustType::Vec(Box::new(elem_ty)),
                 ))
             }

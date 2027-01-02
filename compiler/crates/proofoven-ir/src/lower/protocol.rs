@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proofoven_syntax::*;
 
+use crate::names::QualifiedName;
 use crate::types::{CohortIr, ProtoItem, ProtocolIr};
 
 use super::ast_helpers::{format_expr, push_unique};
-use super::idents::collect_all_top_decls;
 use super::protocol_info::collect_proto_info;
 use super::threat_parse::{eval_const_u64, parse_corruption_mode};
 
@@ -80,43 +80,64 @@ pub(super) fn realizes_head_name(expr: &Expr) -> Option<String> {
 pub fn lower_protocol_irs(ast: &SourceFile) -> Vec<ProtocolIr> {
     let mut out = Vec::new();
     let functionality_parties = collect_functionality_parties(&ast.items);
-    for decl in collect_all_top_decls(&ast.items) {
-        if let TopDecl::Protocol {
-            name,
-            parties,
-            realizes,
-            requires,
-            assuming,
-            threat,
-            body,
-            cohorts,
-            ..
-        } = &decl.node
-        {
-            let inherited = if parties.is_empty() {
-                realizes
-                    .as_ref()
-                    .and_then(|e| realizes_head_name(&e.node))
-                    .and_then(|fname| functionality_parties.get(&fname).cloned())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            out.push(lower_protocol_ir(
+    let mut module_path = Vec::new();
+    collect_protocol_irs(&ast.items, &mut module_path, &functionality_parties, &mut out);
+    out
+}
+
+fn collect_protocol_irs(
+    items: &[Spanned<TopDecl>],
+    module_path: &mut Vec<String>,
+    functionality_parties: &BTreeMap<String, Vec<String>>,
+    out: &mut Vec<ProtocolIr>,
+) {
+    for decl in items {
+        match &decl.node {
+            TopDecl::Module { name, body, .. } => {
+                module_path.push(name.clone());
+                collect_protocol_irs(body, module_path, functionality_parties, out);
+                module_path.pop();
+            }
+            TopDecl::Algebra { body, .. } | TopDecl::Scheme { body, .. } => {
+                collect_protocol_irs(body, module_path, functionality_parties, out);
+            }
+            TopDecl::Protocol {
                 name,
                 parties,
-                &inherited,
-                realizes.as_ref().map(|e| &e.node),
+                realizes,
                 requires,
                 assuming,
-                threat.as_deref(),
+                threat,
                 body,
                 cohorts,
-                decl.span,
-            ));
+                ..
+            } => {
+                let qname = QualifiedName::in_module(module_path.clone(), name).display_name();
+                let inherited = if parties.is_empty() {
+                    realizes
+                        .as_ref()
+                        .and_then(|e| realizes_head_name(&e.node))
+                        .and_then(|fname| functionality_parties.get(&fname).cloned())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                out.push(lower_protocol_ir(
+                    &qname,
+                    parties,
+                    &inherited,
+                    realizes.as_ref().map(|e| &e.node),
+                    requires,
+                    assuming,
+                    threat.as_deref(),
+                    body,
+                    cohorts,
+                    decl.span,
+                ));
+            }
+            _ => {}
         }
     }
-    out
 }
 
 /// Collect every party identifier referenced in a protocol body along with its first-use [`Span`].

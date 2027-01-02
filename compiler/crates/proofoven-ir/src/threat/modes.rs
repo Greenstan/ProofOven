@@ -3,7 +3,9 @@ use super::bounds::{
 };
 use super::lexer::split_top_level_commas;
 use super::model::{ParsedThreat, ThreatAdaptivity, ThreatMode, ThreatParseError};
-use super::parser::{add_mode, set_adaptivity, set_adversary_class};
+use super::parser::{
+    add_mode, set_adaptivity, set_adversary_class, set_mobile_threshold, set_threshold,
+};
 use super::suggest::SUGGESTION_VOCAB;
 
 pub(super) fn parse_parameterized_mode(
@@ -58,7 +60,7 @@ pub(super) fn parse_parameterized_mode(
                         ));
                     }
                     if let Some(k) = parse_nonneg_usize(val) {
-                        parsed.mobile_threshold = Some(k);
+                        set_mobile_threshold(parsed, k)?;
                     } else if is_valid_ident(val) {
                         // Symbolic threshold like `Mobile(threshold: t)`
                     } else {
@@ -73,9 +75,9 @@ pub(super) fn parse_parameterized_mode(
                 } else if let Some(cls) = parse_adversary_class(p) {
                     set_adversary_class(parsed, cls)?;
                 } else if let Some(k) = parse_nonneg_usize(p) {
-                    parsed.mobile_threshold = Some(k);
+                    set_mobile_threshold(parsed, k)?;
                 } else if let Some(thresh) = parse_t_of_n(p)? {
-                    parsed.threshold = Some(thresh);
+                    set_threshold(parsed, thresh)?;
                 } else if is_valid_ident(p) {
                     // Symbolic threshold like `Mobile(t)`
                 } else {
@@ -176,7 +178,7 @@ pub(super) fn parse_parameterized_mode(
                 } else if let Some(cls) = parse_adversary_class(p) {
                     set_adversary_class(parsed, cls)?;
                 } else if let Some(thresh) = parse_t_of_n(p)? {
-                    parsed.threshold = Some(thresh);
+                    set_threshold(parsed, thresh)?;
                 } else if parse_nonneg_usize(p).is_some() || is_valid_ident(p) {
                     // e.g. `Adaptive(t)` or `Adaptive(2)`
                 } else {

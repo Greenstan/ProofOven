@@ -10,11 +10,14 @@ use super::types_scope::check_types_in_scope;
 
 pub(super) fn check_static_types(
     ir: &TypedIr,
-    all_decls: &[&Spanned<TopDecl>],
+    _all_decls: &[&Spanned<TopDecl>],
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
-    let aliases = TypeAliasTable::from_decls(all_decls);
-    let base_sigs = analyze_static_inverses(ir, &aliases, diags);
+    // R5-SYN-02: start with only top-level aliases; `check_types_in_scope` extends
+    // a cloned child `TypeAliasTable` per nested `module`/`scheme`/`algebra`.
+    let aliases = TypeAliasTable::new();
+    let all_aliases = TypeAliasTable::from_items(&ir.ast.items);
+    let base_sigs = analyze_static_inverses(ir, &all_aliases, diags);
     let base_env: BTreeMap<String, CanonType> = BTreeMap::new();
     check_types_in_scope(&ir.ast.items, &aliases, &base_sigs, &base_env, diags);
 }

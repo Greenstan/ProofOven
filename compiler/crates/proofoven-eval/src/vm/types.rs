@@ -112,9 +112,10 @@ pub enum Op {
     IndexLocalGet2 { slot: u32 },
     IndexSetLocal { slot: u32 },
     IndexSet2Local { slot: u32 },
+    PlaceSetLocal { slot: u32, plan_idx: u32 },
     FieldGet(u32),
     FieldSetLocal { slot: u32, field_idx: u32 },
-    Slice { has_start: bool, has_end: bool },
+    Slice { has_start: bool, has_end: bool, inclusive: bool },
     Len,
     LenLocal(u32),
     UnpackTuple(u32),
@@ -191,6 +192,12 @@ impl BuiltinCallSite {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VmPlaceStep {
+    Index,
+    Field(u32),
+}
+
 #[derive(Debug, Clone)]
 pub struct BytecodeChunk {
     pub name: String,
@@ -199,6 +206,7 @@ pub struct BytecodeChunk {
     pub names: Vec<String>,
     pub builtin_sites: Vec<BuiltinCallSite>,
     pub type_exprs: Vec<TypeExpr>,
+    pub place_plans: Vec<Vec<VmPlaceStep>>,
     pub num_locals: usize,
     pub num_iters: usize,
     pub params: usize,

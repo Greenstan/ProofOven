@@ -3,6 +3,7 @@ use super::clauses::{parse_paren_clause, parse_top_level_word, WordKind};
 use super::lexer::{split_top_level_commas, tokenize_top_level, TopToken};
 use super::model::{
     AdversaryClass, IdealizedModel, ParsedThreat, ThreatAdaptivity, ThreatMode, ThreatParseError,
+    ThreatThreshold,
 };
 use super::modes::parse_parameterized_mode;
 use super::suggest::IDEALIZED_MODEL_NAMES;
@@ -255,6 +256,48 @@ pub(super) fn set_adversary_class(
             bad_token: Some(cls.as_str().to_string()),
             suggestion: None,
         }),
+    }
+}
+
+fn fmt_threshold(t: &ThreatThreshold) -> String {
+    match t {
+        ThreatThreshold::Concrete { corrupt, total } => format!("{corrupt}-of-{total}"),
+        ThreatThreshold::Symbolic { corrupt, total } => format!("{corrupt}-of-{total}"),
+        ThreatThreshold::Inequality { lhs, op, rhs } => format!("{lhs} {op} {rhs}"),
+    }
+}
+
+pub(super) fn set_threshold(
+    parsed: &mut ParsedThreat,
+    thresh: ThreatThreshold,
+) -> Result<(), ThreatParseError> {
+    match &parsed.threshold {
+        None => {
+            parsed.threshold = Some(thresh);
+            Ok(())
+        }
+        Some(prev) if prev == &thresh => Ok(()),
+        Some(prev) => Err(ThreatParseError::new(format!(
+            "contradictory threat thresholds: cannot combine '{}' with '{}'",
+            fmt_threshold(prev),
+            fmt_threshold(&thresh)
+        ))),
+    }
+}
+
+pub(super) fn set_mobile_threshold(
+    parsed: &mut ParsedThreat,
+    k: usize,
+) -> Result<(), ThreatParseError> {
+    match parsed.mobile_threshold {
+        None => {
+            parsed.mobile_threshold = Some(k);
+            Ok(())
+        }
+        Some(prev) if prev == k => Ok(()),
+        Some(prev) => Err(ThreatParseError::new(format!(
+            "contradictory Mobile thresholds: cannot combine '{prev}' with '{k}'"
+        ))),
     }
 }
 

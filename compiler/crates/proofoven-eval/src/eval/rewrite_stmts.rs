@@ -26,15 +26,24 @@ pub(super) fn rewrite_stmt(
             rewrite_pattern_exprs(pattern, siblings, shadowed);
             collect_pattern_bindings(pattern, shadowed);
         }
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, ty, dist } => {
             rewrite_expr(dist, siblings, shadowed);
+            if let Some(t) = ty.as_mut() {
+                rewrite_type_expr(t, siblings);
+            }
             rewrite_pattern_exprs(pattern, siblings, shadowed);
             collect_pattern_bindings(pattern, shadowed);
         }
         Stmt::Recv {
-            pattern, source, ..
+            pattern,
+            ty,
+            source,
+            ..
         } => {
             rewrite_expr(source, siblings, shadowed);
+            if let Some(t) = ty.as_mut() {
+                rewrite_type_expr(t, siblings);
+            }
             rewrite_pattern_exprs(pattern, siblings, shadowed);
             collect_pattern_bindings(pattern, shadowed);
         }
@@ -180,7 +189,9 @@ pub(super) fn rewrite_expr(
             rewrite_expr(base, siblings, shadowed);
             rewrite_expr(index, siblings, shadowed);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             rewrite_expr(base, siblings, shadowed);
             if let Some(s) = start {
                 rewrite_expr(s, siblings, shadowed);

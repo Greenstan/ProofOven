@@ -12,7 +12,7 @@ use super::types::{LegacyPrimitiveFinding, PrimitiveInfo};
 pub fn scan_legacy_primitives(ast: &SourceFile) -> Vec<LegacyPrimitiveFinding> {
     let file_allowed = file_allows_legacy_primitive(&ast.source);
     let mut shadowed_schemes = BTreeSet::new();
-    collect_user_scheme_names(&ast.items, &mut shadowed_schemes);
+    collect_user_scheme_names(&ast.items, &[], &mut shadowed_schemes);
     let mut import_aliases = BTreeMap::new();
     collect_legacy_import_aliases(&ast.items, &mut import_aliases);
     let mut findings = Vec::new();
@@ -21,7 +21,9 @@ pub fn scan_legacy_primitives(ast: &SourceFile) -> Vec<LegacyPrimitiveFinding> {
         any_decl_allowed: false,
         any_decl_unallowed_for_prim: BTreeSet::new(),
         shadowed_schemes,
+        scope_prefix: Vec::new(),
         import_aliases,
+        local_ns_aliases: BTreeMap::new(),
         current_fn: None,
         findings: &mut findings,
     };
@@ -47,15 +49,23 @@ pub fn scan_legacy_primitives(ast: &SourceFile) -> Vec<LegacyPrimitiveFinding> {
     findings
 }
 
-fn collect_user_scheme_names(decls: &[Spanned<TopDecl>], out: &mut BTreeSet<String>) {
+fn collect_user_scheme_names(
+    decls: &[Spanned<TopDecl>],
+    prefix: &[String],
+    out: &mut BTreeSet<String>,
+) {
     for item in decls {
         match &item.node {
             TopDecl::Scheme { name, body, .. } => {
-                out.insert(name.clone());
-                collect_user_scheme_names(body, out);
+                let mut child = prefix.to_vec();
+                child.push(name.clone());
+                out.insert(child.join("."));
+                collect_user_scheme_names(body, &child, out);
             }
-            TopDecl::Module { body, .. } | TopDecl::Algebra { body, .. } => {
-                collect_user_scheme_names(body, out);
+            TopDecl::Module { name, body, .. } | TopDecl::Algebra { name, body, .. } => {
+                let mut child = prefix.to_vec();
+                child.push(name.clone());
+                collect_user_scheme_names(body, &child, out);
             }
             TopDecl::Impl { .. } => {}
             _ => {}
@@ -94,12 +104,39 @@ pub(super) struct ScanCtx<'a> {
     any_decl_allowed: bool,
     any_decl_unallowed_for_prim: BTreeSet<&'static str>,
     pub(super) shadowed_schemes: BTreeSet<String>,
+    pub(super) scope_prefix: Vec<String>,
     import_aliases: BTreeMap<String, Vec<String>>,
+    pub(super) local_ns_aliases: BTreeMap<String, Vec<String>>,
     current_fn: Option<String>,
     findings: &'a mut Vec<LegacyPrimitiveFinding>,
 }
 
 impl<'a> ScanCtx<'a> {
+    pub(super) fn is_shadowed_path(&self, raw_segs: &[String], resolved: &[String]) -> bool {
+        // Explicit `std.*` references (e.g. `std.legacy.MD5`, `std.classical.Caesar`,
+        // or aliases resolving into `std.*`) are NEVER shadowed by user decoy schemes.
+        if raw_segs.first().map(String::as_str) == Some("std")
+            || resolved.first().map(String::as_str) == Some("std")
+        {
+            return false;
+        }
+        let joined = resolved.join(".");
+        if self.shadowed_schemes.contains(&joined) {
+            return true;
+        }
+        for depth in (0..=self.scope_prefix.len()).rev() {
+            let cand = if depth == 0 {
+                joined.clone()
+            } else {
+                format!("{}.{joined}", self.scope_prefix[..depth].join("."))
+            };
+            if self.shadowed_schemes.contains(&cand) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn record_usage(
         &mut self,
         info: &'static PrimitiveInfo,
@@ -126,7 +163,11 @@ impl<'a> ScanCtx<'a> {
     pub(super) fn canonical_path(&self, segs: &[String]) -> Vec<String> {
         let mut out = segs.to_vec();
         if let Some(first) = out.first().cloned() {
-            if let Some(mapped) = self.import_aliases.get(&first) {
+            if let Some(mapped) = self.local_ns_aliases.get(&first) {
+                let mut replaced = mapped.clone();
+                replaced.extend(out.into_iter().skip(1));
+                out = replaced;
+            } else if let Some(mapped) = self.import_aliases.get(&first) {
                 let mut replaced = mapped.clone();
                 replaced.extend(out.into_iter().skip(1));
                 out = replaced;
@@ -157,20 +198,28 @@ impl<'a> ScanCtx<'a> {
                         self.scan_import(imp, item.span, inherited_allow, proto_name);
                     }
                 }
-                TopDecl::Module { attrs, body, .. } => {
+                TopDecl::Module { attrs, name, body, .. } => {
                     let allow = inherited_allow || has_allow_legacy_attr(attrs);
                     if allow && !self.file_allowed {
                         self.any_decl_allowed = true;
                     }
+                    self.scope_prefix.push(name.clone());
+                    let prev_local = std::mem::take(&mut self.local_ns_aliases);
                     self.scan_top_decls(body, allow, proto_name);
+                    self.local_ns_aliases = prev_local;
+                    self.scope_prefix.pop();
                 }
-                TopDecl::Algebra { attrs, body, .. }
-                | TopDecl::Scheme { attrs, body, .. } => {
+                TopDecl::Algebra { attrs, name, body, .. }
+                | TopDecl::Scheme { attrs, name, body, .. } => {
                     let allow = inherited_allow || has_allow_legacy_attr(attrs);
                     if allow && !self.file_allowed {
                         self.any_decl_allowed = true;
                     }
+                    self.scope_prefix.push(name.clone());
+                    let prev_local = std::mem::take(&mut self.local_ns_aliases);
                     self.scan_top_decls(body, allow, proto_name);
+                    self.local_ns_aliases = prev_local;
+                    self.scope_prefix.pop();
                 }
                 TopDecl::Impl { .. } => {
                     // D1: do not treat `impl` bodies as active lowered code.

@@ -8,9 +8,23 @@ pub(crate) enum LhsStep<'a> {
     Field(&'a str),
 }
 
-pub(super) enum EvalLhsStep {
+pub(crate) enum EvalLhsStep {
     Index(Value),
     Field(String),
+}
+
+fn resolve_seq_index(len: usize, idx: i128) -> Result<usize, String> {
+    let rel = if idx < 0 {
+        (len as i128).checked_add(idx)
+    } else {
+        Some(idx)
+    };
+    match rel {
+        Some(n) if n >= 0 => {
+            usize::try_from(n).map_err(|_| format!("index {idx} out of bounds (len {len})"))
+        }
+        _ => Err(format!("index {idx} out of bounds (len {len})")),
+    }
 }
 
 fn collect_lhs_chain<'a>(expr: &'a Expr, out: &mut Vec<LhsStep<'a>>) -> Option<String> {
@@ -83,7 +97,7 @@ pub(crate) fn assign_map_field(
     Ok(())
 }
 
-pub(super) fn assign_nested_path(
+pub(crate) fn assign_nested_path(
     target: &mut Value,
     steps: &[EvalLhsStep],
     val: Value,
@@ -104,32 +118,26 @@ pub(super) fn assign_nested_path(
                 let idx = iv.as_i128()?;
                 match target {
                     Value::List(xs) => {
-                        let i = if idx < 0 {
-                            (xs.len() as i128 + idx) as usize
-                        } else {
-                            idx as usize
-                        };
-                        if i < xs.len() {
-                            xs[i] = val;
+                        let len = xs.len();
+                        let i = resolve_seq_index(len, idx)?;
+                        if let Some(elem) = xs.get_mut(i) {
+                            *elem = val;
                             Ok(())
-                        } else if i == xs.len() {
+                        } else if i == len {
                             xs.push(val);
                             Ok(())
                         } else {
-                            Err(format!("list index {idx} out of bounds (len {})", xs.len()))
+                            Err(format!("list index {idx} out of bounds (len {len})"))
                         }
                     }
                     Value::Bytes(bs) => {
-                        let i = if idx < 0 {
-                            (bs.len() as i128 + idx) as usize
-                        } else {
-                            idx as usize
-                        };
+                        let len = bs.len();
+                        let i = resolve_seq_index(len, idx)?;
                         let b = val.as_u8()?;
-                        if i < bs.len() {
-                            bs[i] = b;
+                        if let Some(elem) = bs.get_mut(i) {
+                            *elem = b;
                             Ok(())
-                        } else if i == bs.len() {
+                        } else if i == len {
                             bs.push(b);
                             Ok(())
                         } else {
@@ -150,11 +158,7 @@ pub(super) fn assign_nested_path(
                 Value::List(xs) => {
                     let len = xs.len();
                     let idx = iv.as_i128()?;
-                    let i = if idx < 0 {
-                        (len as i128 + idx) as usize
-                    } else {
-                        idx as usize
-                    };
+                    let i = resolve_seq_index(len, idx)?;
                     let elem = xs
                         .get_mut(i)
                         .ok_or_else(|| format!("list index {idx} out of bounds (len {len})"))?;
@@ -167,30 +171,29 @@ pub(super) fn assign_nested_path(
                     data,
                 } => {
                     let r_idx = iv.as_i128()?;
-                    let r = if r_idx < 0 {
-                        (*rows as i128 + r_idx) as usize
-                    } else {
-                        r_idx as usize
-                    };
+                    let r = resolve_seq_index(*rows, r_idx)?;
                     if r >= *rows {
                         return Err(format!("matrix row index {r_idx} out of bounds"));
                     }
                     if rest.len() == 1 {
                         if let EvalLhsStep::Index(cv) = &rest[0] {
                             let c_idx = cv.as_i128()?;
-                            let c = if c_idx < 0 {
-                                (*cols as i128 + c_idx) as usize
-                            } else {
-                                c_idx as usize
-                            };
+                            let c = resolve_seq_index(*cols, c_idx)?;
                             if c >= *cols {
                                 return Err(format!("matrix col index {c_idx} out of bounds"));
                             }
+                            let pos = r
+                                .checked_mul(*cols)
+                                .and_then(|base| base.checked_add(c))
+                                .ok_or_else(|| "matrix index overflow".to_string())?;
                             let cell = match field {
                                 Some(fd) => math::coerce_into_field_desc(fd, &val).unwrap_or(val),
                                 None => val,
                             };
-                            data[r * *cols + c] = cell;
+                            let slot = data
+                                .get_mut(pos)
+                                .ok_or_else(|| "matrix backing store out of bounds".to_string())?;
+                            *slot = cell;
                             return Ok(());
                         }
                     }

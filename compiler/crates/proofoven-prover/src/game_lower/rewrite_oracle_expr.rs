@@ -98,6 +98,7 @@ pub(super) fn rewrite_oracle_calls_in_expr(
                         let fresh = fresh_ch_name("o", forbidden);
                         lifted_samples.push(sp_stmt(Stmt::Sample {
                             pattern: Pattern::Ident(fresh.clone()),
+                            ty: None,
                             dist: dist.clone(),
                         }));
                         ident_expr(&fresh)
@@ -187,7 +188,12 @@ pub(super) fn rewrite_oracle_calls_in_expr(
                 has_residual,
             )),
         },
-        Expr::Slice { base, start, end } => Expr::Slice {
+        Expr::Slice {
+            base,
+            start,
+            end,
+            inclusive,
+        } => Expr::Slice {
             base: Box::new(rewrite_oracle_calls_in_expr(
                 base,
                 oracle_param,
@@ -219,6 +225,7 @@ pub(super) fn rewrite_oracle_calls_in_expr(
                     has_residual,
                 ))
             }),
+            inclusive: *inclusive,
         },
         Expr::Range {
             start,

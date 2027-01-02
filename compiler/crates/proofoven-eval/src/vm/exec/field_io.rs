@@ -87,7 +87,7 @@ pub(super) fn exec_field_set_local(vm: &mut VmState, session: &mut EvalSession, 
 }
 
 #[inline]
-pub(super) fn exec_slice(vm: &mut VmState, session: &mut EvalSession, has_start: bool, has_end: bool, next_pc: usize) -> Result<(), String> {
+pub(super) fn exec_slice(vm: &mut VmState, session: &mut EvalSession, has_start: bool, has_end: bool, inclusive: bool, next_pc: usize) -> Result<(), String> {
     let end = if has_end {
         match vm.pop_stack()?.as_i128() {
             Ok(n) => Some(n),
@@ -105,7 +105,7 @@ pub(super) fn exec_slice(vm: &mut VmState, session: &mut EvalSession, has_start:
         None
     };
     let bv = vm.pop_stack()?;
-    let res = with_value_ref(&bv, |base| session.eval_slice(base, start, end));
+    let res = with_value_ref(&bv, |base| session.eval_slice(base, start, end, inclusive));
     match res {
         Ok(v) => vm.stack.push(VmVal::from_value(v)),
         Err(cf) => return Err(cf.into_error_string()),

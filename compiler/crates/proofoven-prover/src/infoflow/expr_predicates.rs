@@ -186,7 +186,9 @@ pub(super) fn is_pure_deterministic_expr(expr: &Expr) -> bool {
         Expr::Index { base, index } => {
             is_pure_deterministic_expr(&base.node) && is_pure_deterministic_expr(&index.node)
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             is_pure_deterministic_expr(&base.node)
                 && start
                     .as_ref()

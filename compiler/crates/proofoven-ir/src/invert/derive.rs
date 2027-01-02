@@ -4,7 +4,7 @@ use proofoven_syntax::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::types::{DeriveContext, DerivedInverse, Deriver, FnDecl, NotInvertible, Target};
-use super::ast_math::{extract_output, sp, sp_stmt};
+use super::ast_math::{collect_stmt_ident_refs, extract_output, sp, sp_stmt};
 
 /// Derive the Tier C inverse of `f` with respect to parameter `wrt`.
 pub fn derive_inverse(
@@ -68,6 +68,7 @@ impl<'a> Deriver<'a> {
         Ok(Self {
             ctx,
             stack,
+            local_consts: BTreeMap::new(),
             var_types: BTreeMap::new(),
             var_shapes: BTreeMap::new(),
             trace: Vec::new(),
@@ -130,10 +131,40 @@ impl<'a> Deriver<'a> {
 
         let mut context_stmts: Vec<Spanned<Stmt>> = Vec::new();
         let mut data_indices: Vec<usize> = Vec::new();
+        let mut data_read_ctx: BTreeSet<String> = BTreeSet::new();
+        let mut reassigned_ctx: BTreeSet<String> = BTreeSet::new();
+        let mut seen_ctx_assign: BTreeSet<String> = BTreeSet::new();
         for (i, st) in stmts.iter().enumerate() {
             if is_data[i] {
                 data_indices.push(i);
+                let mut refs = BTreeSet::new();
+                collect_stmt_ident_refs(&st.node, &mut refs);
+                for r in refs {
+                    if !data_vars.contains(&r) {
+                        data_read_ctx.insert(r);
+                    }
+                }
             } else {
+                if let Stmt::Assign { pattern, value, .. } = &st.node {
+                    let mut lhs_names = BTreeSet::new();
+                    super::ast_math::collect_pattern_names(pattern, &mut lhs_names);
+                    if let Some(reassigned) = lhs_names.iter().find(|n| data_read_ctx.contains(*n)) {
+                        return Err(NotInvertible::new(
+                            format!(
+                                "context variable `{reassigned}` is reassigned after being read in the data path"
+                            ),
+                            st.span,
+                        ));
+                    }
+                    if let Pattern::Ident(name) = pattern {
+                        if !seen_ctx_assign.insert(name.clone()) {
+                            reassigned_ctx.insert(name.clone());
+                            self.local_consts.remove(name);
+                        } else if !reassigned_ctx.contains(name) {
+                            self.local_consts.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
                 context_stmts.push(st.clone());
             }
         }
@@ -167,6 +198,15 @@ impl<'a> Deriver<'a> {
                         _ => None,
                     })
                     .collect();
+                let mut seen_names = BTreeSet::new();
+                if let Some(dup) = names.iter().find(|n| !seen_names.insert(n.as_str())) {
+                    return Err(NotInvertible::new(
+                        format!(
+                            "tuple output duplicates data variable `{dup}` (not injective)"
+                        ),
+                        output_span,
+                    ));
+                }
                 out_stmts.push(sp_stmt(Stmt::Assign {
                     pattern: Pattern::Tuple(
                         names.iter().map(|n| Pattern::Ident(n.clone())).collect(),

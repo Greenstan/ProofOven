@@ -1,16 +1,25 @@
+use super::call_eval::{expr_path, resolve_callable};
 use super::stdlib_cache::CallableDef;
 use super::stmt_eval::eval_stmts;
 use super::types::{
-    build_suffix_index, CallableRole, FlowVal, FunctionFlowSummary, ParamFlow, ParamPolicy,
+    build_suffix_index, merge_elem_uses, CallableRole, FlowVal, FunctionFlowSummary, ParamFlow,
+    ParamPolicy,
 };
-use std::collections::BTreeMap;
+use proofoven_syntax::{Expr, LambdaBody, Spanned, Stmt};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+/// SCC-ordered monotone fixpoint solver over the call graph (`DS:EXT-GW5-170`).
+/// Acyclic call chains of arbitrary depth converge in a single bottom-up pass;
+/// recursive SCCs run a worklist loop and fail closed conservatively if a safety
+/// budget were ever exhausted (never silently dropping transitive taint/consumption).
 pub(super) fn solve_fixpoint(
     defs: &[CallableDef<'_>],
     base: &BTreeMap<String, FunctionFlowSummary>,
 ) -> BTreeMap<String, FunctionFlowSummary> {
     let mut summaries: BTreeMap<String, FunctionFlowSummary> = base.clone();
-    for d in defs {
+    let mut name_to_idx: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, d) in defs.iter().enumerate() {
+        name_to_idx.insert(d.qualified.clone(), idx);
         summaries.insert(
             d.qualified.clone(),
             FunctionFlowSummary {
@@ -20,51 +29,371 @@ pub(super) fn solve_fixpoint(
                 output_is_random: false,
                 role: d.role,
                 data_param: None,
+                is_stdlib: d.is_stdlib,
+                return_param_aliases: Vec::new(),
+                return_tuple_aliases: Vec::new(),
             },
         );
     }
 
-    // Monotone boolean dataflow over the call graph (recursion / mutual recursion converge).
     let suffix_index = build_suffix_index(summaries.keys().map(String::as_str));
-    for _ in 0..64 {
-        let mut next = summaries.clone();
-        let mut changed = false;
-        for def in defs {
+    let n = defs.len();
+    let mut callees: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut callers: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (idx, def) in defs.iter().enumerate() {
+        let mut called = BTreeSet::new();
+        collect_callees_stmts(def.body, &def.scope, &summaries, &suffix_index, &mut called);
+        for target_name in called {
+            if let Some(&tidx) = name_to_idx.get(&target_name) {
+                callees[idx].push(tidx);
+                callers[tidx].push(idx);
+            }
+        }
+    }
+
+    // Iterative Tarjan SCC returns SCCs in callee-first topological order.
+    let sccs = compute_sccs_callee_first(&callees);
+    for scc in sccs {
+        if scc.len() == 1 {
+            let idx = scc[0];
+            let is_self_rec = callees[idx].contains(&idx);
+            if !is_self_rec {
+                let computed = analyze_callable(&defs[idx], &summaries, &suffix_index);
+                summaries.insert(defs[idx].qualified.clone(), computed);
+                continue;
+            }
+        }
+
+        let in_scc: BTreeSet<usize> = scc.iter().copied().collect();
+        let mut queue: VecDeque<usize> = scc.iter().copied().collect();
+        let mut queued: BTreeSet<usize> = scc.iter().copied().collect();
+        let height: usize = scc
+            .iter()
+            .map(|&i| 1 + defs[i].params.len().saturating_mul(5))
+            .sum();
+        let budget = height.saturating_mul(16).max(256);
+        let mut steps = 0usize;
+        let mut converged = true;
+
+        while let Some(idx) = queue.pop_front() {
+            queued.remove(&idx);
+            if steps >= budget {
+                converged = false;
+                break;
+            }
+            steps += 1;
+            let def = &defs[idx];
             let mut computed = analyze_callable(def, &summaries, &suffix_index);
-            // Keep the summary monotone across iterations.
-            if let Some(prev) = next.get(&def.qualified) {
-                computed.output_is_random |= prev.output_is_random;
-                for (i, pf) in computed.param_flows.iter_mut().enumerate() {
-                    if let Some(old) = prev.param_flows.get(i) {
-                        pf.flows_to_output |= old.flows_to_output;
-                        pf.used_in_mask |= old.used_in_mask;
-                        pf.used_as_nonce |= old.used_as_nonce;
+            if let Some(prev) = summaries.get(&def.qualified) {
+                merge_summary_monotone(&mut computed, prev);
+            }
+            if summaries.get(&def.qualified) != Some(&computed) {
+                summaries.insert(def.qualified.clone(), computed);
+                for &caller in &callers[idx] {
+                    if in_scc.contains(&caller) && queued.insert(caller) {
+                        queue.push_back(caller);
+                    }
+                }
+            }
+        }
+
+        // Fail closed conservatively if a recursive SCC ever exceeded its budget.
+        if !converged {
+            for idx in scc {
+                let def = &defs[idx];
+                if let Some(sum) = summaries.get_mut(&def.qualified) {
+                    sum.output_is_random = true;
+                    for pf in &mut sum.param_flows {
                         if pf.policy_override.is_none() {
-                            pf.policy_override = old.policy_override;
-                        }
-                        if pf.mask_sink.is_none() {
-                            pf.mask_sink = old.mask_sink.clone();
-                        }
-                        if pf.nonce_sink.is_none() {
-                            pf.nonce_sink = old.nonce_sink.clone();
+                            pf.flows_to_output = true;
+                            pf.used_in_mask = true;
+                            pf.mask_use_count = 2;
+                            pf.used_as_nonce = true;
+                            pf.nonce_use_count = 2;
+                            if pf.mask_sink.is_none() {
+                                pf.mask_sink = Some("recursive-scc-overapprox".to_string());
+                            }
+                            if pf.nonce_sink.is_none() {
+                                pf.nonce_sink = Some("recursive-scc-overapprox".to_string());
+                            }
                         }
                     }
                 }
-                if computed.data_param.is_none() {
-                    computed.data_param = prev.data_param;
-                }
             }
-            if next.get(&def.qualified) != Some(&computed) {
-                next.insert(def.qualified.clone(), computed);
-                changed = true;
-            }
-        }
-        summaries = next;
-        if !changed {
-            break;
         }
     }
+
     summaries
+}
+
+fn merge_summary_monotone(computed: &mut FunctionFlowSummary, prev: &FunctionFlowSummary) {
+    computed.output_is_random |= prev.output_is_random;
+    for (i, pf) in computed.param_flows.iter_mut().enumerate() {
+        if let Some(old) = prev.param_flows.get(i) {
+            pf.flows_to_output |= old.flows_to_output;
+            pf.used_in_mask |= old.used_in_mask;
+            pf.used_as_nonce |= old.used_as_nonce;
+            pf.mask_use_count = pf.mask_use_count.max(old.mask_use_count);
+            pf.nonce_use_count = pf.nonce_use_count.max(old.nonce_use_count);
+            merge_elem_uses(&mut pf.mask_elem_uses, &old.mask_elem_uses);
+            merge_elem_uses(&mut pf.nonce_elem_uses, &old.nonce_elem_uses);
+            if pf.policy_override.is_none() { pf.policy_override = old.policy_override; }
+            if pf.mask_sink.is_none() { pf.mask_sink = old.mask_sink.clone(); }
+            if pf.nonce_sink.is_none() { pf.nonce_sink = old.nonce_sink.clone(); }
+        }
+    }
+    if computed.data_param.is_none() { computed.data_param = prev.data_param; }
+    let mut flat: BTreeSet<usize> = computed.return_param_aliases.iter().copied().collect();
+    flat.extend(prev.return_param_aliases.iter().copied());
+    computed.return_param_aliases = flat.into_iter().collect();
+    if computed.return_tuple_aliases.len() < prev.return_tuple_aliases.len() {
+        computed.return_tuple_aliases.resize_with(prev.return_tuple_aliases.len(), Vec::new);
+    }
+    for (d, s) in computed.return_tuple_aliases.iter_mut().zip(prev.return_tuple_aliases.iter()) {
+        let mut set: BTreeSet<usize> = d.iter().copied().collect();
+        set.extend(s.iter().copied());
+        *d = set.into_iter().collect();
+    }
+}
+
+/// Iterative Tarjan SCC algorithm returning components in callee-first topological order.
+fn compute_sccs_callee_first(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let n = adj.len();
+    let mut index = 0usize;
+    let mut indices: Vec<Option<usize>> = vec![None; n];
+    let mut lowlink: Vec<usize> = vec![0; n];
+    let mut on_stack: Vec<bool> = vec![false; n];
+    let mut tarjan_stack: Vec<usize> = Vec::new();
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut sccs: Vec<Vec<usize>> = Vec::new();
+
+    for start in 0..n {
+        if indices[start].is_some() {
+            continue;
+        }
+        indices[start] = Some(index);
+        lowlink[start] = index;
+        index += 1;
+        tarjan_stack.push(start);
+        on_stack[start] = true;
+        call_stack.push((start, 0));
+
+        while let Some((v, next_e)) = call_stack.last_mut() {
+            let v_val = *v;
+            if *next_e < adj[v_val].len() {
+                let w = adj[v_val][*next_e];
+                *next_e += 1;
+                if indices[w].is_none() {
+                    indices[w] = Some(index);
+                    lowlink[w] = index;
+                    index += 1;
+                    tarjan_stack.push(w);
+                    on_stack[w] = true;
+                    call_stack.push((w, 0));
+                } else if on_stack[w] {
+                    if let Some(wi) = indices[w] {
+                        lowlink[v_val] = lowlink[v_val].min(wi);
+                    }
+                }
+            } else {
+                call_stack.pop();
+                if let Some(&(parent, _)) = call_stack.last() {
+                    lowlink[parent] = lowlink[parent].min(lowlink[v_val]);
+                }
+                if indices[v_val] == Some(lowlink[v_val]) {
+                    let mut comp = Vec::new();
+                    while let Some(w) = tarjan_stack.pop() {
+                        on_stack[w] = false;
+                        comp.push(w);
+                        if w == v_val {
+                            break;
+                        }
+                    }
+                    sccs.push(comp);
+                }
+            }
+        }
+    }
+    sccs
+}
+
+fn collect_callees_stmts(
+    stmts: &[Spanned<Stmt>],
+    scope: &[String],
+    sums: &BTreeMap<String, FunctionFlowSummary>,
+    suffix_index: &BTreeMap<String, Option<String>>,
+    out: &mut BTreeSet<String>,
+) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Assign { value, .. } => {
+                collect_callees_expr(&value.node, scope, sums, suffix_index, out)
+            }
+            Stmt::Sample { dist, .. } => {
+                collect_callees_expr(&dist.node, scope, sums, suffix_index, out)
+            }
+            Stmt::Recv { source, .. } => {
+                collect_callees_expr(&source.node, scope, sums, suffix_index, out)
+            }
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                collect_callees_expr(&cond.node, scope, sums, suffix_index, out)
+            }
+            Stmt::Print(xs) | Stmt::Log(xs) => {
+                for x in xs {
+                    collect_callees_expr(&x.node, scope, sums, suffix_index, out);
+                }
+            }
+            Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) | Stmt::StepRound { round: e } => {
+                collect_callees_expr(&e.node, scope, sums, suffix_index, out)
+            }
+            Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+                collect_callees_expr(&msg.node, scope, sums, suffix_index, out)
+            }
+            Stmt::Leak(args) | Stmt::Plot { args } => {
+                for a in args {
+                    collect_callees_expr(&a.value.node, scope, sums, suffix_index, out);
+                }
+            }
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+                collect_callees_expr(&e.node, scope, sums, suffix_index, out)
+            }
+            Stmt::For { iter, body, .. } => {
+                collect_callees_expr(&iter.node, scope, sums, suffix_index, out);
+                collect_callees_stmts(body, scope, sums, suffix_index, out);
+            }
+            Stmt::While {
+                cond,
+                expected_iters,
+                body,
+            } => {
+                collect_callees_expr(&cond.node, scope, sums, suffix_index, out);
+                if let Some(it) = expected_iters {
+                    collect_callees_expr(&it.node, scope, sums, suffix_index, out);
+                }
+                collect_callees_stmts(body, scope, sums, suffix_index, out);
+            }
+            Stmt::Loop { body } => collect_callees_stmts(body, scope, sums, suffix_index, out),
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                collect_callees_expr(&cond.node, scope, sums, suffix_index, out);
+                collect_callees_stmts(then_branch, scope, sums, suffix_index, out);
+                if let Some(eb) = else_branch {
+                    collect_callees_stmts(eb, scope, sums, suffix_index, out);
+                }
+            }
+            Stmt::Match { scrutinee, arms } => {
+                collect_callees_expr(&scrutinee.node, scope, sums, suffix_index, out);
+                for (_, b) in arms {
+                    collect_callees_stmts(b, scope, sums, suffix_index, out);
+                }
+            }
+            Stmt::Time { expr, iters, .. } => {
+                collect_callees_expr(&expr.node, scope, sums, suffix_index, out);
+                if let Some(it) = iters {
+                    collect_callees_expr(&it.node, scope, sums, suffix_index, out);
+                }
+            }
+            Stmt::BigO { target, vary } => {
+                collect_callees_expr(&target.node, scope, sums, suffix_index, out);
+                for (_, e) in vary {
+                    collect_callees_expr(&e.node, scope, sums, suffix_index, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_callees_expr(
+    expr: &Expr,
+    scope: &[String],
+    sums: &BTreeMap<String, FunctionFlowSummary>,
+    suffix_index: &BTreeMap<String, Option<String>>,
+    out: &mut BTreeSet<String>,
+) {
+    match expr {
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            if let Some(path) = expr_path(&callee.node) {
+                if let Some(name) = resolve_callable(&path, scope, sums, suffix_index) {
+                    out.insert(name);
+                }
+            } else {
+                collect_callees_expr(&callee.node, scope, sums, suffix_index, out);
+            }
+            for (_, e) in using {
+                collect_callees_expr(&e.node, scope, sums, suffix_index, out);
+            }
+            for a in args {
+                collect_callees_expr(&a.value.node, scope, sums, suffix_index, out);
+            }
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::InlineSample(inner)
+        | Expr::Card(inner)
+        | Expr::Prob(inner)
+        | Expr::Field { base: inner, .. } => {
+            collect_callees_expr(&inner.node, scope, sums, suffix_index, out)
+        }
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::Index {
+            base: lhs,
+            index: rhs,
+        }
+        | Expr::Range {
+            start: lhs,
+            end: rhs,
+            ..
+        } => {
+            collect_callees_expr(&lhs.node, scope, sums, suffix_index, out);
+            collect_callees_expr(&rhs.node, scope, sums, suffix_index, out);
+        }
+        Expr::Slice { base, start, end, .. } => {
+            collect_callees_expr(&base.node, scope, sums, suffix_index, out);
+            if let Some(s) = start {
+                collect_callees_expr(&s.node, scope, sums, suffix_index, out);
+            }
+            if let Some(e) = end {
+                collect_callees_expr(&e.node, scope, sums, suffix_index, out);
+            }
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_callees_expr(&x.node, scope, sums, suffix_index, out);
+            }
+        }
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                collect_callees_expr(&k.node, scope, sums, suffix_index, out);
+                collect_callees_expr(&v.node, scope, sums, suffix_index, out);
+            }
+        }
+        Expr::ListComp { elem, iter, filter, .. } | Expr::SetComp { elem, iter, filter, .. } => {
+            collect_callees_expr(&iter.node, scope, sums, suffix_index, out);
+            collect_callees_expr(&elem.node, scope, sums, suffix_index, out);
+            if let Some(f) = filter {
+                collect_callees_expr(&f.node, scope, sums, suffix_index, out);
+            }
+        }
+        Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
+            collect_callees_expr(&e.node, scope, sums, suffix_index, out)
+        }
+        Expr::Lambda { body: LambdaBody::Block(stmts), .. } => {
+            collect_callees_stmts(stmts, scope, sums, suffix_index, out)
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            collect_callees_expr(&cond.node, scope, sums, suffix_index, out);
+            collect_callees_expr(&then_expr.node, scope, sums, suffix_index, out);
+            collect_callees_expr(&else_expr.node, scope, sums, suffix_index, out);
+        }
+        _ => {}
+    }
 }
 
 fn analyze_callable(
@@ -90,8 +419,6 @@ fn analyze_callable(
     for (i, pf) in param_flows.iter_mut().enumerate() {
         pf.flows_to_output |= output.params.contains(&i);
     }
-    // Stdlib primitive/scheme methods carry canonical API role metadata even when the
-    // self-hosted body does not route the IV through a primitive nonce slot.
     let mut data_param = None;
     if let Some((owner, method)) = def.qualified.rsplit_once('.') {
         let owner_short = owner.rsplit('.').next().unwrap_or(owner);
@@ -101,6 +428,7 @@ fn analyze_callable(
                 if let Some(pf) = param_flows.get_mut(idx) {
                     if matches!(*pname, "nonce" | "iv" | "rand" | "randomness") {
                         pf.used_as_nonce = true;
+                        pf.nonce_use_count = pf.nonce_use_count.max(1);
                         if pf.nonce_sink.is_none() {
                             pf.nonce_sink = Some(format!("{owner_short}.{method}"));
                         }
@@ -124,6 +452,7 @@ fn analyze_callable(
                     if let Some(pf) = param_flows.get_mut(idx) {
                         pf.policy_override = Some(ParamPolicy::OneTimeMask);
                         pf.used_in_mask = true;
+                        pf.mask_use_count = pf.mask_use_count.max(1);
                         if pf.mask_sink.is_none() {
                             pf.mask_sink = Some("@roles(pad)".to_string());
                         }
@@ -138,6 +467,7 @@ fn analyze_callable(
                     if let Some(pf) = param_flows.get_mut(idx) {
                         pf.policy_override = Some(ParamPolicy::UniqueNonce);
                         pf.used_as_nonce = true;
+                        pf.nonce_use_count = pf.nonce_use_count.max(1);
                         if pf.nonce_sink.is_none() {
                             pf.nonce_sink = Some(format!("@roles({role})"));
                         }
@@ -157,5 +487,12 @@ fn analyze_callable(
         output_is_random: output.random,
         role: def.role,
         data_param,
+        is_stdlib: def.is_stdlib,
+        return_param_aliases: output.alias_params.into_iter().collect(),
+        return_tuple_aliases: output
+            .tuple_alias_params
+            .into_iter()
+            .map(|s| s.into_iter().collect())
+            .collect(),
     }
 }

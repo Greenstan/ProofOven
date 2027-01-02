@@ -106,7 +106,7 @@ pub(super) fn check_calls_in_stmt(
             check_calls_in_expr(&value.node, value.span, scope, locals, diags);
             collect_pattern_bound_names(pattern, locals);
         }
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, dist, .. } => {
             check_calls_in_expr(&dist.node, dist.span, scope, locals, diags);
             collect_pattern_bound_names(pattern, locals);
         }
@@ -219,7 +219,14 @@ fn lookup_stdlib_arg_order_for_path(
         }
     }
     if path.len() == 1 {
-        return crate::stdlib_api::lookup_arg_order(&path[0]);
+        if let Some(spec) = crate::stdlib_api::lookup_arg_order(&path[0]) {
+            return Some(spec);
+        }
+    }
+    if let Some(alias) = crate::stdlib_api::lookup_deprecated_alias_path(&full) {
+        if let Some(spec) = crate::stdlib_api::lookup_arg_order(alias.canonical) {
+            return Some(spec);
+        }
     }
     None
 }
@@ -421,9 +428,7 @@ pub(super) fn check_stdlib_arg_order_call(
         );
         return;
     }
-    if args.iter().any(|a| a.name.is_some()) {
-        check_stdlib_named_arity(spec, args, span, diags);
-    }
+    check_stdlib_named_arity(spec, args, span, diags);
 }
 
 pub(super) fn check_stdlib_alias_call(

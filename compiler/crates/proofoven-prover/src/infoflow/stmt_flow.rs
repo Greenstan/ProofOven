@@ -74,7 +74,7 @@ impl InfoFlowAnalyzer {
                 }
                 BlockOutcome::normal()
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let (is_hiding, dist_is_secret) = self.eval_sample_dist(&dist.node, env, pc);
                 self.commit_consumed_masks(env);
                 let mut bound = Vec::new();

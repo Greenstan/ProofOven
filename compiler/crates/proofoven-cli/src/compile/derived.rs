@@ -136,7 +136,9 @@ pub(super) fn collect_derived_source(ast: &proofoven_syntax::SourceFile) -> Vec<
                 walk_expr(base, ctx, schemes, sibling_fns, current_scheme, out, seen);
                 walk_expr(index, ctx, schemes, sibling_fns, current_scheme, out, seen);
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice {
+                base, start, end, ..
+            } => {
                 walk_expr(base, ctx, schemes, sibling_fns, current_scheme, out, seen);
                 if let Some(s) = start {
                     walk_expr(s, ctx, schemes, sibling_fns, current_scheme, out, seen);

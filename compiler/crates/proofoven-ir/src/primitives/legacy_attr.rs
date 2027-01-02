@@ -91,39 +91,196 @@ fn is_legacy_allow_arg(expr: &Expr) -> bool {
     }
 }
 
-/// Detect file-level `@allow(legacy_primitive)` or `[allow(legacy_primitive)]`
-/// appearing before `level` or `import` (or as `#![allow(legacy_primitive)]`).
-pub fn file_allows_legacy_primitive(source: &str) -> bool {
-    let lines: Vec<&str> = source.lines().collect();
-    for (idx, raw) in lines.iter().enumerate() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") {
+/// Strip `//` line comments and `/* ... */` block comments outside quoted strings.
+fn strip_comments_by_line(source: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+    let mut in_block = false;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_block {
+            if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                in_block = false;
+                i += 2;
+            } else {
+                if b == b'\n' {
+                    lines.push(std::mem::take(&mut cur));
+                }
+                i += 1;
+            }
             continue;
         }
-        if trimmed.contains("#![allow(legacy_primitive")
-            || trimmed.contains("#![allow(broken_primitive")
-        {
-            return true;
-        }
-        let is_allow_line = trimmed == "@allow(legacy_primitive)"
-            || trimmed == "[allow(legacy_primitive)]"
-            || trimmed == "@allow(broken_primitive)"
-            || trimmed == "[allow(broken_primitive)]";
-        if is_allow_line {
-            for next_raw in &lines[idx + 1..] {
-                let next = next_raw.trim();
-                if next.is_empty() || next.starts_with("//") {
-                    continue;
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                if let Some(ch) = source[i..].chars().next() {
+                    i += ch.len_utf8();
                 }
-                if next.starts_with("level ")
-                    || next.starts_with("import ")
-                    || next.starts_with("@allow(")
-                    || next.starts_with("[allow(")
-                {
-                    return true;
+                if let Some(ch2) = source[i..].chars().next() {
+                    i += ch2.len_utf8();
                 }
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+                cur.push('"');
+                i += 1;
+                continue;
+            }
+            if let Some(ch) = source[i..].chars().next() {
+                i += ch.len_utf8();
+            } else {
                 break;
             }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            in_block = true;
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            cur.push('"');
+            i += 1;
+            continue;
+        }
+        if b == b'\n' {
+            lines.push(std::mem::take(&mut cur));
+            i += 1;
+            continue;
+        }
+        if let Some(ch) = source[i..].chars().next() {
+            cur.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+fn is_legacy_allow_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "legacy_primitive" | "legacy_primitives" | "broken_primitive" | "broken_primitives"
+    )
+}
+
+/// Detect file-level `@allow(legacy_primitive)` or `[allow(legacy_primitive)]`
+/// appearing strictly before `level` or `import` (or a standalone `#![allow(legacy_primitive)]`
+/// directive outside comments and strings).
+pub fn file_allows_legacy_primitive(source: &str) -> bool {
+    // 1. Standalone `#![allow(legacy_primitive)]` outside comments/strings (exact directive only).
+    for line in strip_comments_by_line(source) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if matches!(
+            trimmed,
+            "#![allow(legacy_primitive)]"
+                | "#![allow(legacy_primitives)]"
+                | "#![allow(broken_primitive)]"
+                | "#![allow(broken_primitives)]"
+        ) {
+            return true;
+        }
+    }
+
+    // 2. Tokenized file-header `@allow(...)` / `[allow(...)]` before `level` or `import`.
+    let Ok(tokens) = proofoven_syntax::lexer::tokenize(source) else {
+        return false;
+    };
+    use proofoven_syntax::lexer::TokenKind;
+    let mut i = 0usize;
+    let mut found_allow = false;
+    while i < tokens.len() {
+        match &tokens[i].kind {
+            TokenKind::Newline | TokenKind::Semicolon => {
+                i += 1;
+            }
+            TokenKind::At
+                if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::Ident(s)) if s == "allow")
+                    && matches!(tokens.get(i + 2).map(|t| &t.kind), Some(TokenKind::LParen)) =>
+            {
+                let mut j = i + 3;
+                let mut matched = false;
+                while j < tokens.len() {
+                    match &tokens[j].kind {
+                        TokenKind::RParen => break,
+                        TokenKind::Ident(tag) | TokenKind::Str(tag)
+                            if is_legacy_allow_tag(tag) =>
+                        {
+                            matched = true;
+                        }
+                        TokenKind::Comma => {}
+                        _ => {
+                            matched = false;
+                            while j < tokens.len() && !matches!(tokens[j].kind, TokenKind::RParen) {
+                                j += 1;
+                            }
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                if matched && matches!(tokens.get(j).map(|t| &t.kind), Some(TokenKind::RParen)) {
+                    found_allow = true;
+                }
+                i = j.saturating_add(1);
+            }
+            TokenKind::LBracket
+                if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::Ident(s)) if s == "allow")
+                    && matches!(tokens.get(i + 2).map(|t| &t.kind), Some(TokenKind::LParen)) =>
+            {
+                let mut j = i + 3;
+                let mut matched = false;
+                while j < tokens.len() {
+                    match &tokens[j].kind {
+                        TokenKind::RParen => break,
+                        TokenKind::Ident(tag) | TokenKind::Str(tag)
+                            if is_legacy_allow_tag(tag) =>
+                        {
+                            matched = true;
+                        }
+                        TokenKind::Comma => {}
+                        _ => {
+                            matched = false;
+                            while j < tokens.len() && !matches!(tokens[j].kind, TokenKind::RParen) {
+                                j += 1;
+                            }
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                if matched
+                    && matches!(tokens.get(j).map(|t| &t.kind), Some(TokenKind::RParen))
+                    && matches!(tokens.get(j + 1).map(|t| &t.kind), Some(TokenKind::RBracket))
+                {
+                    found_allow = true;
+                }
+                i = j.saturating_add(2);
+            }
+            TokenKind::Import => {
+                return found_allow;
+            }
+            TokenKind::Ident(kw) if kw == "level" => {
+                return found_allow;
+            }
+            _ => break,
         }
     }
     false

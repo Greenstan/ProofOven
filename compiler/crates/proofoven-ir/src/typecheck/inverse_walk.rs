@@ -41,7 +41,7 @@ impl<'a> StaticInverseAnalyzer<'a> {
                 self.walk_expr(base);
                 self.walk_expr(index);
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice { base, start, end, .. } => {
                 self.walk_expr(base);
                 if let Some(s) = start {
                     self.walk_expr(s);
@@ -154,7 +154,7 @@ impl<'a> StaticInverseAnalyzer<'a> {
                         self.locals.insert(n);
                     }
                 }
-                Stmt::Sample { pattern, dist } => {
+                Stmt::Sample { pattern, dist, .. } => {
                     self.walk_expr(dist);
                     let mut names = Vec::new();
                     collect_pattern_idents(pattern, &mut names);
@@ -317,7 +317,6 @@ impl<'a> StaticInverseAnalyzer<'a> {
                     self.locals = saved_locals;
                 }
                 TopDecl::Fn {
-                    name,
                     params,
                     body,
                     ..
@@ -329,9 +328,9 @@ impl<'a> StaticInverseAnalyzer<'a> {
                         }
                         self.locals.insert(p.name.clone());
                     }
-                    self.prefix.push(name.clone());
+                    // Kimi:RT-3-17: do not push fn name onto module/scheme prefix so sibling `f^-1`
+                    // inside `module M: fn caller():` resolves to `M.f`, not `M.caller.f`.
                     self.walk_stmts(body);
-                    self.prefix.pop();
                     self.locals = saved_locals;
                 }
                 TopDecl::Const { value, .. } => self.walk_expr(value),

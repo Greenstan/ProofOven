@@ -131,7 +131,8 @@ pub(super) fn check_mac_contract(
             .params
             .iter()
             .filter(|p| {
-                key_name.as_deref() != Some(p.name.as_str())
+                !p.has_default
+                    && key_name.as_deref() != Some(p.name.as_str())
                     && !is_nonce_param_name(&p.name, key_name.is_some())
                     && !is_iv_param_name(&p.name)
             })
@@ -252,7 +253,7 @@ pub(super) fn check_codec_contract(
         .info
         .params
         .iter()
-        .filter(|p| !shared_set.contains(p.name.as_str()))
+        .filter(|p| !p.has_default && !shared_set.contains(p.name.as_str()))
         .collect();
     let msg_param = if let Some(ref m_name) = explicit_msg {
         find_param(&enc.info, m_name)

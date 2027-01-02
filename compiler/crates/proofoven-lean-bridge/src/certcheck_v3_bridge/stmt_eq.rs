@@ -30,25 +30,46 @@ pub(crate) fn stmt_eq_ignore_span(a: &Stmt, b: &Stmt) -> bool {
         (
             Stmt::Sample {
                 pattern: p1,
+                ty: t1,
                 dist: d1,
             },
             Stmt::Sample {
                 pattern: p2,
+                ty: t2,
                 dist: d2,
             },
-        ) => pattern_eq_ignore_span(p1, p2) && expr_eq_ignore_span(&d1.node, &d2.node),
+        ) => {
+            pattern_eq_ignore_span(p1, p2)
+                && match (t1, t2) {
+                    (Some(x), Some(y)) => type_expr_eq_ignore_span(x, y),
+                    (None, None) => true,
+                    _ => false,
+                }
+                && expr_eq_ignore_span(&d1.node, &d2.node)
+        }
         (
             Stmt::Recv {
                 pattern: p1,
+                ty: t1,
                 source: s1,
                 from_recv: f1,
             },
             Stmt::Recv {
                 pattern: p2,
+                ty: t2,
                 source: s2,
                 from_recv: f2,
             },
-        ) => f1 == f2 && pattern_eq_ignore_span(p1, p2) && expr_eq_ignore_span(&s1.node, &s2.node),
+        ) => {
+            f1 == f2
+                && pattern_eq_ignore_span(p1, p2)
+                && match (t1, t2) {
+                    (Some(x), Some(y)) => type_expr_eq_ignore_span(x, y),
+                    (None, None) => true,
+                    _ => false,
+                }
+                && expr_eq_ignore_span(&s1.node, &s2.node)
+        }
         (
             Stmt::Verify {
                 cond: c1,

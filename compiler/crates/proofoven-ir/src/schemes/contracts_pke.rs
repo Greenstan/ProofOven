@@ -210,7 +210,9 @@ pub(super) fn check_pke_contract(
         .params
         .iter()
         .filter(|p| {
-            pk_param.is_none_or(|pk| pk.name != p.name) && !shared_set.contains(p.name.as_str())
+            !p.has_default
+                && pk_param.is_none_or(|pk| pk.name != p.name)
+                && !shared_set.contains(p.name.as_str())
         })
         .collect();
     let msg_param = if let Some(ref m_name) = explicit_msg {

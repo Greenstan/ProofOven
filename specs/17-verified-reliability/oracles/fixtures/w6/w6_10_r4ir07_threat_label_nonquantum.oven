@@ -8,7 +8,7 @@ game G0:
 theorem T_classical_with_nonquantum_label
   threat malicious (PPT) label "non-quantum classical model"
   assuming DDH(P256)
-  claim: G0 === G0
+  claim: G0 ~=_c G0
   bound: Adv(DDH(P256))
 proof:
   G0 ~> G0 by egg | loss: 0

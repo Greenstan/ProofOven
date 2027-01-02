@@ -1,5 +1,7 @@
 use super::compact_expr::compact_expr;
-use proofoven_syntax::ast::{BinOp, CallArg, Param, Pattern, Stmt, TypeArg, TypeExpr, UnaryOp};
+use proofoven_syntax::ast::{
+    BinOp, CallArg, Param, Pattern, PlaceStep, Stmt, TypeArg, TypeExpr, UnaryOp,
+};
 
 pub(super) fn compact_unary_op(op: UnaryOp) -> &'static str {
     match op {
@@ -132,6 +134,23 @@ pub(super) fn compact_pattern(pat: &Pattern) -> String {
         }
         Pattern::Index { base, index } => format!("{base}[{}]", compact_expr(&index.node)),
         Pattern::Field { base, field } => format!("{base}.{field}"),
+        Pattern::Place { root, steps } => {
+            let mut out = root.clone();
+            for step in steps {
+                match step {
+                    PlaceStep::Index(index) => {
+                        out.push('[');
+                        out.push_str(&compact_expr(&index.node));
+                        out.push(']');
+                    }
+                    PlaceStep::Field(field) => {
+                        out.push('.');
+                        out.push_str(field);
+                    }
+                }
+            }
+            out
+        }
         Pattern::Literal(e) => compact_expr(&e.node),
         Pattern::Constructor { name, args } => {
             if args.is_empty() {
@@ -166,19 +185,40 @@ pub(super) fn compact_stmt(stmt: &Stmt) -> String {
                 compact_expr(&value.node)
             ),
         },
-        Stmt::Sample { pattern, dist } => {
-            format!("{} <-$ {}", compact_pattern(pattern), compact_expr(&dist.node))
-        }
+        Stmt::Sample { pattern, ty, dist } => match ty {
+            Some(t) => format!(
+                "{}: {} <-$ {}",
+                compact_pattern(pattern),
+                compact_type_expr(t),
+                compact_expr(&dist.node)
+            ),
+            None => format!(
+                "{} <-$ {}",
+                compact_pattern(pattern),
+                compact_expr(&dist.node)
+            ),
+        },
         Stmt::Recv {
             pattern,
+            ty,
             source,
             from_recv,
-        } => format!(
-            "{} {} {}",
-            compact_pattern(pattern),
-            if *from_recv { "<- recv" } else { "<-" },
-            compact_expr(&source.node)
-        ),
+        } => {
+            let op = if *from_recv { "<- recv" } else { "<-" };
+            match ty {
+                Some(t) => format!(
+                    "{}: {} {op} {}",
+                    compact_pattern(pattern),
+                    compact_type_expr(t),
+                    compact_expr(&source.node)
+                ),
+                None => format!(
+                    "{} {op} {}",
+                    compact_pattern(pattern),
+                    compact_expr(&source.node)
+                ),
+            }
+        }
         Stmt::Verify { cond, abort_msg } => match abort_msg {
             Some(m) => format!("verify {} else abort {m:?}", compact_expr(&cond.node)),
             None => format!("verify {}", compact_expr(&cond.node)),

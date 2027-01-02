@@ -35,7 +35,7 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
-        let headers = self.parse_theorem_headers();
+        let headers = self.parse_theorem_headers("lemma", &name);
         let proof = if self.eat_kw("proof").is_some() {
             self.parse_proof_block()
         } else {
@@ -61,7 +61,7 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
-        let headers = self.parse_theorem_headers();
+        let headers = self.parse_theorem_headers("theorem", &name);
         let proof = if self.eat_kw("proof").is_some() {
             self.parse_proof_block()
         } else {
@@ -88,35 +88,61 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn parse_theorem_headers(&mut self) -> TheoremHeaders {
+    fn parse_theorem_headers(&mut self, decl_kind: &str, name: &str) -> TheoremHeaders {
         let mut h = TheoremHeaders::default();
+        let mut seen = std::collections::BTreeSet::new();
         self.eat(&TokenKind::Newline);
         let mut indented = false;
         if matches!(self.peek().kind, TokenKind::Indent) && self.is_theorem_header_at(1) {
             self.advance();
             indented = true;
         }
-        while self.is_theorem_header_at(0) {
-            let kw = match self.advance().kind {
+        while self.is_theorem_header_at(0) && !self.nesting_limit_hit {
+            let kw_tok = self.advance();
+            let kw_span = kw_tok.span;
+            let kw = match kw_tok.kind {
                 TokenKind::Ident(s) => s,
                 _ => break,
             };
+            let is_dup = !seen.insert(kw.clone());
+            if is_dup {
+                let hint = match kw.as_str() {
+                    "requires" | "assuming" => {
+                        format!("Combine comma-separated items into a single `{kw}` header.")
+                    }
+                    _ => format!("Specify `{kw}:` at most once per {decl_kind}."),
+                };
+                self.error_at(
+                    kw_span,
+                    format!("duplicate `{kw}` header in {decl_kind} `{name}`"),
+                    Some(hint),
+                );
+            }
             match kw.as_str() {
                 "requires" => loop {
-                    h.requires.push(self.parse_expr());
-                    if self.eat(&TokenKind::Comma).is_none() {
+                    let expr = self.parse_expr();
+                    if !is_dup {
+                        h.requires.push(expr);
+                    }
+                    if self.eat(&TokenKind::Comma).is_none() || self.nesting_limit_hit {
                         break;
                     }
                 },
                 "assuming" => loop {
-                    h.assuming.push(self.parse_expr());
-                    if self.eat(&TokenKind::Comma).is_none() {
+                    let expr = self.parse_expr();
+                    if !is_dup {
+                        h.assuming.push(expr);
+                    }
+                    if self.eat(&TokenKind::Comma).is_none() || self.nesting_limit_hit {
                         break;
                     }
                 },
                 "threat" => {
                     self.eat(&TokenKind::Colon);
-                    h.threat = Some(self.consume_threat_text());
+                    let text = self.consume_threat_text();
+                    if !is_dup {
+                        h.threat = Some(text);
+                    }
                 }
                 "claim" => {
                     self.eat(&TokenKind::Colon);
@@ -136,11 +162,16 @@ impl<'a> Parser<'a> {
                     } else {
                         lhs
                     };
-                    h.claim = Some(claim_expr);
+                    if !is_dup {
+                        h.claim = Some(claim_expr);
+                    }
                 }
                 "bound" => {
                     self.eat(&TokenKind::Colon);
-                    h.bound = Some(self.parse_expr());
+                    let bound = self.parse_expr();
+                    if !is_dup {
+                        h.bound = Some(bound);
+                    }
                 }
                 _ => break,
             }

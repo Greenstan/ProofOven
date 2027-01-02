@@ -391,7 +391,9 @@ fn parse_imported_borrowed(internal: &str) -> Option<(&str, &str)> {
 fn strip_legacy_import_prefix(name: &str) -> Option<&str> {
     let rest = name.strip_prefix("__m")?;
     let underscore_idx = rest.find('_')?;
-    if underscore_idx == 0 {
+    // Real legacy import prefixes carry 8- or 16-hex-char digests; short names
+    // like `__mac_tag` or `__m0_helper` are valid user identifiers.
+    if !matches!(underscore_idx, 8 | 16) {
         return None;
     }
     let hex = &rest[..underscore_idx];
@@ -410,7 +412,12 @@ fn parse_legacy_scheme_name(name: &str) -> Option<(&str, &str)> {
     let sep_idx = rest.find("__")?;
     let scheme = &rest[..sep_idx];
     let member = &rest[sep_idx + 2..];
-    if scheme.is_empty() || scheme.starts_with('_') || member.is_empty() {
+    // Legacy scheme names are PascalCase (`__sMyShift__encrypt`), avoiding
+    // collisions with snake_case user identifiers such as `__secret__key`.
+    if scheme.is_empty()
+        || !scheme.as_bytes()[0].is_ascii_uppercase()
+        || member.is_empty()
+    {
         return None;
     }
     Some((scheme, member))

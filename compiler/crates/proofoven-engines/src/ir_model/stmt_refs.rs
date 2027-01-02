@@ -54,7 +54,7 @@ pub(super) fn collect_stmt_refs(
     };
 
     match stmt {
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, dist, .. } => {
             if let Pattern::Ident(v) = pattern {
                 defined.entry(party.to_string()).or_default().insert(v.clone());
                 let is_dh = is_dh_exponent_dist(&dist.node);

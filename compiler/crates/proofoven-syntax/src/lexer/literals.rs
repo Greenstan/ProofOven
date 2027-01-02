@@ -31,7 +31,16 @@ impl<'a> Lexer<'a> {
                     if self.pos >= self.bytes.len() {
                         break;
                     }
-                    let esc = self.next_char();
+                    let esc_char_start = self.pos;
+                    let esc_char_line = self.line;
+                    let esc_char_col = self.col;
+                    let Some(esc) = self.next_char() else {
+                        break;
+                    };
+                    if self.report_bidi_if_present(esc, esc_char_start, esc_char_line, esc_char_col)
+                    {
+                        continue;
+                    }
                     match esc {
                         'n' => value.push('\n'),
                         'r' => value.push('\r'),
@@ -64,7 +73,7 @@ impl<'a> Lexer<'a> {
                                     self.pos += 1;
                                     self.col += 1;
                                 }
-                                let hex = &self.src[hex_start..self.pos];
+                                let hex = self.src.get(hex_start..self.pos).unwrap_or("");
                                 if self.bytes.get(self.pos) == Some(&b'}') {
                                     self.pos += 1;
                                     self.col += 1;
@@ -131,7 +140,15 @@ impl<'a> Lexer<'a> {
                     self.col = 1;
                 }
                 _ if b >= 0x80 => {
-                    value.push(self.next_char());
+                    let ch_start = self.pos;
+                    let ch_line = self.line;
+                    let ch_col = self.col;
+                    let Some(ch) = self.next_char() else {
+                        break;
+                    };
+                    if !self.report_bidi_if_present(ch, ch_start, ch_line, ch_col) {
+                        value.push(ch);
+                    }
                 }
                 _ => {
                     value.push(b as char);
@@ -212,17 +229,21 @@ impl<'a> Lexer<'a> {
                     let bad_start = self.pos;
                     let bad_line = self.line;
                     let bad_col = self.col;
-                    let ch = self.next_char();
+                    let Some(ch) = self.next_char() else {
+                        break;
+                    };
                     had_invalid = true;
-                    self.errors.push(ParseError {
-                        code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
-                        message: format!("invalid character '{ch}' in hex byte literal"),
-                        span: Span::new(bad_start, self.pos, bad_line, bad_col),
-                        hint: Some(
-                            "hex byte literals may only contain [0-9a-fA-F], whitespace, or '_'"
-                                .to_string(),
-                        ),
-                    });
+                    if !self.report_bidi_if_present(ch, bad_start, bad_line, bad_col) {
+                        self.errors.push(ParseError {
+                            code: "E_SYN_UNEXPECTED_TOKEN".to_string(),
+                            message: format!("invalid character '{ch}' in hex byte literal"),
+                            span: Span::new(bad_start, self.pos, bad_line, bad_col),
+                            hint: Some(
+                                "hex byte literals may only contain [0-9a-fA-F], whitespace, or '_'"
+                                    .to_string(),
+                            ),
+                        });
+                    }
                 }
             }
         }

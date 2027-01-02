@@ -198,7 +198,9 @@ impl<'a> ProofContext<'a> {
                     out,
                 );
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice {
+                base, start, end, ..
+            } => {
                 self.scan_expr_for_secret_escapes(
                     &base.node,
                     corrupted_parties,

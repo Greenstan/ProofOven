@@ -37,6 +37,7 @@ pub(super) struct CallableDef<'a> {
     pub(super) body: &'a [Spanned<Stmt>],
     pub(super) role: CallableRole,
     pub(super) role_overrides: BTreeMap<String, Vec<String>>,
+    pub(super) is_stdlib: bool,
 }
 
 fn strip_json_spans(val: &mut serde_json::Value) {
@@ -134,7 +135,7 @@ pub(super) fn embedded_stdlib_summaries() -> &'static BTreeMap<String, FunctionF
     SUMMARIES.get_or_init(|| {
         let mut by_name: BTreeMap<String, CallableDef<'_>> = BTreeMap::new();
         for embedded in embedded_stdlib_asts() {
-            collect_decl_defs(&embedded.items, &[], &mut by_name);
+            collect_decl_defs(&embedded.items, &[], true, &mut by_name);
         }
         let defs: Vec<CallableDef<'_>> = by_name.into_values().collect();
         solve_fixpoint(&defs, &BTreeMap::new())
@@ -144,6 +145,7 @@ pub(super) fn embedded_stdlib_summaries() -> &'static BTreeMap<String, FunctionF
 pub(super) fn collect_decl_defs<'a>(
     items: &'a [Spanned<TopDecl>],
     prefix: &[String],
+    is_stdlib: bool,
     out: &mut BTreeMap<String, CallableDef<'a>>,
 ) {
     for item in items {
@@ -170,6 +172,7 @@ pub(super) fn collect_decl_defs<'a>(
                         body: body.as_slice(),
                         role: callable_role_for_fn(name, attrs),
                         role_overrides: parse_roles_attr(attrs),
+                        is_stdlib,
                     },
                 );
             }
@@ -178,12 +181,12 @@ pub(super) fn collect_decl_defs<'a>(
             | TopDecl::Algebra { name, body, .. } => {
                 let mut child = prefix.to_vec();
                 child.push(name.clone());
-                collect_decl_defs(body, &child, out);
+                collect_decl_defs(body, &child, is_stdlib, out);
             }
             TopDecl::Impl { path, body, .. } => {
                 let mut child = prefix.to_vec();
                 child.extend(path.iter().cloned());
-                collect_decl_defs(body, &child, out);
+                collect_decl_defs(body, &child, is_stdlib, out);
             }
             _ => {}
         }

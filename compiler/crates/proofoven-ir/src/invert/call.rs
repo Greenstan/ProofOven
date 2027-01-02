@@ -338,6 +338,15 @@ impl<'a> Deriver<'a> {
                 ));
             }
             if let Some(tbl) = self.ctx.sbox_tables.get(&name) {
+                let mut seen = std::collections::BTreeSet::new();
+                if let Some(dup) = tbl.iter().find(|v| !seen.insert(**v)) {
+                    return Err(NotInvertible::new(
+                        format!(
+                            "sbox `{name}` is not bijective (duplicate output value {dup})"
+                        ),
+                        span,
+                    ));
+                }
                 self.trace.push(TraceRule::Sbox { table: tbl.clone() });
             } else {
                 self.trace_unsupported(format!("sbox `{name}` table unavailable"));
@@ -396,9 +405,7 @@ impl<'a> Deriver<'a> {
                 span,
             ));
         };
-        if !self.param_has_small_tab_domain(param) {
-            self.ensure_fn_invertible(&fn_decl, &param.name, span)?;
-        }
+        self.ensure_fn_invertible(&fn_decl, &param.name, span)?;
         self.trace_unsupported(format!("helper call `{name}` inverse rule not in derived kernel lemma set"));
         let inv_callee = sp(Expr::Unary {
             op: UnaryOp::Inv,

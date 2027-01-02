@@ -199,11 +199,12 @@ impl EvalSession {
             Stmt::Assign { pattern, ty, value } => {
                 self.eval_stmt_assign(pattern, ty.as_ref(), value)
             }
-            Stmt::Sample { pattern, dist } => self.eval_stmt_sample(pattern, dist),
+            Stmt::Sample { pattern, dist, .. } => self.eval_stmt_sample(pattern, dist),
             Stmt::Recv {
                 pattern,
                 source,
                 from_recv,
+                ..
             } => self.eval_stmt_recv(pattern, source, *from_recv),
             Stmt::Verify { cond, abort_msg } => self.eval_stmt_verify(cond, abort_msg.as_deref()),
             Stmt::Assert { cond, msg } => self.eval_stmt_assert(cond, msg.as_deref()),

@@ -32,14 +32,15 @@ impl<'a> Parser<'a> {
             entered_header_indent = true;
         }
 
-        while self.is_proto_header_at(0) {
+        while self.is_proto_header_at(0) && !self.nesting_limit_hit {
             let clause_span = self.peek().span;
             let kw = match &self.peek().kind {
                 TokenKind::Ident(s) => s.clone(),
                 _ => break,
             };
             self.advance();
-            if !seen_clauses.insert(kw.clone()) {
+            let is_dup = !seen_clauses.insert(kw.clone());
+            if is_dup {
                 self.error_at(
                     clause_span,
                     format!("duplicate `{kw}` clause in protocol '{name}' header"),
@@ -49,7 +50,12 @@ impl<'a> Parser<'a> {
             match kw.as_str() {
                 "parties" => {
                     self.eat(&TokenKind::Colon);
-                    self.parse_party_ident_list(&mut parties);
+                    if is_dup {
+                        let mut scratch = Vec::new();
+                        self.parse_party_ident_list(&mut scratch);
+                    } else {
+                        self.parse_party_ident_list(&mut parties);
+                    }
                 }
                 "realizes" => {
                     if self.at_line_end()
@@ -62,41 +68,74 @@ impl<'a> Parser<'a> {
                             Some("Write `realizes <Functionality>` on the same line before `:`.".to_string()),
                         );
                     } else {
-                        realizes = Some(self.parse_expr());
+                        let expr = self.parse_expr();
+                        if !is_dup {
+                            realizes = Some(expr);
+                        }
                     }
                 }
-                "requires" => loop {
-                    requires.push(self.parse_expr());
-                    if self.eat(&TokenKind::Comma).is_none() {
-                        break;
+                "requires" | "assuming" => {
+                    let target = if kw == "requires" { &mut requires } else { &mut assuming };
+                    if self.at_line_end()
+                        || self.check(&TokenKind::Colon)
+                        || self.check(&TokenKind::LBrace)
+                    {
+                        self.error_at(
+                            clause_span,
+                            format!("`{kw}` clause in protocol '{name}' requires at least one entry"),
+                            None,
+                        );
+                    } else {
+                        loop {
+                            let expr = self.parse_expr();
+                            if !is_dup {
+                                target.push(expr);
+                            }
+                            if self.eat(&TokenKind::Comma).is_none() || self.nesting_limit_hit {
+                                break;
+                            }
+                        }
                     }
-                },
-                "assuming" => loop {
-                    assuming.push(self.parse_expr());
-                    if self.eat(&TokenKind::Comma).is_none() {
-                        break;
-                    }
-                },
+                }
                 "threat" => {
                     self.eat(&TokenKind::Colon);
-                    threat = Some(self.consume_threat_text());
+                    let text = self.consume_threat_text();
+                    if text.trim().is_empty() {
+                        self.error_at(
+                            clause_span,
+                            format!("`threat` clause in protocol '{name}' requires a threat model description"),
+                            Some("Write e.g. `threat: PPT` or `threat: semi-honest (1-of-2, PPT)`.".to_string()),
+                        );
+                    } else if !is_dup {
+                        threat = Some(text);
+                    }
                 }
                 "oracles" => loop {
                     if let Some(oname) = self.expect_ident("oracle name") {
                         self.expect(TokenKind::Colon, "':'");
                         let expr = self.parse_expr();
-                        oracles.push((oname.node, expr));
+                        if !is_dup {
+                            oracles.push((oname.node, expr));
+                        }
                     } else {
                         break;
                     }
-                    if self.eat(&TokenKind::Comma).is_none() {
+                    if self.eat(&TokenKind::Comma).is_none() || self.nesting_limit_hit {
                         break;
                     }
                 },
                 "channels" => {
                     let text = self.consume_line_text();
-                    let span = clause_span.merge(self.prev_span());
-                    channels.push(Spanned::new(text, span));
+                    if text.trim().is_empty() {
+                        self.error_at(
+                            clause_span,
+                            format!("`channels` clause in protocol '{name}' cannot be empty"),
+                            None,
+                        );
+                    } else {
+                        let span = clause_span.merge(self.prev_span());
+                        channels.push(Spanned::new(text, span));
+                    }
                 }
                 _ => break,
             }
@@ -136,8 +175,11 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_party_ident_list(&mut self, parties: &mut Vec<String>) {
+        let start_len = parties.len();
+        let list_start = self.peek().span;
+        let errs_before = self.errors.len();
         let bracketed = self.eat(&TokenKind::LBracket).is_some();
-        while !self.is_eof() {
+        while !self.is_eof() && !self.nesting_limit_hit {
             if bracketed {
                 if self.check(&TokenKind::RBracket) {
                     break;
@@ -159,6 +201,13 @@ impl<'a> Parser<'a> {
         }
         if bracketed {
             self.expect(TokenKind::RBracket, "']'");
+        }
+        if parties.len() == start_len && self.errors.len() == errs_before {
+            self.error_at(
+                list_start.merge(self.prev_span()),
+                "`parties` clause requires at least one party name".to_string(),
+                Some("List at least one party name (e.g. `parties: A, B`).".to_string()),
+            );
         }
     }
 
@@ -284,6 +333,23 @@ impl<'a> Parser<'a> {
         items
     }
 
+    fn is_inline_clause_kw(&self, kw: &str) -> bool {
+        self.check_kw(kw)
+            && !matches!(
+                self.peek_at(1).kind,
+                TokenKind::Colon
+                    | TokenKind::Eq
+                    | TokenKind::LParen
+                    | TokenKind::Dot
+                    | TokenKind::LBracket
+                    | TokenKind::Newline
+                    | TokenKind::Semicolon
+                    | TokenKind::Dedent
+                    | TokenKind::RBrace
+                    | TokenKind::Eof
+            )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn try_parse_inline_proto_clause(
         &mut self,
@@ -294,89 +360,55 @@ impl<'a> Parser<'a> {
         assuming: &mut Vec<Spanned<Expr>>,
         seen_clauses: &mut std::collections::BTreeSet<String>,
     ) -> bool {
-        if self.try_parse_inline_parties(parties, seen_clauses) {
-            return true;
-        }
-        if self.try_parse_inline_threat(threat, seen_clauses) {
-            return true;
-        }
-        if self.check_kw("threat")
-            && !matches!(
-                self.peek_at(1).kind,
-                TokenKind::Colon | TokenKind::Eq | TokenKind::LParen | TokenKind::Dot | TokenKind::LBracket | TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::RBrace | TokenKind::Eof
-            )
+        if self.try_parse_inline_parties(parties, seen_clauses)
+            || self.try_parse_inline_threat(threat, seen_clauses)
         {
-            let clause_span = self.peek().span;
-            self.advance(); // 'threat'
-            if !seen_clauses.insert("threat".to_string()) {
+            return true;
+        }
+        let clause_span = self.peek().span;
+        if self.is_inline_clause_kw("threat") {
+            self.advance();
+            let is_dup = !seen_clauses.insert("threat".to_string());
+            if is_dup {
+                self.error_at(clause_span, "duplicate `threat` clause in protocol".to_string(), Some("Declare `threat` at most once per protocol.".to_string()));
+            }
+            let text = self.consume_threat_text();
+            if !is_dup {
+                *threat = Some(text);
+            }
+            return true;
+        }
+        if self.is_inline_clause_kw("realizes") {
+            self.advance();
+            let is_dup = !seen_clauses.insert("realizes".to_string());
+            if is_dup {
+                self.error_at(clause_span, "duplicate `realizes` clause in protocol".to_string(), Some("Declare `realizes` at most once per protocol.".to_string()));
+            }
+            let expr = self.parse_expr();
+            if !is_dup {
+                *realizes = Some(expr);
+            }
+            return true;
+        }
+        let is_requires = self.is_inline_clause_kw("requires");
+        if is_requires || self.is_inline_clause_kw("assuming") {
+            let kw = if is_requires { "requires" } else { "assuming" };
+            self.advance();
+            let is_dup = !seen_clauses.insert(kw.to_string());
+            if is_dup {
                 self.error_at(
                     clause_span,
-                    "duplicate `threat` clause in protocol".to_string(),
-                    Some("Declare `threat` at most once per protocol.".to_string()),
+                    format!("duplicate `{kw}` clause in protocol"),
+                    Some(format!("Combine comma-separated items in a single `{kw}` clause.")),
                 );
             }
-            *threat = Some(self.consume_threat_text());
-            return true;
-        }
-        if self.check_kw("realizes")
-            && !matches!(
-                self.peek_at(1).kind,
-                TokenKind::Colon | TokenKind::Eq | TokenKind::LParen | TokenKind::Dot | TokenKind::LBracket | TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::RBrace | TokenKind::Eof
-            )
-        {
-            let clause_span = self.peek().span;
-            self.advance(); // 'realizes'
-            if !seen_clauses.insert("realizes".to_string()) {
-                self.error_at(
-                    clause_span,
-                    "duplicate `realizes` clause in protocol".to_string(),
-                    Some("Declare `realizes` at most once per protocol.".to_string()),
-                );
-            }
-            *realizes = Some(self.parse_expr());
-            return true;
-        }
-        if self.check_kw("requires")
-            && !matches!(
-                self.peek_at(1).kind,
-                TokenKind::Colon | TokenKind::Eq | TokenKind::LParen | TokenKind::Dot | TokenKind::LBracket | TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::RBrace | TokenKind::Eof
-            )
-        {
-            let clause_span = self.peek().span;
-            self.advance(); // 'requires'
-            if !seen_clauses.insert("requires".to_string()) {
-                self.error_at(
-                    clause_span,
-                    "duplicate `requires` clause in protocol".to_string(),
-                    Some("Combine comma-separated items in a single `requires` clause.".to_string()),
-                );
-            }
+            let target = if is_requires { requires } else { assuming };
             loop {
-                requires.push(self.parse_expr());
-                if self.eat(&TokenKind::Comma).is_none() {
-                    break;
+                let expr = self.parse_expr();
+                if !is_dup {
+                    target.push(expr);
                 }
-            }
-            return true;
-        }
-        if self.check_kw("assuming")
-            && !matches!(
-                self.peek_at(1).kind,
-                TokenKind::Colon | TokenKind::Eq | TokenKind::LParen | TokenKind::Dot | TokenKind::LBracket | TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::RBrace | TokenKind::Eof
-            )
-        {
-            let clause_span = self.peek().span;
-            self.advance(); // 'assuming'
-            if !seen_clauses.insert("assuming".to_string()) {
-                self.error_at(
-                    clause_span,
-                    "duplicate `assuming` clause in protocol".to_string(),
-                    Some("Combine comma-separated items in a single `assuming` clause.".to_string()),
-                );
-            }
-            loop {
-                assuming.push(self.parse_expr());
-                if self.eat(&TokenKind::Comma).is_none() {
+                if self.eat(&TokenKind::Comma).is_none() || self.nesting_limit_hit {
                     break;
                 }
             }
@@ -392,22 +424,23 @@ impl<'a> Parser<'a> {
     ) -> bool {
         if self.check_kw("parties")
             && matches!(self.peek_at(1).kind, TokenKind::Colon)
-            && !matches!(
-                self.peek_at(2).kind,
-                TokenKind::Newline | TokenKind::LBrace | TokenKind::Eof | TokenKind::Dedent
-            )
+            && !matches!(self.peek_at(2).kind, TokenKind::LBrace)
         {
             let clause_span = self.peek().span;
             self.advance(); // 'parties'
             self.advance(); // ':'
-            if !seen_clauses.insert("parties".to_string()) {
+            let is_dup = !seen_clauses.insert("parties".to_string());
+            if is_dup {
                 self.error_at(
                     clause_span,
                     "duplicate `parties` clause in protocol".to_string(),
                     Some("Declare `parties:` at most once per protocol.".to_string()),
                 );
+                let mut scratch = Vec::new();
+                self.parse_party_ident_list(&mut scratch);
+            } else {
+                self.parse_party_ident_list(parties);
             }
-            self.parse_party_ident_list(parties);
             return true;
         }
         false
@@ -420,22 +453,29 @@ impl<'a> Parser<'a> {
     ) -> bool {
         if self.check_kw("threat")
             && matches!(self.peek_at(1).kind, TokenKind::Colon)
-            && !matches!(
-                self.peek_at(2).kind,
-                TokenKind::Newline | TokenKind::LBrace | TokenKind::Eof | TokenKind::Dedent
-            )
+            && !matches!(self.peek_at(2).kind, TokenKind::LBrace)
         {
             let clause_span = self.peek().span;
             self.advance(); // 'threat'
             self.advance(); // ':'
-            if !seen_clauses.insert("threat".to_string()) {
+            let is_dup = !seen_clauses.insert("threat".to_string());
+            if is_dup {
                 self.error_at(
                     clause_span,
                     "duplicate `threat` clause in protocol".to_string(),
                     Some("Declare `threat:` at most once per protocol.".to_string()),
                 );
             }
-            *threat = Some(self.consume_threat_text());
+            let text = self.consume_threat_text();
+            if text.trim().is_empty() {
+                self.error_at(
+                    clause_span,
+                    "`threat:` clause requires a threat model description".to_string(),
+                    Some("Write e.g. `threat: PPT` or `threat: semi-honest (1-of-2, PPT)`.".to_string()),
+                );
+            } else if !is_dup {
+                *threat = Some(text);
+            }
             return true;
         }
         false

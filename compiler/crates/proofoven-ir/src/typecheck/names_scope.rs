@@ -37,6 +37,18 @@ pub(super) fn check_names_in_scope(
                 let empty_locals = BTreeSet::new();
                 check_names_in_expr(&value.node, value.span, globals, &empty_locals, diags);
             }
+            TopDecl::SecParam {
+                default: Some(value),
+                ..
+            } => {
+                // Kimi:RT-4-18: resolve identifiers in `secparam` default expressions.
+                let empty_locals = BTreeSet::new();
+                check_names_in_expr(&value.node, value.span, globals, &empty_locals, diags);
+            }
+            TopDecl::Theorem { proof, .. } | TopDecl::Lemma { proof, .. } => {
+                // W6-12 / AUD-IR-17: check proof-body statements for undefined identifiers.
+                check_names_in_proof(proof, globals, diags);
+            }
             TopDecl::SchemeAlias { value, .. } => {
                 let empty_locals = BTreeSet::new();
                 if let Expr::Unary {
@@ -218,6 +230,33 @@ pub(super) fn check_names_in_scope(
                 check_names_in_stmt(stmt, item.span, globals, &mut top_stmt_locals, diags);
             }
             _ => {}
+        }
+    }
+}
+
+fn check_names_in_proof(
+    items: &[Spanned<ProofItem>],
+    globals: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut proof_globals = globals.clone();
+    proof_globals.insert("admit".to_string());
+    let mut locals = BTreeSet::new();
+    for item in items {
+        match &item.node {
+            ProofItem::Stmt(stmt) => {
+                check_names_in_stmt(stmt, item.span, &proof_globals, &mut locals, diags);
+            }
+            ProofItem::Case { body, .. } => {
+                check_names_in_proof(body, &proof_globals, diags);
+            }
+            ProofItem::Game { .. }
+            | ProofItem::HopChain { .. }
+            | ProofItem::ByStrategy(_)
+            | ProofItem::CheckBound { .. } => {
+                // Consistent with `TopDecl::Game`: proof-local game definitions/patches
+                // may reference host game/protocol state and idealized oracle symbols.
+            }
         }
     }
 }

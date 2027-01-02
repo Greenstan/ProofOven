@@ -149,6 +149,77 @@ pub struct ParsedThreat {
     pub raw: String,
 }
 
+impl ParsedThreat {
+    /// Returns `true` iff `self` subsumes `other` with exact `(t, n)` threshold bounds
+    /// (`1-of-2` does NOT subsume `1-of-3` and vice versa).
+    pub fn subsumes(&self, other: &ParsedThreat) -> bool {
+        let cls_rank = |c: Option<AdversaryClass>| match c {
+            None => 0u8,
+            Some(AdversaryClass::Ppt) => 1,
+            Some(AdversaryClass::Qpt) => 2,
+            Some(AdversaryClass::Unbounded) => 3,
+        };
+        if cls_rank(self.adversary_class) < cls_rank(other.adversary_class) {
+            return false;
+        }
+        let adapt_rank = |a: Option<ThreatAdaptivity>| match a {
+            None => 0u8,
+            Some(ThreatAdaptivity::Static) => 1,
+            Some(ThreatAdaptivity::Adaptive) => 2,
+            Some(ThreatAdaptivity::Mobile) => 3,
+        };
+        if adapt_rank(self.adaptivity) < adapt_rank(other.adaptivity) {
+            return false;
+        }
+        if let Some(req_k) = other.mobile_threshold {
+            match self.mobile_threshold {
+                Some(have_k) if have_k >= req_k => {}
+                _ => return false,
+            }
+        }
+        match (&self.threshold, &other.threshold) {
+            (_, None) => {}
+            (
+                Some(ThreatThreshold::Concrete {
+                    corrupt: t1,
+                    total: n1,
+                }),
+                Some(ThreatThreshold::Concrete {
+                    corrupt: t2,
+                    total: n2,
+                }),
+            ) => {
+                if n1 != n2 || t1 < t2 {
+                    return false;
+                }
+            }
+            (Some(a), Some(b)) => {
+                if a != b {
+                    return false;
+                }
+            }
+            (None, Some(_)) => return false,
+        }
+        let mode_covered = |m: ThreatMode| {
+            self.corruption_modes.contains(&m)
+                || match m {
+                    ThreatMode::SemiHonest | ThreatMode::Covert => {
+                        self.corruption_modes.contains(&ThreatMode::Malicious)
+                            || self.corruption_modes.contains(&ThreatMode::Byzantine)
+                    }
+                    ThreatMode::Malicious => {
+                        self.corruption_modes.contains(&ThreatMode::Byzantine)
+                    }
+                    _ => false,
+                }
+        };
+        if !other.corruption_modes.iter().copied().all(mode_covered) {
+            return false;
+        }
+        self.models.iter().all(|m| other.models.contains(m))
+    }
+}
+
 /// Structured error produced when a `threat` clause fails grammar or consistency validation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreatParseError {

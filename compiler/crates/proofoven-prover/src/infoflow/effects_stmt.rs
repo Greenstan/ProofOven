@@ -159,7 +159,7 @@ impl InfoFlowAnalyzer {
                     collect_pattern_idents(pattern, &mut bound);
                     local_vars.extend(bound);
                 }
-                Stmt::Sample { pattern, dist } => {
+                Stmt::Sample { pattern, dist, .. } => {
                     self.scan_fn_effects_expr(
                         &dist.node,
                         scope,

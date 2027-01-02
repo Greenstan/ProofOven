@@ -107,6 +107,7 @@ pub(super) fn validate_local_kem_assumption(
                             Stmt::Sample {
                                 pattern: Pattern::Ident(v),
                                 dist,
+                                ..
                             } => {
                                 let valid_ss_dist = match &dist.node {
                                     Expr::Call { callee, args, .. }

@@ -27,6 +27,7 @@ fn build_sample_psi_ca_ir(level: Level, digest: &str) -> TypedIr {
                 default: None,
                 is_secparam: false,
                 is_const: false,
+                attrs: Vec::new(),
             },
             Param {
                 name: "lambda".to_string(),
@@ -34,6 +35,7 @@ fn build_sample_psi_ca_ir(level: Level, digest: &str) -> TypedIr {
                 default: None,
                 is_secparam: true,
                 is_const: false,
+                attrs: Vec::new(),
             },
         ],
         realizes: Some(ident("F_PSI_CA")),
@@ -53,6 +55,7 @@ fn build_sample_psi_ca_ir(level: Level, digest: &str) -> TypedIr {
                         body: vec![
                             sp(Stmt::Sample {
                                 pattern: Pattern::Ident("r".to_string()),
+                                ty: None,
                                 dist: ident("Z_p_star"),
                             }),
                             sp(Stmt::Assign {

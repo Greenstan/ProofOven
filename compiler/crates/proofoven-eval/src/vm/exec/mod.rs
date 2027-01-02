@@ -323,6 +323,9 @@ fn exec_vm_inner(
             Op::IndexLocalGet2 { slot } => indexing::exec_index_local_get2(&mut vm, *slot, next_pc),
             Op::IndexSetLocal { slot } => indexing::exec_index_set_local(&mut vm, *slot, next_pc),
             Op::IndexSet2Local { slot } => indexing::exec_index_set2_local(&mut vm, *slot, next_pc),
+            Op::PlaceSetLocal { slot, plan_idx } => indexing::exec_place_set_local(
+                &mut vm, session, cur_chunk, *slot, *plan_idx, next_pc,
+            ),
             Op::ToByte => field_io::exec_to_byte(&mut vm, next_pc),
             Op::ToByteLossy => field_io::exec_to_byte_lossy(&mut vm, next_pc),
             Op::CoerceType(ty_idx) => {
@@ -334,9 +337,11 @@ fn exec_vm_inner(
             Op::FieldSetLocal { slot, field_idx } => {
                 field_io::exec_field_set_local(&mut vm, session, cur_chunk, *slot, *field_idx, next_pc)
             }
-            Op::Slice { has_start, has_end } => {
-                field_io::exec_slice(&mut vm, session, *has_start, *has_end, next_pc)
-            }
+            Op::Slice {
+                has_start,
+                has_end,
+                inclusive,
+            } => field_io::exec_slice(&mut vm, session, *has_start, *has_end, *inclusive, next_pc),
             Op::Len => field_io::exec_len(&mut vm, next_pc),
             Op::LenLocal(slot) => field_io::exec_len_local(&mut vm, *slot, next_pc),
             Op::UnpackTuple(n) => field_io::exec_unpack_tuple(&mut vm, *n, next_pc),

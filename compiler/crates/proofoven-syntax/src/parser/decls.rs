@@ -24,7 +24,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.eat_stmt_end();
             }
-            if self.pos == before && !self.is_eof() {
+            if self.pos == before && !self.is_eof() && !self.nesting_limit_hit {
                 let tok = self.advance();
                 self.error_at(
                     tok.span,
@@ -37,6 +37,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_top_decl(&mut self) -> Option<Spanned<TopDecl>> {
+        let span = self.peek().span;
+        if !self.enter_nesting(span, "declaration") {
+            return None;
+        }
+        let res = self.parse_top_decl_inner();
+        self.leave_nesting();
+        res
+    }
+
+    fn parse_top_decl_inner(&mut self) -> Option<Spanned<TopDecl>> {
         let start = self.peek().span;
         let attrs = self.parse_leading_attrs();
         if !attrs.is_empty() {
@@ -359,7 +369,7 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LBrace).is_some() {
             let prev = self.in_braced_block;
             self.in_braced_block = true;
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 let errs_before = self.errors.len();
                 if let Some(d) = self.parse_top_decl() {
@@ -368,7 +378,7 @@ impl<'a> Parser<'a> {
                 } else {
                     while self.eat(&TokenKind::Semicolon).is_some() {}
                 }
-                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                if self.pos == before && !self.check(&TokenKind::RBrace) && !self.nesting_limit_hit {
                     self.advance();
                 }
             }
@@ -382,7 +392,7 @@ impl<'a> Parser<'a> {
         }
         if self.eat(&TokenKind::Newline).is_some() {
             if self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                     let before = self.pos;
                     let errs_before = self.errors.len();
                     if let Some(d) = self.parse_top_decl() {
@@ -391,7 +401,7 @@ impl<'a> Parser<'a> {
                     } else {
                         self.eat_stmt_end();
                     }
-                    if self.pos == before && !self.check(&TokenKind::Dedent) {
+                    if self.pos == before && !self.check(&TokenKind::Dedent) && !self.nesting_limit_hit {
                         if self.errors.len() == errs_before {
                             let tok = self.peek().clone();
                             self.error_at(
@@ -406,7 +416,7 @@ impl<'a> Parser<'a> {
                 self.eat(&TokenKind::Dedent);
             }
         } else {
-            while !self.at_line_end() {
+            while !self.at_line_end() && !self.nesting_limit_hit {
                 let before = self.pos;
                 let errs_before = self.errors.len();
                 if let Some(d) = self.parse_top_decl() {

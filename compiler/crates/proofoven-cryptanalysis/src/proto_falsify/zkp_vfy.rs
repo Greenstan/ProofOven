@@ -30,7 +30,7 @@ fn pattern_is_tuple_like(pat: &Pattern) -> bool {
 fn collect_tuple_sample_vars(body: &[Spanned<ProtoStmt>], out: &mut BTreeSet<String>) {
     fn scan_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
         match stmt {
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let take = pattern_is_tuple_like(pattern)
                     || sample_expr_is_proof_candidate(&dist.node);
                 if take {

@@ -22,7 +22,7 @@ pub use threat_parse::{eval_const_u64, parse_corruption_mode, parse_corruption_t
 
 pub(crate) use ast_helpers::{
     callee_base_name, callee_base_name_of_call, expr_contains_verify_call, extract_device_hint,
-    format_expr, is_bit_level_type, is_io_expr, is_quantum_text, root_ident,
+    format_expr, is_io_expr,
 };
 pub(crate) use idents::{
     collect_all_top_decls, collect_expr_idents, collect_pattern_idents, collect_stmt_idents,

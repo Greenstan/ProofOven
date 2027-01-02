@@ -24,18 +24,21 @@ fn collect_stmts_free_idents(
         match &s.node {
             Stmt::Assign { pattern, value, .. } => {
                 collect_expr_free_idents(&value.node, value.span, &local_shadow, out);
+                collect_pattern_place_free_idents(pattern, s.span, &local_shadow, out);
                 let mut bound = Vec::new();
                 collect_pattern_idents(pattern, &mut bound);
                 local_shadow.extend(bound);
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 collect_expr_free_idents(&dist.node, dist.span, &local_shadow, out);
+                collect_pattern_place_free_idents(pattern, s.span, &local_shadow, out);
                 let mut bound = Vec::new();
                 collect_pattern_idents(pattern, &mut bound);
                 local_shadow.extend(bound);
             }
             Stmt::Recv { pattern, source, .. } => {
                 collect_expr_free_idents(&source.node, source.span, &local_shadow, out);
+                collect_pattern_place_free_idents(pattern, s.span, &local_shadow, out);
                 let mut bound = Vec::new();
                 collect_pattern_idents(pattern, &mut bound);
                 local_shadow.extend(bound);
@@ -133,7 +136,7 @@ fn collect_expr_free_idents(
             collect_expr_free_idents(&base.node, base.span, shadowed, out);
             collect_expr_free_idents(&index.node, index.span, shadowed, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             collect_expr_free_idents(&base.node, base.span, shadowed, out);
             if let Some(s) = start {
                 collect_expr_free_idents(&s.node, s.span, shadowed, out);
@@ -180,6 +183,32 @@ fn collect_expr_free_idents(
                 inner_shadow.insert(p.name.clone());
             }
             collect_lambda_free_idents(body, &mut inner_shadow, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_pattern_place_free_idents(
+    pattern: &Pattern,
+    span: Span,
+    shadowed: &BTreeSet<String>,
+    out: &mut Vec<(String, Span)>,
+) {
+    match pattern {
+        Pattern::Place { root, steps } => {
+            if !shadowed.contains(root) {
+                out.push((root.clone(), span));
+            }
+            for step in steps {
+                if let PlaceStep::Index(index) = step {
+                    collect_expr_free_idents(&index.node, index.span, shadowed, out);
+                }
+            }
+        }
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                collect_pattern_place_free_idents(p, span, shadowed, out);
+            }
         }
         _ => {}
     }

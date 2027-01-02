@@ -157,6 +157,7 @@ pub(super) fn check_duplicate_declarations(
             TopDecl::SecParam { name, .. } => Some(("secparam", name.as_str())),
             TopDecl::Functionality { name, .. } => Some(("functionality", name.as_str())),
             TopDecl::Scheme { name, .. } => Some(("scheme", name.as_str())),
+            TopDecl::SchemeAlias { name, .. } => Some(("scheme alias", name.as_str())),
             TopDecl::Theorem { name, .. } => Some(("theorem", name.as_str())),
             TopDecl::Lemma { name, .. } => Some(("lemma", name.as_str())),
             TopDecl::Game { name, .. } => Some(("game", name.as_str())),

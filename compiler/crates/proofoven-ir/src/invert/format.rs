@@ -111,6 +111,18 @@ fn format_pattern(pat: &Pattern) -> String {
         Pattern::Literal(e) => format_expr(e, 0),
         Pattern::Index { base, index } => format!("{base}[{}]", format_expr(index, 0)),
         Pattern::Field { base, field } => format!("{base}.{field}"),
+        Pattern::Place { root, steps } => {
+            let mut out = root.clone();
+            for step in steps {
+                match step {
+                    PlaceStep::Index(index) => {
+                        out.push_str(&format!("[{}]", format_expr(index, 0)));
+                    }
+                    PlaceStep::Field(field) => out.push_str(&format!(".{field}")),
+                }
+            }
+            out
+        }
         Pattern::Constructor { name, args } => format!(
             "{name}({})",
             args.iter().map(format_pattern).collect::<Vec<_>>().join(", ")
@@ -268,10 +280,11 @@ fn format_expr(expr: &Spanned<Expr>, parent_prec: u8) -> String {
             format_expr(base, 14),
             format_expr(index, 0)
         ),
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, inclusive } => {
             let s = start.as_ref().map(|e| format_expr(e, 0)).unwrap_or_default();
             let e = end.as_ref().map(|e| format_expr(e, 0)).unwrap_or_default();
-            format!("{}[{s}..{e}]", format_expr(base, 14))
+            let sep = if *inclusive { "..=" } else { ".." };
+            format!("{}[{s}{sep}{e}]", format_expr(base, 14))
         }
         Expr::Range { start, end, inclusive } => format!(
             "{}..{}{}",

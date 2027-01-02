@@ -233,6 +233,7 @@ pub(super) fn validate_hybrid_kem_reduction(
             Stmt::Sample {
                 pattern: Pattern::Ident(v),
                 dist,
+                ..
             } => {
                 let is_bool = matches!(&dist.node, Expr::Ident(n) if n == "Bool")
                     || matches!(

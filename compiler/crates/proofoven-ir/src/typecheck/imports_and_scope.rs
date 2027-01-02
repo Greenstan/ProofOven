@@ -31,22 +31,139 @@ fn validate_imports_in_decls(
     items: &[Spanned<TopDecl>],
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
+    validate_imports_in_scope(items, false, diags);
+}
+
+fn validate_imports_in_scope(
+    items: &[Spanned<TopDecl>],
+    in_scheme_body: bool,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut bound_imports: BTreeSet<String> = BTreeSet::new();
     for item in items {
         match &item.node {
             TopDecl::Import(import_items) => {
                 for imp in import_items {
                     validate_single_import(imp, item.span, diags);
+                    if imp.alias.as_deref() == Some("std") {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_DUPLICATE_DECL",
+                                OvenVerdict::Raw,
+                                item.span,
+                                "cannot shadow reserved standard library namespace 'std' with an import alias",
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair("Choose an import alias other than `std`."),
+                        );
+                    }
+                    // R2-CMP-07: reject conflicting import bindings in the same scope
+                    // (e.g. `import std.crypto.AES_GCM` followed by `import evil as AES_GCM`).
+                    let new_names: Vec<String> = if let Some(alias) = &imp.alias {
+                        vec![alias.clone()]
+                    } else if !imp.group.is_empty() {
+                        imp.group.clone()
+                    } else if let Some(last) = imp.path.last() {
+                        vec![last.clone()]
+                    } else {
+                        Vec::new()
+                    };
+                    for name in new_names {
+                        if name == "std" && imp.alias.is_none() && imp.path.len() == 1 {
+                            continue;
+                        }
+                        if !bound_imports.insert(name.clone()) {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_DUPLICATE_DECL",
+                                    OvenVerdict::Raw,
+                                    item.span,
+                                    format!(
+                                        "conflicting import binding '{name}' shadows an earlier import in this scope"
+                                    ),
+                                )
+                                .with_cause(BurnCause::SyntaxOrTypeError)
+                                .with_repair(format!(
+                                    "Remove the duplicate import or alias one of them with `as <unique_name>` instead of `{name}`."
+                                )),
+                            );
+                        }
+                    }
                 }
             }
-            TopDecl::Module { body, .. }
-            | TopDecl::Scheme { body, .. }
-            | TopDecl::Algebra { body, .. } => {
-                validate_imports_in_decls(body, diags);
+            TopDecl::Module { name, body, .. } => {
+                if name == "std" {
+                    emit_reserved_std_error(item.span, "module", diags);
+                }
+                validate_imports_in_scope(body, false, diags);
+            }
+            TopDecl::Scheme { name, body, .. } => {
+                if name == "std" {
+                    emit_reserved_std_error(item.span, "scheme", diags);
+                }
+                validate_imports_in_scope(body, true, diags);
+            }
+            TopDecl::Algebra { name, body, .. } => {
+                if name == "std" {
+                    emit_reserved_std_error(item.span, "algebra", diags);
+                }
+                validate_imports_in_scope(body, false, diags);
+            }
+            TopDecl::Fn { name, .. } if name == "std" => {
+                emit_reserved_std_error(item.span, "fn", diags);
+            }
+            TopDecl::Const { name, .. } if name == "std" => {
+                emit_reserved_std_error(item.span, "const", diags);
+            }
+            TopDecl::TypeAlias { name, .. } if name == "std" => {
+                emit_reserved_std_error(item.span, "type", diags);
+            }
+            TopDecl::Struct { name, .. } if name == "std" => {
+                emit_reserved_std_error(item.span, "struct", diags);
+            }
+            TopDecl::Enum { name, .. } if name == "std" => {
+                emit_reserved_std_error(item.span, "enum", diags);
+            }
+            TopDecl::SchemeAlias { name, .. } if !in_scheme_body => {
+                if name == "std" {
+                    emit_reserved_std_error(item.span, "scheme alias", diags);
+                } else if let Some(prim) = crate::primitives::lookup_primitive_or_alias(name) {
+                    // Kimi:RT-5-3 / Q3.8:EXT-GW5-23: forbid top/module-level `scheme <Prim> = ...`
+                    // from silently overwriting builtin crypto primitive namespaces.
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_DUPLICATE_DECL",
+                            OvenVerdict::Raw,
+                            item.span,
+                            format!(
+                                "scheme alias '{name}' cannot shadow built-in cryptographic primitive '{}'",
+                                prim.name
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(format!(
+                            "Rename the scheme alias to a non-primitive name instead of '{name}'."
+                        )),
+                    );
+                }
             }
             TopDecl::Impl { .. } => {}
             _ => {}
         }
     }
+}
+
+fn emit_reserved_std_error(span: Span, kind: &str, diags: &mut Vec<DiagnosticEnvelope>) {
+    diags.push(
+        DiagnosticEnvelope::error(
+            "E_DUPLICATE_DECL",
+            OvenVerdict::Raw,
+            span,
+            format!("{kind} declaration cannot shadow reserved standard library namespace 'std'"),
+        )
+        .with_cause(BurnCause::SyntaxOrTypeError)
+        .with_repair("Choose a name other than `std`."),
+    );
 }
 
 fn validate_single_import(
@@ -86,6 +203,19 @@ fn validate_single_import(
         );
         return;
     };
+
+    // AUD-IR-55: reject overly deep `std.<ns>.<member>.<extra>` paths instead of only
+    // validating segment 2.
+    if imp.path.len() > 3 {
+        emit_import_not_found(
+            span,
+            format!("unknown standard library path `{}`", imp.path.join(".")),
+            None,
+            &format!("std.{ns}"),
+            diags,
+        );
+        return;
+    }
 
     if !imp.group.is_empty() {
         if imp.path.len() == 2 {
@@ -143,19 +273,30 @@ fn emit_import_deprecated_alias_warning(
     let Some(alias) = crate::stdlib_api::lookup_alias(full).filter(|a| a.deprecated) else {
         return;
     };
-    diags.push(
-        DiagnosticEnvelope::warning(
-            "W_DEPRECATED_ATTR",
-            span,
+    // R2-UX-09: bare canonical names like `HMAC_SHA256` live in the prelude, so never
+    // suggest rewriting `import std.crypto.HMAC_SHA256` into invalid `import HMAC_SHA256`.
+    let (msg, repair) = if alias.canonical.contains('.') {
+        (
             format!(
                 "deprecated stdlib alias `{}` (use `{}`); this alias will be removed in a future release",
                 alias.alias, alias.canonical
             ),
+            format!("Replace `{}` with `{}`.", alias.alias, alias.canonical),
         )
-        .with_repair(format!(
-            "Replace `{}` with `{}`.",
-            alias.alias, alias.canonical
-        )),
+    } else {
+        (
+            format!(
+                "deprecated stdlib import alias `{}` (`{}` is available directly in the prelude); this alias will be removed in a future release",
+                alias.alias, alias.canonical
+            ),
+            format!(
+                "Remove this import and call `{}` directly (it is built into the prelude).",
+                alias.canonical
+            ),
+        )
+    };
+    diags.push(
+        DiagnosticEnvelope::warning("W_DEPRECATED_ATTR", span, msg).with_repair(repair),
     );
 }
 
@@ -357,8 +498,11 @@ pub(super) fn collect_pattern_bound_names(pat: &Pattern, out: &mut BTreeSet<Stri
                 collect_pattern_bound_names(p, out);
             }
         }
-        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Index { .. } | Pattern::Field { .. } => {
-        }
+        Pattern::Wildcard
+        | Pattern::Literal(_)
+        | Pattern::Index { .. }
+        | Pattern::Field { .. }
+        | Pattern::Place { .. } => {}
         _ => {}
     }
 }

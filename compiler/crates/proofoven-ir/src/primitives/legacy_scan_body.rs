@@ -127,7 +127,21 @@ impl<'a> ScanCtx<'a> {
         allowed: bool,
     ) {
         match stmt {
-            Stmt::Assign { value, .. } => self.scan_expr(&value.node, value.span, ctx, proto_name, allowed),
+            Stmt::Assign { pattern, value, .. } => {
+                self.scan_expr(&value.node, value.span, ctx, proto_name, allowed);
+                if let Pattern::Ident(name) = pattern {
+                    if let Some(segs) = expr_dotted_segments(&value.node) {
+                        let resolved = self.canonical_path(&segs);
+                        if resolved.first().map(String::as_str) == Some("std") {
+                            self.local_ns_aliases.insert(name.clone(), resolved);
+                        } else {
+                            self.local_ns_aliases.remove(name);
+                        }
+                    } else {
+                        self.local_ns_aliases.remove(name);
+                    }
+                }
+            }
             Stmt::Sample { dist, .. } => self.scan_expr(&dist.node, dist.span, ctx, proto_name, allowed),
             Stmt::Recv { source, .. } => self.scan_expr(&source.node, source.span, ctx, proto_name, allowed),
             Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
@@ -169,6 +183,26 @@ impl<'a> ScanCtx<'a> {
                     self.scan_stmts(body, ctx, proto_name, allowed);
                 }
             }
+            Stmt::Leak(args) | Stmt::Plot { args } => {
+                for a in args {
+                    self.scan_expr(&a.value.node, a.value.span, ctx, proto_name, allowed);
+                }
+            }
+            Stmt::Time { expr, iters, .. } => {
+                self.scan_expr(&expr.node, expr.span, ctx, proto_name, allowed);
+                if let Some(it) = iters {
+                    self.scan_expr(&it.node, it.span, ctx, proto_name, allowed);
+                }
+            }
+            Stmt::BigO { target, vary } => {
+                self.scan_expr(&target.node, target.span, ctx, proto_name, allowed);
+                for (_, e) in vary {
+                    self.scan_expr(&e.node, e.span, ctx, proto_name, allowed);
+                }
+            }
+            Stmt::StepRound { round } => {
+                self.scan_expr(&round.node, round.span, ctx, proto_name, allowed);
+            }
             _ => {}
         }
     }
@@ -183,29 +217,30 @@ impl<'a> ScanCtx<'a> {
     ) {
         match expr {
             Expr::Ident(name) => {
-                let resolved = self.canonical_path(&[name.clone()]);
+                let raw = [name.clone()];
+                let resolved = self.canonical_path(&raw);
                 let candidate = resolved
                     .last()
                     .cloned()
                     .unwrap_or_else(|| name.clone());
-                if !self.shadowed_schemes.contains(name)
-                    && !self.shadowed_schemes.contains(&candidate)
-                {
+                if !self.is_shadowed_path(&raw, &resolved) {
                     if let Some(info) = lookup_weak_or_broken_primitive(&candidate) {
                         self.record_usage(info, span, ctx.to_string(), proto_name, false, allowed);
                     }
                 }
             }
             Expr::Field { base, field } => {
-                let resolved = expr_dotted_segments(expr)
-                    .map(|segs| self.canonical_path(&segs));
-                let target_name = resolved
+                let raw_opt = expr_dotted_segments(expr);
+                let resolved_opt = raw_opt.as_ref().map(|segs| self.canonical_path(segs));
+                let target_name = resolved_opt
                     .as_ref()
                     .and_then(|p| p.last().cloned())
                     .unwrap_or_else(|| field.clone());
-                if !self.shadowed_schemes.contains(field)
-                    && !self.shadowed_schemes.contains(&target_name)
-                {
+                let shadowed = match (&raw_opt, &resolved_opt) {
+                    (Some(raw), Some(res)) => self.is_shadowed_path(raw, res),
+                    _ => self.is_shadowed_path(std::slice::from_ref(field), std::slice::from_ref(&target_name)),
+                };
+                if !shadowed {
                     if let Some(info) = lookup_weak_or_broken_primitive(&target_name) {
                         self.record_usage(info, span, ctx.to_string(), proto_name, false, allowed);
                     }

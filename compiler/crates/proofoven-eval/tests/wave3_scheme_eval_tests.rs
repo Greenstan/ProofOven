@@ -341,6 +341,7 @@ check()
                             default: None,
                             is_secparam: false,
                             is_const: false,
+                            attrs: Vec::new(),
                         },
                         Param {
                             name: "k".to_string(),
@@ -348,6 +349,7 @@ check()
                             default: None,
                             is_secparam: false,
                             is_const: false,
+                            attrs: Vec::new(),
                         },
                     ],
                     ret: None,

@@ -48,9 +48,7 @@ impl<'a> Deriver<'a> {
                         ));
                     }
                     let wrt = fd.params[0].name.clone();
-                    if !self.param_has_small_tab_domain(&fd.params[0]) {
-                        self.ensure_fn_invertible(&fd, &wrt, span)?;
-                    }
+                    self.ensure_fn_invertible(&fd, &wrt, span)?;
                     return Ok(sp(Expr::Unary {
                         op: UnaryOp::Inv,
                         expr: Box::new(expr.clone()),
@@ -68,6 +66,7 @@ impl<'a> Deriver<'a> {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn param_has_small_tab_domain(&self, p: &Param) -> bool {
         match self.resolve_ty(p.ty.as_ref(), 0) {
             TyKind::Byte => true,

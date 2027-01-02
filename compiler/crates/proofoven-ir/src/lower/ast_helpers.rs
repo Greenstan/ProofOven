@@ -203,10 +203,11 @@ pub(crate) fn format_expr(expr: &Expr) -> String {
         Expr::Index { base, index } => {
             format!("{}[{}]", format_expr(&base.node), format_expr(&index.node))
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, inclusive } => {
             let s = start.as_ref().map(|e| format_expr(&e.node)).unwrap_or_default();
             let e = end.as_ref().map(|e| format_expr(&e.node)).unwrap_or_default();
-            format!("{}[{s}..{e}]", format_expr(&base.node))
+            let sep = if *inclusive { "..=" } else { ".." };
+            format!("{}[{s}{sep}{e}]", format_expr(&base.node))
         }
         Expr::Range { start, end, inclusive } => {
             let sep = if *inclusive { "..=" } else { ".." };
@@ -287,6 +288,18 @@ fn format_pattern(pat: &Pattern) -> String {
         }
         Pattern::Index { base, index } => format!("{base}[{}]", format_expr(&index.node)),
         Pattern::Field { base, field } => format!("{base}.{field}"),
+        Pattern::Place { root, steps } => {
+            let mut out = root.clone();
+            for step in steps {
+                match step {
+                    PlaceStep::Index(index) => {
+                        out.push_str(&format!("[{}]", format_expr(&index.node)));
+                    }
+                    PlaceStep::Field(field) => out.push_str(&format!(".{field}")),
+                }
+            }
+            out
+        }
         Pattern::Literal(e) => format_expr(&e.node),
         Pattern::Constructor { name, args } => {
             let s: Vec<String> = args.iter().map(format_pattern).collect();

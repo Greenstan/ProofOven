@@ -88,7 +88,9 @@ fn expr_mentions_any(expr: &Expr, names: &BTreeSet<String>) -> bool {
         Expr::Index { base, index } => {
             expr_mentions_any(&base.node, names) || expr_mentions_any(&index.node, names)
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             expr_mentions_any(&base.node, names)
                 || start
                     .as_ref()

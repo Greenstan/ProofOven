@@ -29,10 +29,8 @@ impl<'a> Parser<'a> {
                 break;
             }
             // Avoid merging separate statements across lines inside `{ ... }` braced blocks
-            // when the next token begins a new line.
-            if self.in_braced_block && self.peek().span.line > lhs.span.line {
-                // Only continue if next token is a non-ambiguous infix symbol? Inside `{}`
-                // statements are line- or `;`-separated, so stop at line breaks.
+            // when the next token begins a new line after the end of `lhs`.
+            if self.in_braced_block && self.peek().span.line > self.prev_span().line {
                 break;
             }
 
@@ -216,24 +214,59 @@ impl<'a> Parser<'a> {
             self.advance(); // 'xor' / 'and' / 'or'
             self.advance(); // '('
             let prev_comp = self.stop_before_comp_close.take();
+            let prev_braced = self.in_braced_block;
+            self.in_braced_block = false;
             let arg = self.parse_expr();
+            self.in_braced_block = prev_braced;
             self.stop_before_comp_close = prev_comp;
             let end = self
                 .expect(TokenKind::RParen, "')'")
                 .map(|t| t.span)
                 .unwrap_or(arg.span);
-            let span = lhs.span.merge(end);
+            // Respect operator precedence after `|> xor(k)` / `|> and(y)` / `|> or(y)`
+            // so e.g. `x |> xor(k) * m` parses as `x xor (k * m)` (AUD-SYN-72).
+            let cont_bp = match op {
+                BinOp::Xor => 13,
+                BinOp::And | BinOp::Or => 9,
+                _ => 9,
+            };
+            let mut rhs = arg;
+            while !self.nesting_limit_hit {
+                if self.in_braced_block && self.peek().span.line > self.prev_span().line {
+                    break;
+                }
+                let Some((next_op, l_bp, r_bp)) = self.infix_op() else {
+                    break;
+                };
+                if l_bp < cont_bp {
+                    break;
+                }
+                self.advance();
+                let tail = self.parse_expr_bp(r_bp);
+                let sp = rhs.span.merge(tail.span);
+                rhs = Spanned::new(
+                    Expr::Binary {
+                        op: next_op,
+                        lhs: Box::new(rhs),
+                        rhs: Box::new(tail),
+                    },
+                    sp,
+                );
+            }
+            let span = lhs.span.merge(end.merge(rhs.span));
             return Spanned::new(
                 Expr::Binary {
                     op,
                     lhs: Box::new(lhs),
-                    rhs: Box::new(arg),
+                    rhs: Box::new(rhs),
                 },
                 span,
             );
         }
 
-        let rhs = self.parse_expr_bp(9);
+        // Parse only a single prefix+postfix callee expression so `3 |> dbl + 1`
+        // and `3 |> dbl(2) + 1` parse as `(3 |> dbl) + 1` / `(3 |> dbl(2)) + 1` (R5-SYN-05).
+        let rhs = self.parse_prefix();
         let span = lhs.span.merge(rhs.span);
         match rhs.node {
             Expr::Call {

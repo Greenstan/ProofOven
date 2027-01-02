@@ -54,7 +54,9 @@ fn expr_walk(expr: &Expr, pred: &mut impl FnMut(&Expr) -> bool) -> bool {
         Expr::Index { base, index } => {
             expr_walk(&base.node, pred) || expr_walk(&index.node, pred)
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             expr_walk(&base.node, pred)
                 || start.as_ref().is_some_and(|e| expr_walk(&e.node, pred))
                 || end.as_ref().is_some_and(|e| expr_walk(&e.node, pred))

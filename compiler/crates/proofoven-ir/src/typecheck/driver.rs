@@ -13,7 +13,7 @@ use super::decreases_check::check_decreases_measures;
 use super::imports_and_scope::check_imports_and_names;
 use super::impure_io::{check_impure_io_expr, check_impure_io_proof, check_impure_io_proto, check_impure_io_stmt, check_impure_io_stmts, collect_proof_referenced_fns};
 use super::inverse_sig::check_static_types;
-use super::legacy_and_xor::{check_ambiguous_xor_decl, check_legacy_primitive_guardrails};
+use super::legacy_and_xor::{check_ambiguous_xor_decls, check_legacy_primitive_guardrails};
 use super::linear_env::check_linear_quantum_decls;
 use super::match_and_verify::check_match_exhaustiveness_and_dropped_verify;
 use super::refine_and_proof::{check_proof_aliases_and_simulators, check_refine_targets_and_thresholds};
@@ -31,10 +31,9 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     // 0. Central attribute registry and static validation (J.7-4, DCL-02, DCL-03, G11)
     crate::attrs::check_attributes(ir, &all_decls, &mut diags);
 
-    // 1. E_SYN_AMBIGUOUS_XOR
-    for decl in &all_decls {
-        check_ambiguous_xor_decl(&decl.node, &mut diags);
-    }
+    // 1. E_SYN_AMBIGUOUS_XOR (scoped alias-aware per DEEP-SYN-15)
+    let empty_aliases = crate::type_canon::TypeAliasTable::new();
+    check_ambiguous_xor_decls(&ir.ast.items, &empty_aliases, &mut diags);
 
     // 2. E_PROOF_IMPURE_IO
     let proof_fns = collect_proof_referenced_fns(&all_decls);

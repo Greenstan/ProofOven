@@ -4,14 +4,15 @@ mod stmt;
 
 use super::builtin_dispatch::{extract_i64_imm, is_zero_int_expr};
 use super::types::{
-    has_constant_time_attr, BuiltinCallSite, BytecodeChunk, LoopCtx, Op, VmVal, NO_MSG, NO_SLOT,
+    has_constant_time_attr, BuiltinCallSite, BytecodeChunk, LoopCtx, Op, VmPlaceStep, VmVal,
+    NO_MSG, NO_SLOT,
 };
 use crate::eval::{
     is_bits8_type_with_aliases, is_scalar_byte_type_with_aliases, type_needs_non_byte_coercion,
     FnDef,
 };
 use crate::value::Value;
-use proofoven_syntax::{BinOp, Expr, Pattern, Spanned, Stmt, TypeExpr};
+use proofoven_syntax::{BinOp, Expr, Pattern, PlaceStep, Spanned, Stmt, TypeExpr};
 use std::collections::BTreeMap;
 
 struct Compiler<'a> {
@@ -23,6 +24,7 @@ struct Compiler<'a> {
     name_map: BTreeMap<String, u32>,
     builtin_sites: Vec<BuiltinCallSite>,
     type_exprs: Vec<TypeExpr>,
+    place_plans: Vec<Vec<VmPlaceStep>>,
     scopes: Vec<BTreeMap<String, u32>>,
     local_always_init: Vec<bool>,
     num_locals: usize,
@@ -45,6 +47,7 @@ impl<'a> Compiler<'a> {
             name_map: BTreeMap::new(),
             builtin_sites: Vec::new(),
             type_exprs: Vec::new(),
+            place_plans: Vec::new(),
             scopes: vec![BTreeMap::new()],
             local_always_init: Vec::new(),
             num_locals: 0,
@@ -114,6 +117,12 @@ impl<'a> Compiler<'a> {
     fn intern_type_expr(&mut self, ty: TypeExpr) -> Option<u32> {
         let idx = u32::try_from(self.type_exprs.len()).ok()?;
         self.type_exprs.push(ty);
+        Some(idx)
+    }
+
+    fn intern_place_plan(&mut self, plan: Vec<VmPlaceStep>) -> Option<u32> {
+        let idx = u32::try_from(self.place_plans.len()).ok()?;
+        self.place_plans.push(plan);
         Some(idx)
     }
 
@@ -309,6 +318,29 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::FieldSetLocal { slot, field_idx });
                 Some(())
             }
+            Pattern::Place { root, steps } => {
+                let slot = self.lookup_local(root)?;
+                if steps.is_empty() {
+                    self.emit(Op::StoreLocal(slot));
+                    return Some(());
+                }
+                let mut plan = Vec::with_capacity(steps.len());
+                for step in steps {
+                    match step {
+                        PlaceStep::Index(idx_expr) => {
+                            self.compile_expr(idx_expr)?;
+                            plan.push(VmPlaceStep::Index);
+                        }
+                        PlaceStep::Field(field) => {
+                            let field_idx = self.intern_name(field)?;
+                            plan.push(VmPlaceStep::Field(field_idx));
+                        }
+                    }
+                }
+                let plan_idx = self.intern_place_plan(plan)?;
+                self.emit(Op::PlaceSetLocal { slot, plan_idx });
+                Some(())
+            }
             _ => None,
         }
     }
@@ -366,6 +398,7 @@ pub fn try_compile_fn(
         names: c.names,
         builtin_sites: c.builtin_sites,
         type_exprs: c.type_exprs,
+        place_plans: c.place_plans,
         num_locals: c.num_locals,
         num_iters: c.max_iters,
         params: def.params.len(),

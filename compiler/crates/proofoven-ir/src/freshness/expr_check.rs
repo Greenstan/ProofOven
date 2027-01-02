@@ -1,15 +1,14 @@
+use super::bindings::const_container_key;
 use super::checker::FreshnessChecker;
-use super::sinks::{
-    expr_is_multiplicative, is_xor_bytes_call, resolve_primitive_callee, select_nonce_arg_expr,
-};
-use super::types::NonceEnv;
-use crate::flow::ParamPolicy;
+use super::consts::{eval_const_bool, eval_const_int};
+use super::prov::ExprProvenance;
+use super::sinks::expr_is_multiplicative;
+use super::types::{ContainerKey, NonceEnv};
 use crate::lower::collect_pattern_idents;
-use crate::primitives::CapTag;
 use proofoven_syntax::{BinOp, Expr, LambdaBody, Span};
 
 impl<'a> FreshnessChecker<'a> {
-    pub(super) fn check_expr(
+    pub(super) fn check_expr_prov(
         &mut self,
         expr: &Expr,
         span: Span,
@@ -17,262 +16,158 @@ impl<'a> FreshnessChecker<'a> {
         loop_depth: usize,
         env: &mut NonceEnv,
         scope: &[String],
-    ) {
+    ) -> ExprProvenance {
+        self.check_expr_inner(expr, span, lhs_names, loop_depth, env, scope, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_expr_inner(
+        &mut self,
+        expr: &Expr,
+        span: Span,
+        lhs_names: &[String],
+        loop_depth: usize,
+        env: &mut NonceEnv,
+        scope: &[String],
+        suppress_const_add: bool,
+    ) -> ExprProvenance {
         match expr {
             Expr::Call {
                 callee,
                 using,
                 args,
-            } => {
-                self.check_expr(&callee.node, callee.span, &[], loop_depth, env, scope);
-                for (_, e) in using {
-                    self.check_expr(&e.node, e.span, &[], loop_depth, env, scope);
-                }
-                for a in args {
-                    self.check_expr(&a.value.node, a.value.span, &[], loop_depth, env, scope);
-                }
-
-                if is_xor_bytes_call(&callee.node) && args.len() == 2 {
-                    let a0 = &args[0].value;
-                    let a1 = &args[1].value;
-                    if let Some(b0) = self.binding_of_expr(&a0.node, env) {
-                        self.consume_otp_mask_binding(
-                            b0,
-                            Some(&a1.node),
-                            lhs_names,
-                            span,
-                            "xor_bytes",
-                            loop_depth,
-                            env,
-                        );
-                    }
-                    if let Some(b1) = self.binding_of_expr(&a1.node, env) {
-                        self.consume_otp_mask_binding(
-                            b1,
-                            Some(&a0.node),
-                            lhs_names,
-                            span,
-                            "xor_bytes",
-                            loop_depth,
-                            env,
-                        );
-                    }
-                    return;
-                }
-
-                // User / self-hosted callable policy summary from flow.rs.
-                if let Some((callee_name, role, data_param, params, param_flows)) = self
-                    .flow
-                    .resolve_callee(&callee.node, scope)
-                    .map(|(name, sum)| {
-                        (
-                            name.to_string(),
-                            sum.role,
-                            sum.data_param,
-                            sum.params.clone(),
-                            sum.param_flows.clone(),
-                        )
-                    })
-                {
-                    let mapping =
-                        crate::flow::map_call_args_to_params(&callee.node, args, &params);
-                    let arg_for_param = |pidx: usize| -> Option<usize> {
-                        mapping
-                            .iter()
-                            .find_map(|(ai, pi)| (*pi == pidx).then_some(*ai))
-                    };
-                    for (arg_idx, pidx) in &mapping {
-                        let pf = &param_flows[*pidx];
-                        let Some(arg) = args.get(*arg_idx) else {
-                            continue;
-                        };
-                        if let Some(binding) = self.binding_of_expr(&arg.value.node, env) {
-                            match pf.policy() {
-                                ParamPolicy::OneTimeMask => {
-                                    let data_idx = data_param
-                                        .filter(|d| *d != *pidx)
-                                        .and_then(arg_for_param)
-                                        .or_else(|| {
-                                            mapping
-                                                .iter()
-                                                .find_map(|(ai, pi)| (*pi != *pidx).then_some(*ai))
-                                        });
-                                    let other_expr = data_idx
-                                        .and_then(|i| args.get(i))
-                                        .map(|a| &a.value.node);
-                                    let sink = format!(
-                                        "{} -> {}",
-                                        callee_name,
-                                        pf.mask_sink.as_deref().unwrap_or("mask")
-                                    );
-                                    self.consume_otp_mask_binding(
-                                        binding,
-                                        other_expr,
-                                        lhs_names,
-                                        span,
-                                        &sink,
-                                        loop_depth,
-                                        env,
-                                    );
-                                }
-                                ParamPolicy::UniqueNonce => {
-                                    let sink = format!(
-                                        "{} -> {}",
-                                        callee_name,
-                                        pf.nonce_sink.as_deref().unwrap_or("nonce")
-                                    );
-                                    self.consume_nonce_binding(
-                                        binding, span, &sink, loop_depth, env,
-                                    );
-                                }
-                                ParamPolicy::Reusable => {}
-                            }
-                        }
-                    }
-                    let _ = role;
-                    return;
-                }
-
-                // Primitive stdlib call: StreamOtp key mapping + nonce/IV slot.
-                if let Some((info, method, owner_path)) = resolve_primitive_callee(&callee.node) {
-                    if info.caps.contains(&CapTag::StreamOtp) {
-                        let spec = crate::stdlib_api::lookup_arg_order(&format!(
-                            "{}.{}",
-                            info.name, method
-                        ));
-                        let key_idx = args
-                            .iter()
-                            .enumerate()
-                            .find_map(|(i, a)| {
-                                let name = a
-                                    .name
-                                    .as_deref()
-                                    .or_else(|| spec.and_then(|s| s.params.get(i).copied()));
-                                name.is_some_and(|n| matches!(n, "key" | "k" | "pad"))
-                                    .then_some(i)
-                            })
-                            .unwrap_or(0);
-                        if let Some(arg) = args.get(key_idx) {
-                            if let Some(binding) = self.binding_of_expr(&arg.value.node, env) {
-                                let other_idx = (0..args.len()).find(|i| *i != key_idx);
-                                let other_expr = other_idx
-                                    .and_then(|i| args.get(i))
-                                    .map(|a| &a.value.node);
-                                let sink = format!("{} -> StreamOtp", info.name);
-                                self.consume_otp_mask_binding(
-                                    binding,
-                                    other_expr,
-                                    lhs_names,
-                                    span,
-                                    &sink,
-                                    loop_depth,
-                                    env,
-                                );
-                            }
-                        }
-                    }
-                    if let Some((nonce_arg, sink_desc)) =
-                        select_nonce_arg_expr(&callee.node, args)
-                    {
-                        if let Some(binding) = self.binding_of_expr(&nonce_arg.node, env) {
-                            self.consume_nonce_binding(
-                                binding,
-                                nonce_arg.span,
-                                &sink_desc,
-                                loop_depth,
-                                env,
-                            );
-                        }
-                    }
-                    let _ = owner_path;
-                    return;
-                }
-
-                // Fallback for unresolved call whose callee matches a nonce sink name:
-                // new code calls are covered by flow summaries; this preserves existing
-                // stdlib/dynamic sink recognition.
-                if let Some((nonce_arg, sink_desc)) = select_nonce_arg_expr(&callee.node, args) {
-                    if let Some(binding) = self.binding_of_expr(&nonce_arg.node, env) {
-                        self.consume_nonce_binding(
-                            binding,
-                            nonce_arg.span,
-                            &sink_desc,
-                            loop_depth,
-                            env,
-                        );
-                    }
-                }
-            }
+            } => self.check_call_expr(callee, using, args, span, lhs_names, loop_depth, env, scope),
             Expr::Binary { op, lhs, rhs } => {
-                self.check_expr(&lhs.node, lhs.span, lhs_names, loop_depth, env, scope);
-                self.check_expr(&rhs.node, rhs.span, &[], loop_depth, env, scope);
-                if matches!(op, BinOp::Xor) {
-                    if let Some(b) = self.binding_of_expr(&lhs.node, env) {
-                        self.consume_otp_mask_binding(
-                            b,
-                            Some(&rhs.node),
-                            lhs_names,
-                            span,
-                            "xor",
-                            loop_depth,
-                            env,
-                        );
+                // Rev #13: do not pass `lhs_names` into a self-canceling XOR involution
+                // so `c1 = (m1 xor r) xor r` never records `c1` as a ciphertext of `r`.
+                let is_cancel = matches!(op, BinOp::Xor)
+                    && (self
+                        .bindings_of_expr(&rhs.node, env)
+                        .iter()
+                        .any(|b| self.is_direct_xor_involution_of(&lhs.node, *b, env))
+                        || self
+                            .bindings_of_expr(&lhs.node, env)
+                            .iter()
+                            .any(|b| self.is_direct_xor_involution_of(&rhs.node, *b, env)));
+                let inner_lhs = if is_cancel { &[] } else { lhs_names };
+                let suppress_child = matches!(op, BinOp::Xor)
+                    || (suppress_const_add
+                        && matches!(op, BinOp::Add | BinOp::Sub)
+                        && (eval_const_int(&lhs.node, &env.consts).is_some()
+                            || eval_const_int(&rhs.node, &env.consts).is_some()));
+                let lprov = self.check_expr_inner(
+                    &lhs.node,
+                    lhs.span,
+                    inner_lhs,
+                    loop_depth,
+                    env,
+                    scope,
+                    suppress_child,
+                );
+                let rprov = self.check_expr_inner(
+                    &rhs.node,
+                    rhs.span,
+                    &[],
+                    loop_depth,
+                    env,
+                    scope,
+                    suppress_child,
+                );
+                if matches!(op, BinOp::Add | BinOp::Concat) {
+                    if let Some(list_prov) = ExprProvenance::concat_lists(&lprov, &rprov) {
+                        return list_prov;
                     }
-                    if let Some(b) = self.binding_of_expr(&rhs.node, env) {
-                        self.consume_otp_mask_binding(
-                            b,
-                            Some(&lhs.node),
-                            lhs_names,
-                            span,
-                            "xor",
-                            loop_depth,
-                            env,
-                        );
-                    }
-                } else if matches!(op, BinOp::Add | BinOp::Sub)
+                }
+                let is_xor = matches!(op, BinOp::Xor);
+                let is_const_add = matches!(op, BinOp::Add | BinOp::Sub)
+                    && (eval_const_int(&lhs.node, &env.consts).is_some()
+                        || eval_const_int(&rhs.node, &env.consts).is_some());
+                let is_add = matches!(op, BinOp::Add | BinOp::Sub)
                     && !expr_is_multiplicative(&lhs.node)
                     && !expr_is_multiplicative(&rhs.node)
-                {
-                    if let Some(b) = self.binding_of_expr(&lhs.node, env) {
+                    && !(suppress_const_add && is_const_add);
+                if is_xor || is_add {
+                    let sink = if is_xor { "xor" } else { "additive mask" };
+                    let lbs = if !lprov.bindings.is_empty() {
+                        lprov.bindings
+                    } else {
+                        self.bindings_of_expr(&lhs.node, env)
+                    };
+                    let rbs = if !rprov.bindings.is_empty() {
+                        rprov.bindings
+                    } else {
+                        self.bindings_of_expr(&rhs.node, env)
+                    };
+                    for b in lbs {
                         self.consume_otp_mask_binding(
                             b,
                             Some(&rhs.node),
-                            lhs_names,
+                            None,
+                            inner_lhs,
                             span,
-                            "additive mask",
+                            sink,
                             loop_depth,
                             env,
+                            scope,
                         );
                     }
-                    if let Some(b) = self.binding_of_expr(&rhs.node, env) {
+                    for b in rbs {
                         self.consume_otp_mask_binding(
                             b,
                             Some(&lhs.node),
-                            lhs_names,
+                            None,
+                            inner_lhs,
                             span,
-                            "additive mask",
+                            sink,
                             loop_depth,
                             env,
+                            scope,
                         );
                     }
+                    return ExprProvenance::default();
                 }
+                ExprProvenance::from_bindings(self.bindings_of_expr(expr, env))
             }
-            Expr::Unary { expr: inner, .. }
-            | Expr::InlineSample(inner)
-            | Expr::Card(inner)
-            | Expr::Prob(inner) => {
-                self.check_expr(&inner.node, inner.span, lhs_names, loop_depth, env, scope);
+            Expr::Unary { expr: inner, .. } => {
+                self.check_expr_inner(&inner.node, inner.span, lhs_names, loop_depth, env, scope, false);
+                ExprProvenance::from_bindings(self.bindings_of_expr(expr, env))
             }
-            Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            Expr::InlineSample(inner) | Expr::Card(inner) | Expr::Prob(inner) => {
+                self.check_expr_inner(&inner.node, inner.span, lhs_names, loop_depth, env, scope, false);
+                ExprProvenance::default()
+            }
+            Expr::Tuple(xs) => {
+                let mut out = ExprProvenance::default();
+                for (i, x) in xs.iter().enumerate() {
+                    let p = self.check_expr_prov(&x.node, x.span, &[], loop_depth, env, scope);
+                    out.insert_child(ContainerKey::Index(i as i64), &p);
+                }
+                out
+            }
+            Expr::List(xs) => {
+                let mut out = ExprProvenance::default();
+                out.list_len = Some(xs.len());
+                for (i, x) in xs.iter().enumerate() {
+                    let p = self.check_expr_prov(&x.node, x.span, &[], loop_depth, env, scope);
+                    out.insert_child(ContainerKey::Index(i as i64), &p);
+                }
+                out
+            }
+            Expr::Set(xs) => {
                 for x in xs {
-                    self.check_expr(&x.node, x.span, &[], loop_depth, env, scope);
+                    self.check_expr_prov(&x.node, x.span, &[], loop_depth, env, scope);
                 }
+                ExprProvenance::default()
             }
             Expr::Map(entries) => {
+                let mut out = ExprProvenance::default();
                 for (k, v) in entries {
-                    self.check_expr(&k.node, k.span, &[], loop_depth, env, scope);
-                    self.check_expr(&v.node, v.span, &[], loop_depth, env, scope);
+                    self.check_expr_prov(&k.node, k.span, &[], loop_depth, env, scope);
+                    let vp = self.check_expr_prov(&v.node, v.span, &[], loop_depth, env, scope);
+                    let key = const_container_key(&k.node, &env.consts);
+                    out.insert_child(key, &vp);
                 }
+                out
             }
             Expr::ListComp {
                 elem,
@@ -286,113 +181,148 @@ impl<'a> FreshnessChecker<'a> {
                 iter,
                 filter,
             } => {
-                self.check_expr(&iter.node, iter.span, &[], loop_depth, env, scope);
+                self.check_expr_prov(&iter.node, iter.span, &[], loop_depth, env, scope);
                 let mut body_env = env.clone();
                 let mut bound = Vec::new();
                 collect_pattern_idents(var, &mut bound);
                 for v in bound {
                     body_env.bindings.remove(&v);
                     body_env.ct_bindings.remove(&v);
+                    body_env.containers.remove(&v);
+                    body_env.container_cts.remove(&v);
+                    body_env.container_lens.remove(&v);
+                    body_env.lambdas.remove(&v);
                 }
-                self.check_expr(
-                    &elem.node,
-                    elem.span,
-                    &[],
-                    loop_depth + 1,
-                    &mut body_env,
-                    scope,
-                );
+                self.check_expr_prov(&elem.node, elem.span, &[], loop_depth + 1, &mut body_env, scope);
                 if let Some(f) = filter {
-                    self.check_expr(
-                        &f.node,
-                        f.span,
-                        &[],
-                        loop_depth + 1,
-                        &mut body_env,
-                        scope,
-                    );
+                    self.check_expr_prov(&f.node, f.span, &[], loop_depth + 1, &mut body_env, scope);
                 }
                 env.absorb_uses_from(&body_env);
+                ExprProvenance::default()
             }
             Expr::Lambda { params, body } => {
+                // Rev #5: standalone escaping lambda may execute multiple times -> `loop_depth + 1`.
+                // Direct calls / pipe-lambdas / local closure calls use `check_lambda_invocation`
+                // at call-site `loop_depth` so `w6_06` and `EXT-GW5-198` remain clean.
                 let mut body_env = env.clone();
                 for p in params {
                     body_env.bindings.remove(&p.name);
                     body_env.ct_bindings.remove(&p.name);
+                    body_env.containers.remove(&p.name);
+                    body_env.container_cts.remove(&p.name);
+                    body_env.container_lens.remove(&p.name);
+                    body_env.lambdas.remove(&p.name);
                 }
                 match body {
                     LambdaBody::Expr(e) => {
-                        self.check_expr(
-                            &e.node,
-                            e.span,
-                            &[],
-                            loop_depth + 1,
-                            &mut body_env,
-                            scope,
-                        );
+                        self.check_expr_prov(&e.node, e.span, &[], loop_depth + 1, &mut body_env, scope);
                     }
                     LambdaBody::Block(stmts) => {
                         self.check_stmts(stmts, loop_depth + 1, &mut body_env, scope);
                     }
                 }
                 env.absorb_uses_from(&body_env);
+                ExprProvenance::default()
             }
-            Expr::Field { base, .. } => {
-                self.check_expr(&base.node, base.span, &[], loop_depth, env, scope);
+            Expr::Field { base, field } => {
+                let bp = self.check_expr_prov(&base.node, base.span, &[], loop_depth, env, scope);
+                let key = super::bindings::field_container_key(field);
+                let mut out = bp.project_prefix(&[key]);
+                if out.bindings.is_empty() {
+                    out.bindings = self.bindings_of_expr(expr, env);
+                }
+                if out.ct_bindings.is_none() {
+                    out.ct_bindings = self.ct_bindings_of_expr(expr, env);
+                }
+                out
             }
             Expr::Index { base, index } => {
-                self.check_expr(&base.node, base.span, &[], loop_depth, env, scope);
-                self.check_expr(&index.node, index.span, &[], loop_depth, env, scope);
+                let bp = self.check_expr_prov(&base.node, base.span, &[], loop_depth, env, scope);
+                self.check_expr_prov(&index.node, index.span, &[], loop_depth, env, scope);
+                let key = const_container_key(&index.node, &env.consts);
+                let mut out = bp.project_prefix(&[key]);
+                if out.bindings.is_empty() {
+                    out.bindings = self.bindings_of_expr(expr, env);
+                }
+                if out.ct_bindings.is_none() {
+                    out.ct_bindings = self.ct_bindings_of_expr(expr, env);
+                }
+                out
             }
-            Expr::Slice { base, start, end } => {
-                self.check_expr(&base.node, base.span, &[], loop_depth, env, scope);
+            Expr::Slice { base, start, end, .. } => {
+                self.check_expr_prov(&base.node, base.span, &[], loop_depth, env, scope);
                 if let Some(s) = start {
-                    self.check_expr(&s.node, s.span, &[], loop_depth, env, scope);
+                    self.check_expr_prov(&s.node, s.span, &[], loop_depth, env, scope);
                 }
                 if let Some(e) = end {
-                    self.check_expr(&e.node, e.span, &[], loop_depth, env, scope);
+                    self.check_expr_prov(&e.node, e.span, &[], loop_depth, env, scope);
                 }
+                self.simple_expr_prov(expr, env)
             }
             Expr::Range { start, end, .. } => {
-                self.check_expr(&start.node, start.span, &[], loop_depth, env, scope);
-                self.check_expr(&end.node, end.span, &[], loop_depth, env, scope);
+                self.check_expr_prov(&start.node, start.span, &[], loop_depth, env, scope);
+                self.check_expr_prov(&end.node, end.span, &[], loop_depth, env, scope);
+                ExprProvenance::default()
             }
             Expr::IfExpr {
                 cond,
                 then_expr,
                 else_expr,
             } => {
-                self.check_expr(&cond.node, cond.span, &[], loop_depth, env, scope);
-                let mut te = env.clone();
-                self.check_expr(
-                    &then_expr.node,
-                    then_expr.span,
-                    lhs_names,
-                    loop_depth,
-                    &mut te,
-                    scope,
-                );
-                let mut ee = env.clone();
-                self.check_expr(
-                    &else_expr.node,
-                    else_expr.span,
-                    lhs_names,
-                    loop_depth,
-                    &mut ee,
-                    scope,
-                );
-                env.merge_branches(&te, &ee);
+                self.check_expr_prov(&cond.node, cond.span, &[], loop_depth, env, scope);
+                match eval_const_bool(&cond.node, &env.consts) {
+                    Some(true) => self.check_expr_prov(
+                        &then_expr.node,
+                        then_expr.span,
+                        lhs_names,
+                        loop_depth,
+                        env,
+                        scope,
+                    ),
+                    Some(false) => self.check_expr_prov(
+                        &else_expr.node,
+                        else_expr.span,
+                        lhs_names,
+                        loop_depth,
+                        env,
+                        scope,
+                    ),
+                    None => {
+                        let mut te = env.clone();
+                        let mut tp = self.check_expr_prov(
+                            &then_expr.node,
+                            then_expr.span,
+                            lhs_names,
+                            loop_depth,
+                            &mut te,
+                            scope,
+                        );
+                        let mut ee = env.clone();
+                        let ep = self.check_expr_prov(
+                            &else_expr.node,
+                            else_expr.span,
+                            lhs_names,
+                            loop_depth,
+                            &mut ee,
+                            scope,
+                        );
+                        env.merge_multi_branches(&[te, ee], &mut self.next_var_version);
+                        tp.merge_from(&ep);
+                        tp
+                    }
+                }
             }
             Expr::Realizes { proto, func } => {
-                self.check_expr(&proto.node, proto.span, &[], loop_depth, env, scope);
-                self.check_expr(&func.node, func.span, &[], loop_depth, env, scope);
+                self.check_expr_prov(&proto.node, proto.span, &[], loop_depth, env, scope);
+                self.check_expr_prov(&func.node, func.span, &[], loop_depth, env, scope);
+                ExprProvenance::default()
             }
             Expr::Indiff {
                 construction,
                 ideal,
                 simulator,
             } => {
-                self.check_expr(
+                self.check_expr_prov(
                     &construction.node,
                     construction.span,
                     &[],
@@ -400,12 +330,13 @@ impl<'a> FreshnessChecker<'a> {
                     env,
                     scope,
                 );
-                self.check_expr(&ideal.node, ideal.span, &[], loop_depth, env, scope);
+                self.check_expr_prov(&ideal.node, ideal.span, &[], loop_depth, env, scope);
                 if let Some(s) = simulator {
-                    self.check_expr(&s.node, s.span, &[], loop_depth, env, scope);
+                    self.check_expr_prov(&s.node, s.span, &[], loop_depth, env, scope);
                 }
+                ExprProvenance::default()
             }
-            _ => {}
+            _ => self.simple_expr_prov(expr, env),
         }
     }
 }

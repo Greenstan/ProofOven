@@ -402,7 +402,7 @@ impl CoreV3Lowerer {
                 return Err("unreachable statement after return in inlined function".to_string());
             }
             match &sp.node {
-                Stmt::Sample { pattern, dist } => {
+                Stmt::Sample { pattern, dist, .. } => {
                     let Pattern::Ident(raw) = pattern else {
                         return Err(format!(
                             "sample pattern must be an identifier, found {pattern:?}"

@@ -161,6 +161,22 @@ pub(super) fn lower_pattern_tag(pat: &Pattern) -> CanonExpr {
             callee: format!("__pat_field_{field}"),
             args: vec![CanonExpr::Var(base.clone())],
         },
+        Pattern::Place { root, steps } => {
+            let mut acc = CanonExpr::Var(root.clone());
+            for step in steps {
+                acc = match step {
+                    proofoven_syntax::PlaceStep::Index(index) => CanonExpr::Call {
+                        callee: "__pat_index".to_string(),
+                        args: vec![acc, lower_syntax_expr(&index.node)],
+                    },
+                    proofoven_syntax::PlaceStep::Field(field) => CanonExpr::Call {
+                        callee: format!("__pat_field_{field}"),
+                        args: vec![acc],
+                    },
+                };
+            }
+            acc
+        }
     }
 }
 
@@ -211,6 +227,48 @@ pub(super) fn emit_pattern_assign(
                         rhs,
                     ],
                 },
+            });
+        }
+        Pattern::Place { root, steps } => {
+            let mut containers = Vec::with_capacity(steps.len());
+            let mut lowered_steps = Vec::with_capacity(steps.len());
+            let mut cur = CanonExpr::Var(root.clone());
+            for step in steps {
+                containers.push(cur.clone());
+                match step {
+                    proofoven_syntax::PlaceStep::Index(index) => {
+                        let idx_expr = lower_syntax_expr_with_counter(&index.node, tmp_counter);
+                        cur = CanonExpr::Call {
+                            callee: "$index".to_string(),
+                            args: vec![cur, idx_expr.clone()],
+                        };
+                        lowered_steps.push(Err(idx_expr));
+                    }
+                    proofoven_syntax::PlaceStep::Field(field) => {
+                        cur = CanonExpr::Call {
+                            callee: format!("$field${field}"),
+                            args: vec![cur],
+                        };
+                        lowered_steps.push(Ok(field.clone()));
+                    }
+                }
+            }
+            let mut updated = rhs;
+            for (container, step) in containers.into_iter().zip(lowered_steps.into_iter()).rev() {
+                updated = match step {
+                    Err(idx_expr) => CanonExpr::Call {
+                        callee: "$tbl_upd".to_string(),
+                        args: vec![container, idx_expr, updated],
+                    },
+                    Ok(field) => CanonExpr::Call {
+                        callee: "$field_upd".to_string(),
+                        args: vec![container, CanonExpr::Str(format!("$field${field}")), updated],
+                    },
+                };
+            }
+            out.push(CanonStmt::Assign {
+                var: root.clone(),
+                rhs: updated,
             });
         }
         Pattern::Tuple(pats) => {

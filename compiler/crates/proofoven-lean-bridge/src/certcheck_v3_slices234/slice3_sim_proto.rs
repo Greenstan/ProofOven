@@ -291,7 +291,7 @@ pub(super) fn collect_proto_view_info_ssa(
 ) -> Result<(), String> {
     for sp in body {
         match &sp.node {
-            ProtoStmt::Stmt(Stmt::Sample { pattern, dist }) => {
+            ProtoStmt::Stmt(Stmt::Sample { pattern, dist, .. }) => {
                 let q = extract_z_modulus_strict(&dist.node)?;
                 if let Some(prev_q) = info.modulus {
                     if prev_q != q {
@@ -313,7 +313,7 @@ pub(super) fn collect_proto_view_info_ssa(
             ProtoStmt::PartyBlock { party, body: stmts } => {
                 for st in stmts {
                     match &st.node {
-                        Stmt::Sample { pattern, dist } => {
+                        Stmt::Sample { pattern, dist, .. } => {
                             let q = extract_z_modulus_strict(&dist.node)?;
                             if let Some(prev_q) = info.modulus {
                                 if prev_q != q {

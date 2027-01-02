@@ -1,5 +1,5 @@
 use super::types::{PreparedFn, RustType};
-use proofoven_syntax::{BinOp, Expr, Pattern, Spanned, Stmt, UnaryOp};
+use proofoven_syntax::{BinOp, Expr, Pattern, PlaceStep, Spanned, Stmt, UnaryOp};
 use std::collections::{HashMap, HashSet};
 
 fn collect_mutated_vars_pattern(pat: &Pattern, out: &mut HashSet<String>) {
@@ -7,7 +7,7 @@ fn collect_mutated_vars_pattern(pat: &Pattern, out: &mut HashSet<String>) {
         Pattern::Ident(n) => {
             out.insert(n.clone());
         }
-        Pattern::Index { base, .. } => {
+        Pattern::Index { base, .. } | Pattern::Place { root: base, .. } => {
             out.insert(base.clone());
         }
         Pattern::Tuple(ps) => {
@@ -61,7 +61,9 @@ fn collect_called_fns_expr(expr: &Expr, out: &mut HashSet<String>) {
             collect_called_fns_expr(&base.node, out);
             collect_called_fns_expr(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_called_fns_expr(&base.node, out);
             if let Some(s) = start {
                 collect_called_fns_expr(&s.node, out);
@@ -107,6 +109,12 @@ fn collect_called_fns_stmts(stmts: &[Spanned<Stmt>], out: &mut HashSet<String>) 
             Stmt::Assign { pattern, value, .. } => {
                 if let Pattern::Index { index, .. } = pattern {
                     collect_called_fns_expr(&index.node, out);
+                } else if let Pattern::Place { steps, .. } = pattern {
+                    for step in steps {
+                        if let PlaceStep::Index(index) = step {
+                            collect_called_fns_expr(&index.node, out);
+                        }
+                    }
                 }
                 collect_called_fns_expr(&value.node, out);
             }
@@ -269,7 +277,9 @@ fn expr_uses_param_byte_masked(
             expr_uses_param_byte_masked(&base.node, param_name, masked_params)
                 && expr_uses_param_byte_masked(&index.node, param_name, masked_params)
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             expr_uses_param_byte_masked(&base.node, param_name, masked_params)
                 && start
                     .as_ref()
@@ -318,6 +328,14 @@ fn stmts_use_param_byte_masked(
                 if let Pattern::Index { index, .. } = pattern {
                     if !expr_uses_param_byte_masked(&index.node, param_name, masked_params) {
                         return false;
+                    }
+                } else if let Pattern::Place { steps, .. } = pattern {
+                    for step in steps {
+                        if let PlaceStep::Index(index) = step
+                            && !expr_uses_param_byte_masked(&index.node, param_name, masked_params)
+                        {
+                            return false;
+                        }
                     }
                 }
                 if !expr_uses_param_byte_masked(&value.node, param_name, masked_params) {

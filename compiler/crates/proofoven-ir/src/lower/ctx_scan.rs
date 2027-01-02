@@ -113,7 +113,10 @@ impl LowerCtx {
     pub(super) fn scan_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Assign { pattern, ty, value } => {
-                if matches!(pattern, Pattern::Index { .. } | Pattern::Field { .. }) {
+                if matches!(
+                    pattern,
+                    Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Place { .. }
+                ) {
                     self.add_effect(EffectKey::State);
                 }
                 if let Some(t) = ty {
@@ -306,7 +309,7 @@ impl LowerCtx {
                 self.scan_expr(&base.node);
                 self.scan_expr(&index.node);
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice { base, start, end, .. } => {
                 self.scan_expr(&base.node);
                 if let Some(s) = start {
                     self.scan_expr(&s.node);

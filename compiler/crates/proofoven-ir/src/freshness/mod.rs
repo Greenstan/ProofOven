@@ -6,9 +6,15 @@
 //! the shared per-parameter `ProgramFlowAnalysis` summaries from `flow.rs`.
 
 mod bindings;
+mod call_check;
 mod checker;
 mod consts;
+mod consume;
 mod expr_check;
+mod nonce_schedule;
+mod nonce_schedule_decls;
+mod nonce_schedule_scan;
+mod prov;
 mod sinks;
 mod stmt_check;
 mod types;

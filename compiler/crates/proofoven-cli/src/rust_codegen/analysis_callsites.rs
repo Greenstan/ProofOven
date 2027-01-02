@@ -32,7 +32,9 @@ pub(super) fn collect_reads_expr(expr: &Expr, reads: &mut HashSet<String>) {
             collect_reads_expr(&base.node, reads);
             collect_reads_expr(&index.node, reads);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_reads_expr(&base.node, reads);
             if let Some(s) = start {
                 collect_reads_expr(&s.node, reads);
@@ -203,7 +205,9 @@ pub(super) fn collect_call_sites_expr(
                 call_sites,
             );
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_call_sites_expr(
                 &base.node,
                 var_types,

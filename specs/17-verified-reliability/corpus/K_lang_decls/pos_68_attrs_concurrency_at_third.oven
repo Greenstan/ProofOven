@@ -4,8 +4,12 @@ level L1
 @parallel_sessions(32)
 @concurrent
 @ros_exposed
+protocol ConcAllThird:
+  round 1:
+    A: output 2
+
 @sequential
 @single_session
-protocol ConcAllThird:
+protocol SeqAllThird:
   round 1:
     A: output 2

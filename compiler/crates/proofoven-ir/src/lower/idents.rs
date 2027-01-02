@@ -20,6 +20,9 @@ pub(crate) fn collect_all_top_decls(decls: &[Spanned<TopDecl>]) -> Vec<&Spanned<
             TopDecl::Assumption { games, .. } => {
                 out.extend(collect_all_top_decls(games));
             }
+            TopDecl::Reduction { methods, .. } => {
+                out.extend(collect_all_top_decls(methods));
+            }
             _ => {}
         }
     }
@@ -54,7 +57,7 @@ pub(crate) fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_expr_idents(&base.node, out);
             collect_expr_idents(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             collect_expr_idents(&base.node, out);
             if let Some(s) = start {
                 collect_expr_idents(&s.node, out);
@@ -195,7 +198,9 @@ pub(crate) fn collect_pattern_idents(pat: &Pattern, out: &mut Vec<String>) {
                 collect_pattern_idents(x, out);
             }
         }
-        Pattern::Field { base, .. } | Pattern::Index { base, .. } => out.push(base.clone()),
+        Pattern::Field { base, .. }
+        | Pattern::Index { base, .. }
+        | Pattern::Place { root: base, .. } => out.push(base.clone()),
         Pattern::Wildcard | Pattern::Literal(_) => {}
     }
 }

@@ -1,7 +1,7 @@
 use super::stmt::render_stmt_cryptocode;
 use super::text::{escape_latex_text, render_ident};
 use proofoven_syntax::ast::{
-    BinOp, CallArg, Expr, LambdaBody, Pattern, TypeArg, TypeExpr, UnaryOp,
+    BinOp, CallArg, Expr, LambdaBody, Pattern, PlaceStep, TypeArg, TypeExpr, UnaryOp,
 };
 
 fn render_type_arg(arg: &TypeArg) -> String {
@@ -76,6 +76,20 @@ pub fn render_pattern(pat: &Pattern) -> String {
         }
         Pattern::Field { base, field } => {
             format!(r"{}.\mathsf{{{}}}", render_ident(base), escape_latex_text(field))
+        }
+        Pattern::Place { root, steps } => {
+            let mut out = render_ident(root);
+            for step in steps {
+                match step {
+                    PlaceStep::Index(index) => {
+                        out = format!("{out}_{{{}}}", render_expr(&index.node));
+                    }
+                    PlaceStep::Field(field) => {
+                        out = format!(r"{out}.\mathsf{{{}}}", escape_latex_text(field));
+                    }
+                }
+            }
+            out
         }
         Pattern::Literal(e) => render_expr(&e.node),
         Pattern::Constructor { name, args } => {
@@ -199,7 +213,12 @@ pub fn render_expr(expr: &Expr) -> String {
         Expr::Index { base, index } => {
             format!("{}_{{{}}}", render_expr(&base.node), render_expr(&index.node))
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base,
+            start,
+            end,
+            inclusive,
+        } => {
             let s = start
                 .as_ref()
                 .map(|e| render_expr(&e.node))
@@ -208,7 +227,8 @@ pub fn render_expr(expr: &Expr) -> String {
                 .as_ref()
                 .map(|e| render_expr(&e.node))
                 .unwrap_or_default();
-            format!("{}[{s}..{e}]", render_expr(&base.node))
+            let sep = if *inclusive { "..=" } else { ".." };
+            format!("{}[{s}{sep}{e}]", render_expr(&base.node))
         }
         Expr::Range {
             start,

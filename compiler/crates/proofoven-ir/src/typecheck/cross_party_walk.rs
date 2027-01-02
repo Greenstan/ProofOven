@@ -67,14 +67,9 @@ pub(super) fn check_cross_party_proto_stmts(
                         .or_default()
                         .extend(tx_exprs);
                 }
-                // Record wire tuple arity for `(from, to)`.
+                // Record wire tuple arity in FIFO queue for `(from, to)`.
                 let arity = expr_wire_arity(&msg.node, from, &state.party_tuple_arities);
-                state
-                    .last_wire_arity
-                    .insert((from.clone(), to.clone()), (arity, msg.span));
-                state
-                    .last_wire_to
-                    .insert(to.clone(), (from.clone(), arity, msg.span));
+                state.push_wire_msg(from, to, arity, msg.span);
             }
             ProtoStmt::OnHandler { .. } => {
                 // Reactive handlers have their own event scope.
@@ -110,31 +105,40 @@ pub(super) fn check_cross_party_stmts(
             Stmt::Assign { pattern, value, .. } => {
                 check_party_expr_reads(party, &value.node, value.span, state, lexical_shadow, diags);
                 if let Pattern::Ident(name) = pattern {
-                    if let Expr::Tuple(xs) = &value.node {
+                    let arity = expr_wire_arity(&value.node, party, &state.party_tuple_arities);
+                    if let Some(n) = arity {
                         state
                             .party_tuple_arities
-                            .insert((party.to_string(), name.clone()), xs.len());
+                            .insert((party.to_string(), name.clone()), Some(n));
                     } else {
                         state
                             .party_tuple_arities
-                            .remove(&(party.to_string(), name.clone()));
+                            .insert((party.to_string(), name.clone()), None);
                     }
                 }
+                check_party_pattern_reads(party, pattern, s.span, state, lexical_shadow, diags);
                 let mut bound = Vec::new();
                 collect_pattern_idents(pattern, &mut bound);
                 for v in bound {
                     state.record_party_def(party, v, s.span);
                 }
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 check_party_expr_reads(party, &dist.node, dist.span, state, lexical_shadow, diags);
+                check_party_pattern_reads(party, pattern, s.span, state, lexical_shadow, diags);
                 let mut bound = Vec::new();
                 collect_pattern_idents(pattern, &mut bound);
                 for v in bound {
+                    state.party_tuple_arities.remove(&(party.to_string(), v.clone()));
                     state.record_party_def(party, v, s.span);
                 }
             }
-            Stmt::Recv { pattern, source, from_recv } => {
+            Stmt::Recv {
+                pattern,
+                source,
+                from_recv,
+                ..
+            } => {
                 if !from_recv {
                     check_party_expr_reads(
                         party,
@@ -145,26 +149,20 @@ pub(super) fn check_cross_party_stmts(
                         diags,
                     );
                 } else {
-                    // Explicit `recv`: validate tuple destructuring arity against the last wire send.
+                    // Explicit `recv`: dequeue from FIFO wire queue and validate tuple destructuring
+                    // arity only when the sent arity is statically known (`Some(n)`).
                     let recv_arity = match pattern {
                         Pattern::Tuple(pats) => pats.len(),
                         _ => 1,
                     };
+                    let sender_name = match &source.node {
+                        Expr::Ident(id) => Some(id.as_str()),
+                        Expr::Str(s) => Some(s.as_str()),
+                        _ => None,
+                    };
+                    let matched_wire = state.pop_wire_msg(party, sender_name);
                     if recv_arity > 1 {
-                        let sender_name = match &source.node {
-                            Expr::Ident(id) => Some(id.as_str()),
-                            Expr::Str(s) => Some(s.as_str()),
-                            _ => None,
-                        };
-                        let matched_wire = sender_name
-                            .and_then(|src| {
-                                state
-                                    .last_wire_arity
-                                    .get(&(src.to_string(), party.to_string()))
-                                    .map(|(arity, sp)| (src.to_string(), *arity, *sp))
-                            })
-                            .or_else(|| state.last_wire_to.get(party).cloned());
-                        if let Some((from_party, sent_arity, _)) = matched_wire {
+                        if let Some((from_party, Some(sent_arity), _)) = matched_wire {
                             if sent_arity != recv_arity {
                                 diags.push(
                                     DiagnosticEnvelope::error(
@@ -185,9 +183,11 @@ pub(super) fn check_cross_party_stmts(
                         }
                     }
                 }
+                check_party_pattern_reads(party, pattern, s.span, state, lexical_shadow, diags);
                 let mut bound = Vec::new();
                 collect_pattern_idents(pattern, &mut bound);
                 for v in bound {
+                    state.party_tuple_arities.remove(&(party.to_string(), v.clone()));
                     state.record_party_def(party, v, s.span);
                 }
             }
@@ -209,12 +209,7 @@ pub(super) fn check_cross_party_stmts(
                         .extend(tx_exprs);
                 }
                 let arity = expr_wire_arity(&msg.node, party, &state.party_tuple_arities);
-                state
-                    .last_wire_arity
-                    .insert((party.to_string(), to.clone()), (arity, msg.span));
-                state
-                    .last_wire_to
-                    .insert(to.clone(), (party.to_string(), arity, msg.span));
+                state.push_wire_msg(party, to, arity, msg.span);
             }
             Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
                 check_party_expr_reads(party, &cond.node, cond.span, state, lexical_shadow, diags);
@@ -231,6 +226,26 @@ pub(super) fn check_cross_party_stmts(
             Stmt::Print(es) | Stmt::Log(es) => {
                 for e in es {
                     check_party_expr_reads(party, &e.node, e.span, state, lexical_shadow, diags);
+                }
+            }
+            Stmt::Leak(args) | Stmt::Plot { args } => {
+                for a in args {
+                    check_party_expr_reads(party, &a.value.node, a.value.span, state, lexical_shadow, diags);
+                }
+            }
+            Stmt::StepRound { round } => {
+                check_party_expr_reads(party, &round.node, round.span, state, lexical_shadow, diags);
+            }
+            Stmt::Time { expr, iters, .. } => {
+                check_party_expr_reads(party, &expr.node, expr.span, state, lexical_shadow, diags);
+                if let Some(it) = iters {
+                    check_party_expr_reads(party, &it.node, it.span, state, lexical_shadow, diags);
+                }
+            }
+            Stmt::BigO { target, vary } => {
+                check_party_expr_reads(party, &target.node, target.span, state, lexical_shadow, diags);
+                for (_, v) in vary {
+                    check_party_expr_reads(party, &v.node, v.span, state, lexical_shadow, diags);
                 }
             }
             Stmt::If { cond, then_branch, else_branch } => {
@@ -278,6 +293,46 @@ pub(super) fn check_cross_party_stmts(
             }
             _ => {}
         }
+    }
+}
+
+fn check_party_pattern_reads(
+    party: &str,
+    pattern: &Pattern,
+    span: Span,
+    state: &mut CrossPartyState,
+    lexical_shadow: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    match pattern {
+        Pattern::Place { root, steps } => {
+            check_party_expr_reads(
+                party,
+                &Expr::Ident(root.clone()),
+                span,
+                state,
+                lexical_shadow,
+                diags,
+            );
+            for step in steps {
+                if let PlaceStep::Index(index) = step {
+                    check_party_expr_reads(
+                        party,
+                        &index.node,
+                        index.span,
+                        state,
+                        lexical_shadow,
+                        diags,
+                    );
+                }
+            }
+        }
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                check_party_pattern_reads(party, p, span, state, lexical_shadow, diags);
+            }
+        }
+        _ => {}
     }
 }
 

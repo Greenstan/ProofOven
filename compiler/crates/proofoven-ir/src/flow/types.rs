@@ -23,6 +23,14 @@ pub struct ParamFlow {
     pub used_in_mask: bool,
     /// Is the parameter consumed in a resolved nonce/IV slot (or a callee nonce parameter)?
     pub used_as_nonce: bool,
+    /// Number of sequential mask consumptions (saturating at 2 for multi-use detection).
+    pub mask_use_count: u8,
+    /// Number of sequential nonce consumptions (saturating at 2 for multi-use detection).
+    pub nonce_use_count: u8,
+    /// Constant container element indices consumed as mask (`None` = whole param / unknown index).
+    pub mask_elem_uses: BTreeMap<Option<i64>, u8>,
+    /// Constant container element indices consumed as nonce (`None` = whole param / unknown index).
+    pub nonce_elem_uses: BTreeMap<Option<i64>, u8>,
     /// Explicit `@roles(pad=...)` / `@roles(key=...)` / `@roles(nonce=...)` override.
     pub policy_override: Option<ParamPolicy>,
     /// Human-readable sink chain, e.g. `xor_bytes at line 8` or `MyPad.encrypt -> xor_bytes`.
@@ -69,6 +77,12 @@ pub struct FunctionFlowSummary {
     pub role: CallableRole,
     /// Parameter index carrying the plaintext/ciphertext data input, when identifiable.
     pub data_param: Option<usize>,
+    /// True for summaries originating from the embedded stdlib `.oven` files.
+    pub is_stdlib: bool,
+    /// Sorted parameter indices returned directly as a flat alias.
+    pub return_param_aliases: Vec<usize>,
+    /// Per-element sorted parameter aliases for returned tuple/list values.
+    pub return_tuple_aliases: Vec<Vec<usize>>,
 }
 
 impl FunctionFlowSummary {
@@ -113,14 +127,14 @@ impl ProgramFlowAnalysis {
     pub fn new(ast: &SourceFile) -> Self {
         let base = embedded_stdlib_summaries();
         let mut user_defs_by_name: BTreeMap<String, CallableDef<'_>> = BTreeMap::new();
-        collect_decl_defs(&ast.items, &[], &mut user_defs_by_name);
+        collect_decl_defs(&ast.items, &[], false, &mut user_defs_by_name);
         let user_defs: Vec<CallableDef<'_>> = user_defs_by_name.into_values().collect();
         let summaries = if user_defs.is_empty() {
             base.clone()
         } else if user_defs.iter().any(|d| base.contains_key(&d.qualified)) {
             let mut by_name: BTreeMap<String, CallableDef<'_>> = BTreeMap::new();
             for embedded in embedded_stdlib_asts() {
-                collect_decl_defs(&embedded.items, &[], &mut by_name);
+                collect_decl_defs(&embedded.items, &[], true, &mut by_name);
             }
             // Redefinitions that are identical to the embedded callable (same scope, params,
             // roles and body, spans included) change nothing, e.g. when a stdlib module is
@@ -211,10 +225,43 @@ pub(super) struct FlowVal {
     /// Parameters syntactically/arithmetically reaching this value as a mask operand
     /// (cleared across opaque cryptographic primitive calls).
     pub(super) mask_params: BTreeSet<usize>,
+    /// Parameters whose mask produced this ciphertext value (for single-helper roundtrip
+    /// decryption detection without inflating `mask_use_count`).
+    pub(super) ct_params: BTreeSet<usize>,
+    /// Parameter indices flowing verbatim (untransformed alias) into this value.
+    pub(super) alias_params: BTreeSet<usize>,
+    /// Per-element verbatim parameter aliases when this value is a tuple/list literal.
+    pub(super) tuple_alias_params: Vec<BTreeSet<usize>>,
+    /// Single-parameter container element access (`xs[0]` / `t.0`), `None` index if dynamic.
+    pub(super) elem_access: Option<(usize, Option<i64>)>,
+}
+
+pub(super) fn merge_tuple_alias_sets(
+    dst: &mut Vec<BTreeSet<usize>>,
+    src: &[BTreeSet<usize>],
+) {
+    if src.is_empty() {
+        return;
+    }
+    if dst.len() < src.len() {
+        dst.resize_with(src.len(), BTreeSet::new);
+    }
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        d.extend(s.iter().copied());
+    }
+}
+
+pub(super) fn merge_elem_uses(dst: &mut BTreeMap<Option<i64>, u8>, src: &BTreeMap<Option<i64>, u8>) {
+    for (&k, &v) in src {
+        let entry = dst.entry(k).or_insert(0);
+        *entry = (*entry).max(v).min(2);
+    }
 }
 
 impl FlowVal {
     pub(super) fn union(&self, other: &FlowVal) -> FlowVal {
+        let mut tuple_alias_params = self.tuple_alias_params.clone();
+        merge_tuple_alias_sets(&mut tuple_alias_params, &other.tuple_alias_params);
         FlowVal {
             random: self.random || other.random,
             params: self
@@ -227,22 +274,56 @@ impl FlowVal {
                 .union(&other.mask_params)
                 .copied()
                 .collect::<BTreeSet<_>>(),
+            ct_params: self
+                .ct_params
+                .union(&other.ct_params)
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            alias_params: self
+                .alias_params
+                .union(&other.alias_params)
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            tuple_alias_params,
+            elem_access: if self.elem_access == other.elem_access {
+                self.elem_access
+            } else {
+                None
+            },
         }
     }
     pub(super) fn union_assign(&mut self, other: &FlowVal) {
         self.random |= other.random;
         self.params.extend(other.params.iter().copied());
         self.mask_params.extend(other.mask_params.iter().copied());
+        self.ct_params.extend(other.ct_params.iter().copied());
+        self.alias_params.extend(other.alias_params.iter().copied());
+        merge_tuple_alias_sets(&mut self.tuple_alias_params, &other.tuple_alias_params);
+        if self.elem_access != other.elem_access {
+            self.elem_access = None;
+        }
     }
     pub(super) fn from_param(idx: usize) -> Self {
         let mut params = BTreeSet::new();
         params.insert(idx);
         let mut mask_params = BTreeSet::new();
         mask_params.insert(idx);
+        let mut alias_params = BTreeSet::new();
+        alias_params.insert(idx);
         FlowVal {
             random: false,
             params,
             mask_params,
+            ct_params: BTreeSet::new(),
+            alias_params,
+            tuple_alias_params: Vec::new(),
+            elem_access: None,
         }
+    }
+    pub(super) fn without_aliases(mut self) -> Self {
+        self.alias_params.clear();
+        self.tuple_alias_params.clear();
+        self.elem_access = None;
+        self
     }
 }

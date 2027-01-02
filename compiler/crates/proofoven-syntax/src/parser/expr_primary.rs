@@ -121,7 +121,10 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(ref s) if s == "Pr" && matches!(self.peek_at(1).kind, TokenKind::LBracket) => {
                 self.advance(); // 'Pr'
                 self.advance(); // '['
+                let prev_braced = self.in_braced_block;
+                self.in_braced_block = false;
                 let inner = self.parse_expr();
+                self.in_braced_block = prev_braced;
                 let end = self
                     .expect(TokenKind::RBracket, "']'")
                     .map(|t| t.span)
@@ -142,6 +145,7 @@ impl<'a> Parser<'a> {
                                 default: None,
                                 is_secparam: false,
                                 is_const: false,
+                                attrs: Vec::new(),
                             }],
                             body,
                         },
@@ -157,6 +161,8 @@ impl<'a> Parser<'a> {
                 } else {
                     self.advance(); // '('
                     let prev_comp = self.stop_before_comp_close.take();
+                    let prev_braced = self.in_braced_block;
+                    self.in_braced_block = false;
                     let out = if self.check(&TokenKind::RParen) {
                         let end = self.advance().span;
                         Spanned::new(Expr::Tuple(Vec::new()), tok.span.merge(end))
@@ -164,7 +170,10 @@ impl<'a> Parser<'a> {
                         let first = self.parse_expr();
                         if self.eat(&TokenKind::Comma).is_some() {
                             let mut elems = vec![first];
-                            while !self.check(&TokenKind::RParen) && !self.is_eof() {
+                            while !self.check(&TokenKind::RParen)
+                                && !self.is_eof()
+                                && !self.nesting_limit_hit
+                            {
                                 elems.push(self.parse_expr());
                                 if self.eat(&TokenKind::Comma).is_none() {
                                     break;
@@ -183,6 +192,7 @@ impl<'a> Parser<'a> {
                             Spanned::new(first.node, tok.span.merge(end))
                         }
                     };
+                    self.in_braced_block = prev_braced;
                     self.stop_before_comp_close = prev_comp;
                     out
                 }
@@ -237,7 +247,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn parse_int_expr(raw: &str, radix: u32) -> Expr {
+pub(super) fn parse_int_expr(raw: &str, radix: u32) -> Expr {
     let digits = raw
         .strip_prefix("0x")
         .or_else(|| raw.strip_prefix("0X"))

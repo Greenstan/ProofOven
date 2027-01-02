@@ -9,7 +9,7 @@ impl<'a> Parser<'a> {
             if self.nesting_limit_hit {
                 break;
             }
-            if self.in_braced_block && self.peek().span.line > expr.span.line {
+            if self.in_braced_block && self.peek().span.line > self.prev_span().line {
                 break;
             }
             match self.peek().kind {
@@ -66,133 +66,7 @@ impl<'a> Parser<'a> {
                     if self.looks_like_named_attr_bracket() {
                         break;
                     }
-                    self.advance();
-                    let prev_comp = self.stop_before_comp_close.take();
-                    if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
-                        self.advance();
-                        let end_idx = if self.check(&TokenKind::RBracket) {
-                            None
-                        } else {
-                            Some(Box::new(self.parse_expr_bp(8)))
-                        };
-                        let close = self
-                            .expect(TokenKind::RBracket, "']'")
-                            .map(|t| t.span)
-                            .unwrap_or_else(|| self.prev_span());
-                        let span = expr.span.merge(close);
-                        expr = Spanned::new(
-                            Expr::Slice {
-                                base: Box::new(expr),
-                                start: None,
-                                end: end_idx,
-                            },
-                            span,
-                        );
-                    } else {
-                        let first = self.parse_expr_bp(8);
-                        if matches!(self.peek().kind, TokenKind::Colon) {
-                            // EVL-10: explicit bit-range syntax `a[i : w]` (start bit i, width w bits).
-                            self.advance();
-                            let width = self.parse_expr_bp(8);
-                            let close = self
-                                .expect(TokenKind::RBracket, "']'")
-                                .map(|t| t.span)
-                                .unwrap_or_else(|| self.prev_span());
-                            let span = expr.span.merge(close);
-                            let name_span = Span::new(span.start, span.start + 11, span.line, span.col);
-                            expr = Spanned::new(
-                                Expr::Call {
-                                    callee: Box::new(Spanned::new(
-                                        Expr::Ident("__bit_slice".to_string()),
-                                        name_span,
-                                    )),
-                                    using: Vec::new(),
-                                    args: vec![
-                                        CallArg {
-                                            name: None,
-                                            value: expr,
-                                        },
-                                        CallArg {
-                                            name: None,
-                                            value: first,
-                                        },
-                                        CallArg {
-                                            name: None,
-                                            value: width,
-                                        },
-                                    ],
-                                },
-                                span,
-                            );
-                        } else if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
-                            self.advance();
-                            let end_idx = if self.check(&TokenKind::RBracket) {
-                                None
-                            } else {
-                                Some(Box::new(self.parse_expr_bp(8)))
-                            };
-                            let close = self
-                                .expect(TokenKind::RBracket, "']'")
-                                .map(|t| t.span)
-                                .unwrap_or_else(|| self.prev_span());
-                            let span = expr.span.merge(close);
-                            expr = Spanned::new(
-                                Expr::Slice {
-                                    base: Box::new(expr),
-                                    start: Some(Box::new(first)),
-                                    end: end_idx,
-                                },
-                                span,
-                            );
-                        } else if let Expr::Bits { raw, width: Some(w) } = &first.node {
-                            // EVL-10: no-space `a[0:8]` was lexed/parsed as a width-8
-                            // bit literal starting at 0; interpret it as the explicit
-                            // bit-range `a[0 : 8]` (start bit 0, width 8).
-                            let start = Spanned::new(
-                                Expr::Bits {
-                                    raw: raw.clone(),
-                                    width: None,
-                                },
-                                first.span,
-                            );
-                            let width_expr = Spanned::new(Expr::Int(*w as i128), first.span);
-                            let close = self
-                                .expect(TokenKind::RBracket, "']'")
-                                .map(|t| t.span)
-                                .unwrap_or_else(|| self.prev_span());
-                            let span = expr.span.merge(close);
-                            let name_span = Span::new(span.start, span.start + 11, span.line, span.col);
-                            expr = Spanned::new(
-                                Expr::Call {
-                                    callee: Box::new(Spanned::new(
-                                        Expr::Ident("__bit_slice".to_string()),
-                                        name_span,
-                                    )),
-                                    using: Vec::new(),
-                                    args: vec![
-                                        CallArg { name: None, value: expr },
-                                        CallArg { name: None, value: start },
-                                        CallArg { name: None, value: width_expr },
-                                    ],
-                                },
-                                span,
-                            );
-                        } else {
-                            let close = self
-                                .expect(TokenKind::RBracket, "']'")
-                                .map(|t| t.span)
-                                .unwrap_or_else(|| self.prev_span());
-                            let span = expr.span.merge(close);
-                            expr = Spanned::new(
-                                Expr::Index {
-                                    base: Box::new(expr),
-                                    index: Box::new(first),
-                                },
-                                span,
-                            );
-                        }
-                    }
-                    self.stop_before_comp_close = prev_comp;
+                    expr = self.parse_bracket_postfix(expr);
                 }
                 TokenKind::Dot => {
                     self.advance();
@@ -221,8 +95,10 @@ impl<'a> Parser<'a> {
                         && matches!(self.peek_at(2).kind, TokenKind::Colon) =>
                 {
                     self.advance(); // '{'
+                    let prev_braced = self.in_braced_block;
+                    self.in_braced_block = false;
                     let mut args = Vec::new();
-                    while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                    while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                         if let Some(field) = self.eat_field_name() {
                             self.expect(TokenKind::Colon, "':'");
                             let value = self.parse_expr();
@@ -237,6 +113,7 @@ impl<'a> Parser<'a> {
                             break;
                         }
                     }
+                    self.in_braced_block = prev_braced;
                     let close = self
                         .expect(TokenKind::RBrace, "'}'")
                         .map(|t| t.span)
@@ -290,8 +167,132 @@ impl<'a> Parser<'a> {
         !is_bit_width
     }
 
+    fn has_top_level_slice_or_bit_colon(&self) -> bool {
+        let mut depth = 0usize;
+        let mut i = 0usize;
+        while self.pos + i < self.tokens.len() {
+            match &self.peek_at(i).kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                TokenKind::DotDot | TokenKind::DotDotEq | TokenKind::Colon if depth == 0 => {
+                    return true;
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
+    fn make_bit_slice(&mut self, base: Spanned<Expr>, start: Spanned<Expr>, width: Spanned<Expr>) -> Spanned<Expr> {
+        let close = self
+            .expect(TokenKind::RBracket, "']'")
+            .map(|t| t.span)
+            .unwrap_or_else(|| self.prev_span());
+        let span = base.span.merge(close);
+        let name_span = Span::new(span.start, span.start + 11, span.line, span.col);
+        Spanned::new(
+            Expr::Call {
+                callee: Box::new(Spanned::new(Expr::Ident("__bit_slice".to_string()), name_span)),
+                using: Vec::new(),
+                args: vec![
+                    CallArg { name: None, value: base },
+                    CallArg { name: None, value: start },
+                    CallArg { name: None, value: width },
+                ],
+            },
+            span,
+        )
+    }
+
+    fn parse_bracket_postfix(&mut self, expr: Spanned<Expr>) -> Spanned<Expr> {
+        self.advance(); // '['
+        let prev_comp = self.stop_before_comp_close.take();
+        let prev_braced = self.in_braced_block;
+        self.in_braced_block = false;
+        let out = if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+            let op_tok = self.advance();
+            let inclusive = matches!(op_tok.kind, TokenKind::DotDotEq);
+            let end = if self.check(&TokenKind::RBracket) {
+                None
+            } else {
+                Some(Box::new(self.parse_expr_bp(8)))
+            };
+            let close = self
+                .expect(TokenKind::RBracket, "']'")
+                .map(|t| t.span)
+                .unwrap_or_else(|| self.prev_span());
+            Spanned::new(
+                Expr::Slice { base: Box::new(expr.clone()), start: None, end, inclusive },
+                expr.span.merge(close),
+            )
+        } else {
+            // Preserve `m[(0x3:4)]` as index lookup (DEEP-SYN-11) and allow `m[x < y]` (AUD-SYN-71).
+            let first_is_paren = self.check(&TokenKind::LParen);
+            let first_bp = if self.has_top_level_slice_or_bit_colon() { 8 } else { 0 };
+            let first = self.parse_expr_bp(first_bp);
+            if matches!(self.peek().kind, TokenKind::Colon) {
+                self.advance();
+                let width = self.parse_expr_bp(8);
+                self.make_bit_slice(expr, first, width)
+            } else if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                let op_tok = self.advance();
+                let inclusive = matches!(op_tok.kind, TokenKind::DotDotEq);
+                let end = if self.check(&TokenKind::RBracket) {
+                    None
+                } else {
+                    Some(Box::new(self.parse_expr_bp(8)))
+                };
+                let close = self
+                    .expect(TokenKind::RBracket, "']'")
+                    .map(|t| t.span)
+                    .unwrap_or_else(|| self.prev_span());
+                Spanned::new(
+                    Expr::Slice {
+                        base: Box::new(expr.clone()),
+                        start: Some(Box::new(first)),
+                        end,
+                        inclusive,
+                    },
+                    expr.span.merge(close),
+                )
+            } else if !first_is_paren {
+                if let Expr::Bits { raw, width: Some(w) } = &first.node {
+                    let start = Spanned::new(Expr::Bits { raw: raw.clone(), width: None }, first.span);
+                    let width_expr = Spanned::new(Expr::Int(*w as i128), first.span);
+                    self.make_bit_slice(expr, start, width_expr)
+                } else {
+                    let close = self
+                        .expect(TokenKind::RBracket, "']'")
+                        .map(|t| t.span)
+                        .unwrap_or_else(|| self.prev_span());
+                    let span = expr.span.merge(close);
+                    Spanned::new(Expr::Index { base: Box::new(expr), index: Box::new(first) }, span)
+                }
+            } else {
+                let close = self
+                    .expect(TokenKind::RBracket, "']'")
+                    .map(|t| t.span)
+                    .unwrap_or_else(|| self.prev_span());
+                let span = expr.span.merge(close);
+                Spanned::new(Expr::Index { base: Box::new(expr), index: Box::new(first) }, span)
+            }
+        };
+        self.in_braced_block = prev_braced;
+        self.stop_before_comp_close = prev_comp;
+        out
+    }
+
     pub(super) fn parse_call_args_inner(&mut self) -> (Vec<(String, Spanned<Expr>)>, Vec<CallArg>) {
         let prev_comp = self.stop_before_comp_close.take();
+        let prev_braced = self.in_braced_block;
+        self.in_braced_block = false;
         let mut using = Vec::new();
         let mut args = Vec::new();
 
@@ -340,7 +341,7 @@ impl<'a> Parser<'a> {
         }
 
         let mut seen_named: Vec<String> = Vec::new();
-        while !self.check(&TokenKind::RParen) && !self.is_eof() {
+        while !self.check(&TokenKind::RParen) && !self.is_eof() && !self.nesting_limit_hit {
             let arg_start = self.peek().span;
             let arg = self.parse_single_call_arg();
             if let Some(ref name) = arg.name {
@@ -359,12 +360,14 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        self.in_braced_block = prev_braced;
         self.stop_before_comp_close = prev_comp;
         (using, args)
     }
 
     pub(super) fn parse_single_call_arg(&mut self) -> CallArg {
-        if self.check_kw("using") {
+        // Only treat `using` as an override clause when followed by `<ident> =` (AUD-SYN-03).
+        if self.check_kw("using") && self.is_ident_at(1) && matches!(self.peek_at(2).kind, TokenKind::Eq) {
             let tok = self.peek().clone();
             self.error_at(
                 tok.span,

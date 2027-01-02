@@ -1,5 +1,5 @@
 use super::literals::hex_nibble;
-use super::scan::Lexer;
+use super::scan::{DelimiterKind, Lexer};
 use super::token::{Token, TokenKind};
 use crate::ast::{ParseError, Span};
 
@@ -306,6 +306,43 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn is_colon_separator_context(
+        &self,
+        prev_kind: Option<&TokenKind>,
+        wend: usize,
+        radix: u32,
+    ) -> bool {
+        let Some(delim) = self.delim_stack.last() else {
+            return false;
+        };
+        let next = self.next_non_ws_byte(wend);
+        let is_sep_op = |b: u8| {
+            matches!(b, b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'<' | b'>')
+        };
+        match delim {
+            DelimiterKind::PostfixBracket => {
+                matches!(prev_kind, Some(TokenKind::LBracket))
+                    && next.is_some_and(|b| b == b']' || (radix == 10 && is_sep_op(b)))
+            }
+            DelimiterKind::Brace => {
+                matches!(prev_kind, Some(TokenKind::LBrace | TokenKind::Comma))
+                    && next.is_some_and(|b| matches!(b, b',' | b'}') || is_sep_op(b))
+            }
+            DelimiterKind::Paren | DelimiterKind::ListBracket => false,
+        }
+    }
+
+    fn next_non_ws_byte(&self, mut idx: usize) -> Option<u8> {
+        while let Some(&b) = self.bytes.get(idx) {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                idx += 1;
+            } else {
+                return Some(b);
+            }
+        }
+        None
+    }
+
     fn check_bit_width_suffix(
         &mut self,
         lit_start: usize,
@@ -318,7 +355,9 @@ impl<'a> Lexer<'a> {
         if self.bytes.get(self.pos) != Some(&b':') {
             return;
         }
-        let wstart = self.pos + 1;
+        let Some(wstart) = self.pos.checked_add(1) else {
+            return;
+        };
         let Some(&first) = self.bytes.get(wstart) else {
             return;
         };
@@ -328,7 +367,7 @@ impl<'a> Lexer<'a> {
         // Do not misinterpret map entries like `0x03:0x04` or `1:0b10` as width suffixes.
         if first == b'0'
             && matches!(
-                self.bytes.get(wstart + 1),
+                wstart.checked_add(1).and_then(|i| self.bytes.get(i)),
                 Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
             )
         {
@@ -342,11 +381,25 @@ impl<'a> Lexer<'a> {
         }
         // Do not misinterpret floats after `:` (e.g. `1:2.5`).
         if self.bytes.get(wend) == Some(&b'.')
-            && self.bytes.get(wend + 1).is_some_and(|b| b.is_ascii_digit())
+            && wend
+                .checked_add(1)
+                .and_then(|i| self.bytes.get(i))
+                .is_some_and(|b| b.is_ascii_digit())
         {
             return;
         }
-        let width_slice = &self.src[wstart..wend];
+        // Do not misinterpret no-space bit-slices (`x[16:4]`, `x[8:0]`) or map entries
+        // (`{ 256:8, 1:0 }`) as fixed-width bit literals.
+        let prev_kind = self
+            .tokens
+            .len()
+            .checked_sub(2)
+            .and_then(|idx| self.tokens.get(idx))
+            .map(|t| &t.kind);
+        if self.is_colon_separator_context(prev_kind, wend, radix) {
+            return;
+        }
+        let width_slice = self.src.get(wstart..wend).unwrap_or("");
         if width_slice.ends_with('_') {
             // Will be diagnosed as trailing underscore when lexing the width token.
             return;

@@ -284,14 +284,21 @@ pub(super) fn expr_entropy_val(
                 list_elems: None,
             })
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base,
+            start,
+            end,
+            inclusive,
+        } => {
             let base_ev = expr_entropy_val(&base.node, entropy, env, aliases, fn_defs, depth)?;
             let lo = match start {
                 Some(s) => eval_expr_numeric(&s.node, env),
                 None => Some(0.0),
             };
             let hi = match end {
-                Some(e) => eval_expr_numeric(&e.node, env),
+                Some(e) => {
+                    eval_expr_numeric(&e.node, env).map(|v| if *inclusive { v + 1.0 } else { v })
+                }
                 None => base_ev.max_width.map(|w| w / 8.0),
             };
             if let (Some(lo_v), Some(hi_v)) = (lo, hi)

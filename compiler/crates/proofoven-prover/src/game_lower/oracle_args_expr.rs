@@ -266,7 +266,9 @@ pub(super) fn collect_oracle_call_args_expr(
                 all_const,
             );
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_oracle_call_args_expr(
                 &base.node,
                 oracle_param,

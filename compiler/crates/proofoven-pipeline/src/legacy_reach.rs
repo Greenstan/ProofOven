@@ -110,7 +110,9 @@ fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_called_fn_names_expr(&base.node, out);
             collect_called_fn_names_expr(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             collect_called_fn_names_expr(&base.node, out);
             if let Some(s) = start {
                 collect_called_fn_names_expr(&s.node, out);

@@ -68,12 +68,13 @@ pub(super) fn strip_top_decls(decls: &mut Vec<Spanned<TopDecl>>) -> usize {
                 count += strip_stmts(body);
                 count += strip_top_decls(games);
             }
-            TopDecl::Reduction { attrs, assumption, body, .. } => {
+            TopDecl::Reduction { attrs, assumption, body, methods, .. } => {
                 count += strip_attrs(attrs);
                 if let Some(a) = assumption {
                     count += strip_expr_nested(&mut a.node);
                 }
                 count += strip_stmts(body);
+                count += strip_top_decls(methods);
             }
             TopDecl::Functionality { attrs, body, .. }
             | TopDecl::Protocol { attrs, body, .. } => {
@@ -172,7 +173,12 @@ fn strip_game_patches(patches: &mut Vec<Spanned<GamePatch>>) -> usize {
                 continue;
             }
             GamePatch::Stmt(s) => count += strip_stmt_nested(s),
-            GamePatch::OnHandler { body, .. } => count += strip_stmts(body),
+            GamePatch::OnHandler { guard, body, .. } => {
+                if let Some(g) = guard {
+                    count += strip_expr_nested(&mut g.node);
+                }
+                count += strip_stmts(body);
+            }
             GamePatch::Replace { target, replacement } => {
                 count += strip_expr_nested(&mut target.node);
                 count += strip_expr_nested(&mut replacement.node);
@@ -335,7 +341,7 @@ fn strip_expr_nested(expr: &mut Expr) -> usize {
             count += strip_expr_nested(&mut base.node);
             count += strip_expr_nested(&mut index.node);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             count += strip_expr_nested(&mut base.node);
             if let Some(s) = start.as_mut() {
                 count += strip_expr_nested(&mut s.node);

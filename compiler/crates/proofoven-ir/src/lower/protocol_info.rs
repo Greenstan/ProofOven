@@ -3,7 +3,7 @@ use proofoven_syntax::*;
 use crate::types::OnHealHookIr;
 
 use super::ast_helpers::{
-    callee_base_name, callee_base_name_of_call, expr_contains_verify_call, format_expr, push_unique,
+    callee_base_name_of_call, expr_contains_verify_call, format_expr, push_unique,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -113,25 +113,13 @@ pub fn stmts_refresh_state(stmts: &[Spanned<Stmt>]) -> bool {
 fn stmt_refreshes_state(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Sample { .. } => true,
-        Stmt::Assign { pattern, value, .. } => {
-            if expr_has_fresh_randomness_or_refresh(&value.node) {
-                return true;
-            }
-            match pattern {
-                Pattern::Wildcard => false,
-                Pattern::Ident(lhs) => {
-                    // Self-assignment `x = x` is a no-op; any other assignment updates state.
-                    !matches!(&value.node, Expr::Ident(rhs) if rhs == lhs)
-                }
-                _ => true,
-            }
-        }
+        Stmt::Assign { value, .. } => expr_has_fresh_randomness(&value.node),
         Stmt::Expr(e) | Stmt::Output(e) | Stmt::Yield(e) => {
-            expr_has_fresh_randomness_or_refresh(&e.node)
+            expr_has_fresh_randomness(&e.node)
         }
-        Stmt::Return(Some(e)) => expr_has_fresh_randomness_or_refresh(&e.node),
+        Stmt::Return(Some(e)) => expr_has_fresh_randomness(&e.node),
         Stmt::Send { msg, .. } | Stmt::Deliver { msg, .. } => {
-            expr_has_fresh_randomness_or_refresh(&msg.node)
+            expr_has_fresh_randomness(&msg.node)
         }
         Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
             stmts_refresh_state(body)
@@ -145,43 +133,23 @@ fn stmt_refreshes_state(stmt: &Stmt) -> bool {
     }
 }
 
-fn expr_has_fresh_randomness_or_refresh(expr: &Expr) -> bool {
+fn expr_has_fresh_randomness(expr: &Expr) -> bool {
     match expr {
         Expr::InlineSample(_) => true,
-        Expr::Call { callee, args, .. } => {
-            if let Some(name) = callee_base_name(&callee.node) {
-                let low = name.to_lowercase();
-                if low.contains("reshar")
-                    || low.contains("refresh")
-                    || low.contains("rekey")
-                    || low.contains("rotate")
-                    || low.contains("rerand")
-                    || low.contains("renew")
-                    || low.contains("update_key")
-                    || low.contains("update_share")
-                {
-                    return true;
-                }
-            }
-            args.iter()
-                .any(|a| expr_has_fresh_randomness_or_refresh(&a.value.node))
-        }
-        Expr::Unary { expr, .. } => expr_has_fresh_randomness_or_refresh(&expr.node),
+        Expr::Call { args, .. } => args.iter().any(|a| expr_has_fresh_randomness(&a.value.node)),
+        Expr::Unary { expr, .. } => expr_has_fresh_randomness(&expr.node),
         Expr::Binary { lhs, rhs, .. } => {
-            expr_has_fresh_randomness_or_refresh(&lhs.node)
-                || expr_has_fresh_randomness_or_refresh(&rhs.node)
+            expr_has_fresh_randomness(&lhs.node) || expr_has_fresh_randomness(&rhs.node)
         }
         Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
-            xs.iter().any(|x| expr_has_fresh_randomness_or_refresh(&x.node))
+            xs.iter().any(|x| expr_has_fresh_randomness(&x.node))
         }
         Expr::IfExpr { cond, then_expr, else_expr } => {
-            expr_has_fresh_randomness_or_refresh(&cond.node)
-                || expr_has_fresh_randomness_or_refresh(&then_expr.node)
-                || expr_has_fresh_randomness_or_refresh(&else_expr.node)
+            expr_has_fresh_randomness(&cond.node)
+                || expr_has_fresh_randomness(&then_expr.node)
+                || expr_has_fresh_randomness(&else_expr.node)
         }
-        Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
-            expr_has_fresh_randomness_or_refresh(&e.node)
-        }
+        Expr::Lambda { body: LambdaBody::Expr(e), .. } => expr_has_fresh_randomness(&e.node),
         Expr::Lambda { body: LambdaBody::Block(stmts), .. } => stmts_refresh_state(stmts),
         _ => false,
     }
@@ -210,11 +178,6 @@ fn collect_single_stmt_proto_info(
         Stmt::Verify { cond, abort_msg } => {
             *has_verify = true;
             if is_replay_guard_cond(&cond.node, abort_msg.as_deref()) {
-                *has_replay_guard = true;
-            }
-        }
-        Stmt::Assert { cond, msg } => {
-            if is_replay_guard_cond(&cond.node, msg.as_deref()) {
                 *has_replay_guard = true;
             }
         }
@@ -248,24 +211,39 @@ fn collect_single_stmt_proto_info(
 }
 
 fn is_replay_guard_cond(cond: &Expr, _msg: Option<&str>) -> bool {
-    // Structural round-freshness guard: `round == counter + 1` (or the
-    // reversed `counter == round - 1`). Abort strings are diagnostics only.
-    fn state_plus_one(e: &Expr) -> bool {
+    // Structural round-freshness guard: `round == counter + 1` or `counter == round - 1`
+    // over distinct place expressions (rejects literal decoys like `a == 2 - 1` and `a == a - 1`).
+    fn is_place(e: &Expr) -> bool {
+        matches!(e, Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. })
+    }
+    fn place_plus_one<'a>(e: &'a Expr) -> Option<&'a Expr> {
         match e {
             Expr::Binary { op: BinOp::Add, lhs, rhs } => {
-                (matches!(lhs.node, Expr::Int(1)) && matches!(rhs.node, Expr::Ident(_)))
-                    || (matches!(rhs.node, Expr::Int(1)) && matches!(lhs.node, Expr::Ident(_)))
+                if matches!(lhs.node, Expr::Int(1)) && is_place(&rhs.node) {
+                    Some(&rhs.node)
+                } else if matches!(rhs.node, Expr::Int(1)) && is_place(&lhs.node) {
+                    Some(&lhs.node)
+                } else {
+                    None
+                }
             }
-            Expr::Binary { op: BinOp::Mod, lhs, .. } => state_plus_one(&lhs.node),
-            _ => false,
+            Expr::Binary { op: BinOp::Mod, lhs, .. } => place_plus_one(&lhs.node),
+            _ => None,
         }
     }
-    fn round_minus_one(e: &Expr) -> bool {
+    fn place_minus_one<'a>(e: &'a Expr) -> Option<&'a Expr> {
         match e {
-            Expr::Binary { op: BinOp::Sub, rhs, .. } if matches!(rhs.node, Expr::Int(1)) => true,
-            Expr::Binary { op: BinOp::Mod, lhs, .. } => round_minus_one(&lhs.node),
-            _ => false,
+            Expr::Binary { op: BinOp::Sub, lhs, rhs }
+                if matches!(rhs.node, Expr::Int(1)) && is_place(&lhs.node) =>
+            {
+                Some(&lhs.node)
+            }
+            Expr::Binary { op: BinOp::Mod, lhs, .. } => place_minus_one(&lhs.node),
+            _ => None,
         }
+    }
+    fn distinct_places(a: &Expr, b: &Expr) -> bool {
+        is_place(a) && is_place(b) && format_expr(a) != format_expr(b)
     }
     fn matches_cond(e: &Expr) -> bool {
         match e {
@@ -273,10 +251,10 @@ fn is_replay_guard_cond(cond: &Expr, _msg: Option<&str>) -> bool {
                 matches_cond(&lhs.node) || matches_cond(&rhs.node)
             }
             Expr::Binary { op: BinOp::Eq, lhs, rhs } => {
-                (matches!(lhs.node, Expr::Ident(_)) && state_plus_one(&rhs.node))
-                    || (matches!(rhs.node, Expr::Ident(_)) && state_plus_one(&lhs.node))
-                    || (matches!(lhs.node, Expr::Ident(_)) && round_minus_one(&rhs.node))
-                    || (matches!(rhs.node, Expr::Ident(_)) && round_minus_one(&lhs.node))
+                place_plus_one(&rhs.node).is_some_and(|p| distinct_places(&lhs.node, p))
+                    || place_plus_one(&lhs.node).is_some_and(|p| distinct_places(&rhs.node, p))
+                    || place_minus_one(&rhs.node).is_some_and(|p| distinct_places(&lhs.node, p))
+                    || place_minus_one(&lhs.node).is_some_and(|p| distinct_places(&rhs.node, p))
             }
             _ => false,
         }

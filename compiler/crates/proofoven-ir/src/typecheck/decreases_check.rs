@@ -7,33 +7,46 @@ use crate::type_canon::TypeAliasTable;
 use crate::types::TypedIr;
 
 use super::decreases_calls::collect_scope_calls;
+use super::decreases_expr::collect_param_calls;
 use super::decreases_measure::{eval_const_i128, measure_strictly_decreases};
-use super::decreases_scc::{collect_measure_var_idents, compute_call_sccs, measure_proven_nonneg, measure_uses_signed_int, mutual_measure_strictly_decreases};
+use super::decreases_scc::{
+    collect_measure_var_idents, compute_call_sccs, measure_proven_nonneg, measure_uses_signed_int,
+    mutual_measure_strictly_decreases, param_is_unsigned_type,
+};
 
 pub(super) struct RecursiveCallSite {
     pub(super) callee_idx: usize,
     pub(super) span: Span,
     pub(super) resolved_args: Vec<(Option<String>, Expr)>,
     pub(super) nonneg_vars: BTreeSet<String>,
+    pub(super) pos_vars: BTreeSet<String>,
+    pub(super) nonzero_vars: BTreeSet<String>,
     pub(super) nonneg_diffs: BTreeSet<(String, String)>,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct NonnegCtx {
     pub(super) vars: BTreeSet<String>,
+    pub(super) pos_vars: BTreeSet<String>,
+    pub(super) nonzero_vars: BTreeSet<String>,
     pub(super) diffs: BTreeSet<(String, String)>,
 }
 
 impl NonnegCtx {
     pub(super) fn invalidate(&mut self, name: &str) {
         self.vars.remove(name);
+        self.pos_vars.remove(name);
+        self.nonzero_vars.remove(name);
         self.diffs.retain(|(a, b)| a != name && b != name);
     }
 
     fn record_ge(&mut self, hi: &Expr, lo: &Expr, strict: bool) {
         if let Expr::Ident(x) = hi {
             if let Some(k) = eval_const_i128(lo) {
-                if (strict && k >= -1) || (!strict && k >= 0) {
+                if (strict && k >= 0) || (!strict && k >= 1) {
+                    self.vars.insert(x.clone());
+                    self.pos_vars.insert(x.clone());
+                } else if (strict && k >= -1) || (!strict && k >= 0) {
                     self.vars.insert(x.clone());
                 }
             } else if let Expr::Ident(y) = lo {
@@ -42,25 +55,26 @@ impl NonnegCtx {
         }
     }
 
+    fn record_nonzero(&mut self, lhs: &Expr, rhs: &Expr) {
+        if let Expr::Ident(x) = lhs {
+            if eval_const_i128(rhs) == Some(0) {
+                self.nonzero_vars.insert(x.clone());
+            }
+        } else if let Expr::Ident(x) = rhs {
+            if eval_const_i128(lhs) == Some(0) {
+                self.nonzero_vars.insert(x.clone());
+            }
+        }
+    }
+
     pub(super) fn extract_cond(&mut self, cond: &Expr, negated: bool) {
         match cond {
-            Expr::Unary {
-                op: UnaryOp::Not,
-                expr,
-            } => self.extract_cond(&expr.node, !negated),
-            Expr::Binary {
-                op: BinOp::And,
-                lhs,
-                rhs,
-            } if !negated => {
+            Expr::Unary { op: UnaryOp::Not, expr } => self.extract_cond(&expr.node, !negated),
+            Expr::Binary { op: BinOp::And, lhs, rhs } if !negated => {
                 self.extract_cond(&lhs.node, false);
                 self.extract_cond(&rhs.node, false);
             }
-            Expr::Binary {
-                op: BinOp::Or,
-                lhs,
-                rhs,
-            } if negated => {
+            Expr::Binary { op: BinOp::Or, lhs, rhs } if negated => {
                 self.extract_cond(&lhs.node, true);
                 self.extract_cond(&rhs.node, true);
             }
@@ -69,6 +83,7 @@ impl NonnegCtx {
                 (BinOp::Gt, false) | (BinOp::Le, true) => self.record_ge(&lhs.node, &rhs.node, true),
                 (BinOp::Le, false) | (BinOp::Gt, true) => self.record_ge(&rhs.node, &lhs.node, false),
                 (BinOp::Lt, false) | (BinOp::Ge, true) => self.record_ge(&rhs.node, &lhs.node, true),
+                (BinOp::Eq, true) | (BinOp::Ne, false) => self.record_nonzero(&lhs.node, &rhs.node),
                 _ => {}
             },
             _ => {}
@@ -77,11 +92,53 @@ impl NonnegCtx {
 }
 
 struct DecFnDeclRef<'a> {
+    qname: String,
     name: &'a str,
+    scope_path: Vec<String>,
     params: &'a [Param],
     decreases: Option<&'a Spanned<Expr>>,
     body: &'a [Spanned<Stmt>],
     span: Span,
+}
+
+fn collect_all_dec_fns<'a>(
+    items: &'a [Spanned<TopDecl>],
+    scope_path: &mut Vec<String>,
+    out: &mut Vec<DecFnDeclRef<'a>>,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Fn { name, params, decreases, body, .. } => {
+                let qname = if scope_path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{name}", scope_path.join("."))
+                };
+                out.push(DecFnDeclRef {
+                    qname,
+                    name: name.as_str(),
+                    scope_path: scope_path.clone(),
+                    params,
+                    decreases: decreases.as_ref(),
+                    body,
+                    span: item.span,
+                });
+            }
+            TopDecl::Module { name, body, .. }
+            | TopDecl::Scheme { name, body, .. }
+            | TopDecl::Algebra { name, body, .. } => {
+                scope_path.push(name.clone());
+                collect_all_dec_fns(body, scope_path, out);
+                scope_path.pop();
+            }
+            TopDecl::Reduction { name, methods, .. } if !methods.is_empty() => {
+                scope_path.push(name.clone());
+                collect_all_dec_fns(methods, scope_path, out);
+                scope_path.pop();
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn check_decreases_measures(
@@ -90,83 +147,52 @@ pub(super) fn check_decreases_measures(
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     let aliases = TypeAliasTable::from_decls(all_decls);
-    check_decreases_in_scope(ir.level, &ir.ast.items, &aliases, diags);
-}
-
-fn check_decreases_in_scope(
-    level: Level,
-    items: &[Spanned<TopDecl>],
-    aliases: &TypeAliasTable,
-    diags: &mut Vec<DiagnosticEnvelope>,
-) {
-    // Recurse into nested scopes so SCCs stay scoped per module/scheme/algebra/reduction.
     let mut scope_fns: Vec<DecFnDeclRef<'_>> = Vec::new();
-    for item in items {
-        match &item.node {
-            TopDecl::Fn {
-                name,
-                params,
-                decreases,
-                body,
-                ..
-            } => {
-                scope_fns.push(DecFnDeclRef {
-                    name: name.as_str(),
-                    params,
-                    decreases: decreases.as_ref(),
-                    body,
-                    span: item.span,
-                });
-            }
-            TopDecl::Module { body, .. }
-            | TopDecl::Scheme { body, .. }
-            | TopDecl::Algebra { body, .. } => {
-                check_decreases_in_scope(level, body, aliases, diags);
-            }
-            TopDecl::Reduction { methods, .. } if !methods.is_empty() => {
-                check_decreases_in_scope(level, methods, aliases, diags);
-            }
-            _ => {}
-        }
-    }
-
+    let mut scope_path = Vec::new();
+    collect_all_dec_fns(&ir.ast.items, &mut scope_path, &mut scope_fns);
     if scope_fns.is_empty() {
         return;
     }
 
-    let mut fn_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut fn_idx_by_qname: BTreeMap<String, usize> = BTreeMap::new();
     for (idx, f) in scope_fns.iter().enumerate() {
-        fn_idx_by_name.entry(f.name).or_insert(idx);
+        fn_idx_by_qname.entry(f.qname.clone()).or_insert(idx);
     }
+
+    let param_calls_by_fn: Vec<BTreeSet<usize>> = scope_fns
+        .iter()
+        .map(|f| collect_param_calls(f.params, f.body))
+        .collect();
 
     let mut all_calls: Vec<Vec<RecursiveCallSite>> = Vec::with_capacity(scope_fns.len());
     let mut adj: Vec<Vec<usize>> = Vec::with_capacity(scope_fns.len());
     for f in &scope_fns {
         let mut local_defs: BTreeMap<String, Expr> = BTreeMap::new();
+        let mut fn_aliases: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         let mut nonneg_ctx = NonnegCtx::default();
         let mut calls: Vec<RecursiveCallSite> = Vec::new();
         collect_scope_calls(
-            &fn_idx_by_name,
+            &fn_idx_by_qname,
+            &f.scope_path,
+            &param_calls_by_fn,
             f.body,
             &mut local_defs,
+            &mut fn_aliases,
             &mut nonneg_ctx,
             &mut calls,
         );
-        let mut targets: BTreeSet<usize> = BTreeSet::new();
-        for c in &calls {
-            targets.insert(c.callee_idx);
-        }
+        let targets: BTreeSet<usize> = calls.iter().map(|c| c.callee_idx).collect();
         adj.push(targets.into_iter().collect());
         all_calls.push(calls);
     }
 
-    // DS:EXT-GW5-184: compute call-graph SCCs so mutually recursive functions at L3
-    // also require a valid decreasing measure.
     let sccs = compute_call_sccs(&adj);
     let mut scc_of: Vec<usize> = vec![0; scope_fns.len()];
     for (scc_id, members) in sccs.iter().enumerate() {
         for &m in members {
-            scc_of[m] = scc_id;
+            if let Some(slot) = scc_of.get_mut(m) {
+                *slot = scc_id;
+            }
         }
     }
 
@@ -175,6 +201,12 @@ fn check_decreases_in_scope(
         let param_set: BTreeSet<&str> = param_names.iter().copied().collect();
         let param_map: BTreeMap<&str, &Param> =
             f.params.iter().map(|p| (p.name.as_str(), p)).collect();
+        let signed_params: BTreeSet<&str> = f
+            .params
+            .iter()
+            .filter(|p| !param_is_unsigned_type(p, &aliases))
+            .map(|p| p.name.as_str())
+            .collect();
 
         let scc_members = &sccs[scc_of[u]];
         let has_self_edge = adj[u].contains(&u);
@@ -188,16 +220,13 @@ fn check_decreases_in_scope(
 
         match f.decreases {
             Some(measure_expr) => {
-                // 1. Validate that every free variable identifier in `decreases` is a declared parameter.
                 let mut measure_vars = BTreeSet::new();
                 collect_measure_var_idents(&measure_expr.node, &mut measure_vars);
-
                 let unknown_vars: Vec<String> = measure_vars
                     .iter()
                     .filter(|v| !param_set.contains(v.as_str()))
                     .cloned()
                     .collect();
-
                 if !unknown_vars.is_empty() {
                     let valid_params = if param_names.is_empty() {
                         "<none>".to_string()
@@ -225,8 +254,6 @@ fn check_decreases_in_scope(
                     continue;
                 }
 
-                // 2. If the function is in a recursive SCC, every cycle call must strictly decrease
-                //    the declared measure, and signed `Int` measures must be proven non-negative.
                 if is_recursive && !cycle_calls.is_empty() {
                     if measure_vars.is_empty() {
                         diags.push(
@@ -250,15 +277,22 @@ fn check_decreases_in_scope(
                     }
 
                     let uses_signed_int =
-                        measure_uses_signed_int(&measure_expr.node, &param_map, aliases);
+                        measure_uses_signed_int(&measure_expr.node, &param_map, &aliases);
                     for call in &cycle_calls {
-                        // DS:EXT-GW5-146: reject signed `Int` decreases measures unless statically
-                        // proven non-negative at the recursive call site.
+                        let mut call_pos_vars = call.pos_vars.clone();
+                        for p in f.params {
+                            if call.nonzero_vars.contains(&p.name)
+                                && (param_is_unsigned_type(p, &aliases)
+                                    || call.nonneg_vars.contains(&p.name))
+                            {
+                                call_pos_vars.insert(p.name.clone());
+                            }
+                        }
                         if uses_signed_int
                             && !measure_proven_nonneg(
                                 &measure_expr.node,
                                 &param_map,
-                                aliases,
+                                &aliases,
                                 &call.nonneg_vars,
                                 &call.nonneg_diffs,
                             )
@@ -288,6 +322,8 @@ fn check_decreases_in_scope(
                                 &measure_expr.node,
                                 &param_names,
                                 &call.resolved_args,
+                                &call_pos_vars,
+                                &signed_params,
                             ) {
                                 diags.push(
                                     DiagnosticEnvelope::error(
@@ -310,34 +346,59 @@ fn check_decreases_in_scope(
                             }
                         } else {
                             let callee = &scope_fns[call.callee_idx];
-                            if let Some(callee_measure) = callee.decreases {
-                                let callee_params: Vec<&str> =
-                                    callee.params.iter().map(|p| p.name.as_str()).collect();
-                                if !mutual_measure_strictly_decreases(
-                                    &measure_expr.node,
-                                    &callee_measure.node,
-                                    &callee_params,
-                                    &call.resolved_args,
-                                ) {
+                            match callee.decreases {
+                                Some(callee_measure) => {
+                                    let callee_params: Vec<&str> =
+                                        callee.params.iter().map(|p| p.name.as_str()).collect();
+                                    if !mutual_measure_strictly_decreases(
+                                        &measure_expr.node,
+                                        &callee_measure.node,
+                                        &callee_params,
+                                        &call.resolved_args,
+                                        &call_pos_vars,
+                                        &signed_params,
+                                    ) {
+                                        diags.push(
+                                            DiagnosticEnvelope::error(
+                                                "E_LEAN_TERMINATION_UNPROVED",
+                                                OvenVerdict::Underbaked,
+                                                call.span,
+                                                format!(
+                                                    "mutually recursive call from '{}' to '{}' does not strictly decrease declared measure `decreases {}`",
+                                                    f.name,
+                                                    callee.name,
+                                                    format_expr(&measure_expr.node)
+                                                ),
+                                            )
+                                            .with_cause(BurnCause::CapabilityGap)
+                                            .with_repair(format!(
+                                                "Pass arguments to '{}' so its `decreases {}` measure is strictly smaller than '{}'s `decreases {}`.",
+                                                callee.name,
+                                                format_expr(&callee_measure.node),
+                                                f.name,
+                                                format_expr(&measure_expr.node)
+                                            )),
+                                        );
+                                    }
+                                }
+                                None => {
                                     diags.push(
                                         DiagnosticEnvelope::error(
                                             "E_LEAN_TERMINATION_UNPROVED",
                                             OvenVerdict::Underbaked,
                                             call.span,
                                             format!(
-                                                "mutually recursive call from '{}' to '{}' does not strictly decrease declared measure `decreases {}`",
+                                                "mutually recursive call from '{}' to '{}' cannot verify `decreases {}` because '{}' lacks a `decreases` measure",
                                                 f.name,
                                                 callee.name,
-                                                format_expr(&measure_expr.node)
+                                                format_expr(&measure_expr.node),
+                                                callee.name
                                             ),
                                         )
                                         .with_cause(BurnCause::CapabilityGap)
                                         .with_repair(format!(
-                                            "Pass arguments to '{}' so its `decreases {}` measure is strictly smaller than '{}'s `decreases {}`.",
-                                            callee.name,
-                                            format_expr(&callee_measure.node),
-                                            f.name,
-                                            format_expr(&measure_expr.node)
+                                            "Add a compatible `decreases` measure to '{}'.",
+                                            callee.name
                                         )),
                                     );
                                 }
@@ -347,8 +408,7 @@ fn check_decreases_in_scope(
                 }
             }
             None => {
-                // At L3, directly and mutually recursive functions require an explicit `decreases` measure.
-                if level == Level::L3 && is_recursive {
+                if ir.level == Level::L3 && is_recursive {
                     let hint_param = param_names.first().copied().unwrap_or("n");
                     let message = if is_mutual {
                         let cycle_names: Vec<&str> =
@@ -382,4 +442,3 @@ fn check_decreases_in_scope(
         }
     }
 }
-

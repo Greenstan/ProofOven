@@ -1,6 +1,6 @@
 use super::rewrite_stmts::rewrite_expr;
 use proofoven_ir::names::{QualifiedName, display_from_any_internal};
-use proofoven_syntax::{Param, Pattern, Spanned, TopDecl, TypeArg, TypeExpr};
+use proofoven_syntax::{Param, Pattern, PlaceStep, Spanned, TopDecl, TypeArg, TypeExpr};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
@@ -224,6 +224,7 @@ pub(super) fn collect_pattern_bindings(pat: &Pattern, out: &mut HashSet<String>)
         Pattern::Wildcard
         | Pattern::Index { .. }
         | Pattern::Field { .. }
+        | Pattern::Place { .. }
         | Pattern::Literal(_) => {}
     }
 }
@@ -246,6 +247,18 @@ pub(super) fn rewrite_pattern_exprs(
             if !shadowed.contains(base.as_str()) {
                 if let Some(mangled) = siblings.get(base.as_str()) {
                     *base = mangled.clone();
+                }
+            }
+        }
+        Pattern::Place { root, steps } => {
+            if !shadowed.contains(root.as_str()) {
+                if let Some(mangled) = siblings.get(root.as_str()) {
+                    *root = mangled.clone();
+                }
+            }
+            for step in steps {
+                if let PlaceStep::Index(index) = step {
+                    rewrite_expr(index, siblings, shadowed);
                 }
             }
         }

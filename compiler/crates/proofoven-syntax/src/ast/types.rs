@@ -65,6 +65,8 @@ pub struct Param {
     pub default: Option<Spanned<Expr>>,
     pub is_secparam: bool,
     pub is_const: bool,
+    #[serde(default)]
+    pub attrs: Vec<super::decl::Attr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

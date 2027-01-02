@@ -208,7 +208,7 @@ fn classify_var_usage_in_stmt(
             }
             classify_var_usage_in_expr(var_name, &value.node, key_param_slots, schemes, usage);
         }
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, dist, .. } => {
             let mut ps = Vec::new();
             collect_pattern_idents(pattern, &mut ps);
             if ps.iter().any(|p| p == var_name) {
@@ -375,7 +375,9 @@ fn classify_var_usage_in_expr(
             classify_var_usage_in_expr(var_name, &base.node, key_param_slots, schemes, usage);
             classify_var_usage_in_expr(var_name, &index.node, key_param_slots, schemes, usage);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice {
+            base, start, end, ..
+        } => {
             classify_var_usage_in_expr(var_name, &base.node, key_param_slots, schemes, usage);
             if let Some(s) = start {
                 classify_var_usage_in_expr(var_name, &s.node, key_param_slots, schemes, usage);

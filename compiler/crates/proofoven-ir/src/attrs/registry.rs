@@ -41,6 +41,7 @@ impl AttrTarget {
     pub const PROPERTY: Self = Self(1 << 26);
     pub const BENCH: Self = Self(1 << 27);
     pub const SKETCH: Self = Self(1 << 28);
+    pub const PARAM: Self = Self(1 << 29);
     pub const ANY: Self = Self(u32::MAX);
 
     pub const fn or(self, other: Self) -> Self {
@@ -89,6 +90,7 @@ impl AttrTarget {
             (AttrTarget::PROPERTY, "property"),
             (AttrTarget::BENCH, "bench"),
             (AttrTarget::SKETCH, "sketch"),
+            (AttrTarget::PARAM, "param"),
         ];
         let parts: Vec<&str> = NAMES
             .iter()
@@ -192,14 +194,14 @@ pub const ATTR_REGISTRY: &[AttrSpec] = &[
     // -- Constant-time & secret annotations --
     AttrSpec {
         name: "constant_time",
-        targets: AttrTarget::FN.or(AttrTarget::SBOX),
+        targets: AttrTarget::FN.or(AttrTarget::SBOX).or(AttrTarget::PARAM),
         status: AttrStatus::Active,
         arg_schema: AttrArgSchema::NoArgs,
         summary: "Enforce constant-time static analysis (no secret-dependent branches, indexing, or variable-time ops).",
     },
     AttrSpec {
         name: "ct",
-        targets: AttrTarget::FN.or(AttrTarget::SBOX),
+        targets: AttrTarget::FN.or(AttrTarget::SBOX).or(AttrTarget::PARAM),
         status: AttrStatus::Active,
         arg_schema: AttrArgSchema::NoArgs,
         summary: "Shorthand alias for @constant_time.",
@@ -208,11 +210,11 @@ pub const ATTR_REGISTRY: &[AttrSpec] = &[
         name: "secret",
         targets: AttrTarget::FN
             .or(AttrTarget::SBOX)
-            .or(AttrTarget::CONST)
-            .or(AttrTarget::STRUCT),
+            .or(AttrTarget::STRUCT)
+            .or(AttrTarget::PARAM),
         status: AttrStatus::Active,
         arg_schema: AttrArgSchema::NoArgs,
-        summary: "Mark a function's return value or declaration as secret-tainted for constant-time analysis.",
+        summary: "Mark a function's return value, parameter, or declaration as secret-tainted for constant-time analysis.",
     },
     // -- Diagnostic suppression --
     AttrSpec {
@@ -353,14 +355,14 @@ pub const ATTR_REGISTRY: &[AttrSpec] = &[
     // -- Symmetric S-box analysis tags --
     AttrSpec {
         name: "ddt",
-        targets: AttrTarget::SBOX.or(AttrTarget::FN),
+        targets: AttrTarget::SBOX.or(AttrTarget::FN).or(AttrTarget::PARAM),
         status: AttrStatus::Active,
         arg_schema: AttrArgSchema::NoArgs,
         summary: "Request Differential Distribution Table (DDT) analysis on an S-box.",
     },
     AttrSpec {
         name: "lat",
-        targets: AttrTarget::SBOX.or(AttrTarget::FN),
+        targets: AttrTarget::SBOX.or(AttrTarget::FN).or(AttrTarget::PARAM),
         status: AttrStatus::Active,
         arg_schema: AttrArgSchema::NoArgs,
         summary: "Request Linear Approximation Table (LAT) analysis on an S-box.",

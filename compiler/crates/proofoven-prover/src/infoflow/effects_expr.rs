@@ -170,7 +170,9 @@ impl InfoFlowAnalyzer {
                     callees,
                 );
             }
-            Expr::Slice { base, start, end } => {
+            Expr::Slice {
+                base, start, end, ..
+            } => {
                 self.scan_fn_effects_expr(
                     &base.node,
                     scope,

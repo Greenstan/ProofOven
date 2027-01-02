@@ -330,7 +330,7 @@ pub(super) fn eval_game_stmts(
             bind_game_pattern(pattern, v, &mut next)?;
             eval_game_stmts(tail, next, weight, steps, branches, out)
         }
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, dist, .. } => {
             let dom = eval_game_domain(&dist.node, &env)?;
             if dom.is_empty() {
                 return None;

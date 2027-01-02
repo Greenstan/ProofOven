@@ -76,7 +76,7 @@ pub(super) fn extract_pending_pke_info(
 pub(super) fn lower_party_stmts(stmts: &[Spanned<Stmt>], ctx: &mut PartyLowerCtx<'_>) -> bool {
     for s in stmts {
         match &s.node {
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let dist_is_group = expr_dist_is_group(&dist.node);
                 for ident in pattern_idents(pattern) {
                     let t = Term::var(&ident);

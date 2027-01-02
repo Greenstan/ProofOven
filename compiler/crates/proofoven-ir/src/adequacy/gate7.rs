@@ -3,17 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use proofoven_syntax::{Level, ProtoStmt, Span, Spanned, TopDecl};
 
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
-use crate::lower::{
-    collect_used_parties, lower_cohort_decls, lower_protocol_irs, parse_corruption_threshold,
-};
-use crate::threat::ThreatThreshold;
+use crate::lower::{collect_used_parties, lower_cohort_decls, lower_protocol_irs};
 use crate::types::TypedIr;
 
 use super::expr_head_name;
-use super::gate7_parties::{collect_checked_party_uses, validate_threat_clause};
+use super::gate7_parties::{
+    check_unbounded_vs_computational, collect_checked_party_uses, validate_threat_bounds,
+    validate_threat_clause,
+};
 use super::gate7_state::{
-    collect_proto_declared_state, collect_proto_leak_fields, protocol_has_persistent_locals,
-    reactive_state_slots,
+    collect_proto_declared_state, collect_proto_leak_fields, reactive_state_slots,
 };
 
 pub(super) fn gate7_party_declarations(
@@ -21,18 +20,82 @@ pub(super) fn gate7_party_declarations(
     decls: &[&Spanned<TopDecl>],
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
-    // 0. Structured threat model validation on every Theorem and Lemma (PRO-01, PRF-09, F6).
-    //    (Protocol threats are validated below alongside threshold/capacity checks.)
+    // 0. Structured threat model validation on every Theorem and Lemma (PRO-01, PRF-09, F6,
+    //    R4-IR-06, AUD-THR-1).
     for decl in decls {
         match &decl.node {
-            TopDecl::Theorem { name, headers, .. } => {
+            TopDecl::Theorem {
+                name,
+                headers,
+                proof,
+                ..
+            } => {
                 if let Some(threat_str) = &headers.threat {
-                    validate_threat_clause("theorem", name, threat_str, decl.span, diags);
+                    if let Some(parsed) =
+                        validate_threat_clause("theorem", name, threat_str, decl.span, diags)
+                    {
+                        validate_threat_bounds(
+                            "theorem",
+                            name,
+                            threat_str,
+                            Some(&parsed),
+                            None,
+                            &[],
+                            decl.span,
+                            diags,
+                        );
+                        check_unbounded_vs_computational(
+                            "theorem",
+                            name,
+                            &parsed,
+                            &headers.assuming,
+                            headers.claim.as_ref(),
+                            proof,
+                            decl.span,
+                            diags,
+                        );
+                    } else {
+                        validate_threat_bounds(
+                            "theorem", name, threat_str, None, None, &[], decl.span, diags,
+                        );
+                    }
                 }
             }
-            TopDecl::Lemma { name, headers, .. } => {
+            TopDecl::Lemma {
+                name,
+                headers,
+                proof,
+                ..
+            } => {
                 if let Some(threat_str) = &headers.threat {
-                    validate_threat_clause("lemma", name, threat_str, decl.span, diags);
+                    if let Some(parsed) =
+                        validate_threat_clause("lemma", name, threat_str, decl.span, diags)
+                    {
+                        validate_threat_bounds(
+                            "lemma",
+                            name,
+                            threat_str,
+                            Some(&parsed),
+                            None,
+                            &[],
+                            decl.span,
+                            diags,
+                        );
+                        check_unbounded_vs_computational(
+                            "lemma",
+                            name,
+                            &parsed,
+                            &headers.assuming,
+                            headers.claim.as_ref(),
+                            proof,
+                            decl.span,
+                            diags,
+                        );
+                    } else {
+                        validate_threat_bounds(
+                            "lemma", name, threat_str, None, None, &[], decl.span, diags,
+                        );
+                    }
                 }
             }
             _ => {}
@@ -128,6 +191,7 @@ pub(super) fn gate7_party_declarations(
             name,
             parties,
             realizes,
+            assuming,
             threat,
             body,
             ..
@@ -246,8 +310,7 @@ pub(super) fn gate7_party_declarations(
                 let reactive_slots = reactive_state_slots(f_state, body_fn);
                 let mut proto_declared_state = Vec::new();
                 collect_proto_declared_state(body, &mut proto_declared_state);
-                let protocol_stateful = !proto_declared_state.is_empty()
-                    || protocol_has_persistent_locals(body);
+                let protocol_stateful = !proto_declared_state.is_empty();
                 if !reactive_slots.is_empty() && !protocol_stateful {
                     diags.push(
                         DiagnosticEnvelope::error(
@@ -340,96 +403,31 @@ pub(super) fn gate7_party_declarations(
             None
         };
 
-        // 2c. Validate structured threat grammar, `Mobile(threshold: k)`, and concrete `t-of-n`.
+        // 2c. Validate structured threat grammar, `Mobile(threshold: k)`, concrete `t-of-n`,
+        //     and unbounded-vs-computational consistency.
         if let Some(threat_str) = threat {
             let parsed = validate_threat_clause("protocol", name, threat_str, decl.span, diags);
-
-            // Mobile(threshold: k) bounds check (PRO-01)
-            if let Some(ref p) = parsed {
-                if let Some(k) = p.mobile_threshold {
-                    if k == 0 {
-                        diags.push(
-                            DiagnosticEnvelope::error(
-                                "E_ADEQ_THREAT_PARTY_COUNT",
-                                OvenVerdict::Underbaked,
-                                decl.span,
-                                format!(
-                                    "protocol '{name}' declares Mobile corruption threshold 0 in threat '{threat_str}' (requires threshold >= 1)"
-                                ),
-                            )
-                            .with_cause(BurnCause::AdequacyCollapse)
-                            .with_repair(format!(
-                                "Set `Mobile(threshold: k)` in protocol '{name}' with k >= 1."
-                            )),
-                        );
-                    } else if let Some(cap) = capacity {
-                        if cap > 0 && k > cap {
-                            diags.push(
-                                DiagnosticEnvelope::error(
-                                    "E_ADEQ_THREAT_PARTY_COUNT",
-                                    OvenVerdict::Underbaked,
-                                    decl.span,
-                                    format!(
-                                        "protocol '{name}' declares Mobile corruption threshold {k} in threat '{threat_str}' which exceeds its total party/cohort capacity {cap}"
-                                    ),
-                                )
-                                .with_cause(BurnCause::AdequacyCollapse)
-                                .with_repair(format!(
-                                    "Lower the Mobile threshold to at most {cap} (e.g. `Mobile(threshold: {})`) or increase declared party/cohort capacity.",
-                                    cap
-                                )),
-                            );
-                        }
-                    }
-                }
-            }
-
-            let concrete_t_of_n = parsed
-                .as_ref()
-                .and_then(|p| match &p.threshold {
-                    Some(ThreatThreshold::Concrete { corrupt, total }) => Some((*corrupt, *total)),
-                    _ => None,
-                })
-                .or_else(|| parse_corruption_threshold(threat_str));
-
-            if let Some((t, n)) = concrete_t_of_n {
-                if n == 0 || t > n {
-                    diags.push(
-                        DiagnosticEnvelope::error(
-                            "E_ADEQ_THREAT_PARTY_COUNT",
-                            OvenVerdict::Underbaked,
-                            decl.span,
-                            format!(
-                                "protocol '{name}' has invalid corruption threshold `{t}-of-{n}` in threat '{threat_str}' (requires n >= 1 and t <= n)"
-                            ),
-                        )
-                        .with_cause(BurnCause::AdequacyCollapse)
-                        .with_repair(format!(
-                            "Fix the corruption threshold in protocol '{name}' so that 0 <= t <= n and n >= 1."
-                        )),
-                    );
-                } else if !allowed.is_empty() {
-                    if let Some(cap) = capacity {
-                        if n > cap {
-                            let valid_list = allowed_ordered.join(", ");
-                            diags.push(
-                                DiagnosticEnvelope::error(
-                                    "E_ADEQ_THREAT_PARTY_COUNT",
-                                    OvenVerdict::Underbaked,
-                                    decl.span,
-                                    format!(
-                                        "protocol '{name}' declares threat `{t}-of-{n}` which exceeds its {cap} declared/inherited parties [{valid_list}]"
-                                    ),
-                                )
-                                .with_cause(BurnCause::AdequacyCollapse)
-                                .with_repair(format!(
-                                    "Update the threat threshold to `{}-of-{cap}` or declare all {n} parties in `parties:`.",
-                                    t.min(cap)
-                                )),
-                            );
-                        }
-                    }
-                }
+            validate_threat_bounds(
+                "protocol",
+                name,
+                threat_str,
+                parsed.as_ref(),
+                capacity,
+                &allowed_ordered,
+                decl.span,
+                diags,
+            );
+            if let Some(p) = parsed.as_ref() {
+                check_unbounded_vs_computational(
+                    "protocol",
+                    name,
+                    p,
+                    assuming,
+                    None,
+                    &[],
+                    decl.span,
+                    diags,
+                );
             }
         }
     }

@@ -20,11 +20,14 @@ pub(super) fn lower_syntax_stmts_with_counter(
                 let rhs = lower_syntax_expr_with_counter(&value.node, tmp_counter);
                 emit_pattern_assign(pattern, rhs, &mut out, tmp_counter);
             }
-            Stmt::Sample { pattern, dist } => {
+            Stmt::Sample { pattern, dist, .. } => {
                 let d = lower_syntax_expr_with_counter(&dist.node, tmp_counter);
                 if matches!(
                     pattern,
-                    Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Tuple(_)
+                    Pattern::Index { .. }
+                        | Pattern::Field { .. }
+                        | Pattern::Place { .. }
+                        | Pattern::Tuple(_)
                 ) {
                     let tmp = format!("$samp_tmp${}", *tmp_counter);
                     *tmp_counter += 1;
@@ -46,7 +49,10 @@ pub(super) fn lower_syntax_stmts_with_counter(
                 let src = lower_syntax_expr_with_counter(&source.node, tmp_counter);
                 if matches!(
                     pattern,
-                    Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Tuple(_)
+                    Pattern::Index { .. }
+                        | Pattern::Field { .. }
+                        | Pattern::Place { .. }
+                        | Pattern::Tuple(_)
                 ) {
                     let tmp = format!("$recv_tmp${}", *tmp_counter);
                     *tmp_counter += 1;

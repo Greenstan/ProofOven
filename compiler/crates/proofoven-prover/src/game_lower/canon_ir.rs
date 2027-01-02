@@ -199,6 +199,7 @@ pub(super) fn is_internal_canon_callee(callee: &str) -> bool {
             | "$index"
             | "$none"
             | "$slice"
+            | "$slice_inc"
             | "$list"
             | "$set"
             | "$map"

@@ -124,10 +124,9 @@ impl ScopeIndex {
                 self.prefixes.insert(name.clone());
                 self.collect_params(params);
             }
-            TopDecl::Fn { name, params, .. } => {
+            TopDecl::Fn { name, .. } => {
                 self.declared_names.insert(name.clone());
                 self.prefixes.insert(name.clone());
-                self.collect_params(params);
             }
             TopDecl::Game { name, params, .. } => {
                 self.declared_names.insert(name.clone());
@@ -214,17 +213,14 @@ fn compact_expr_text(expr: &Expr) -> String {
     canonical_assumption_name(&format_expr(expr))
 }
 
-/// Split `DDH(G) | MLWE(...)` assumption alternates into individual atoms.
+/// Split compound assumption/requirement expressions (`|`, `and`, `or`, `not`, `implies`, `iff`).
 fn assumption_atoms<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
     match expr {
-        Expr::Binary {
-            op: BinOp::BitOr | BinOp::Or,
-            lhs,
-            rhs,
-        } => {
+        Expr::Binary { op: BinOp::BitOr | BinOp::Or | BinOp::And | BinOp::Implies | BinOp::Iff, lhs, rhs } => {
             assumption_atoms(&lhs.node, out);
             assumption_atoms(&rhs.node, out);
         }
+        Expr::Unary { op: UnaryOp::Not, expr: inner } => assumption_atoms(&inner.node, out),
         other => out.push(other),
     }
 }
@@ -302,47 +298,25 @@ fn check_oracle_model(
 ) {
     let model_err = match expr {
         Expr::Call { callee, args, .. } => {
-            let model = match &callee.node {
-                Expr::Ident(s) => s.as_str(),
-                Expr::Field { field, .. } => field.as_str(),
-                _ => "",
-            };
+            let model = match &callee.node { Expr::Ident(s) => s.as_str(), _ => "" };
             if !ALLOWED_ORACLE_MODELS.contains(&model) {
-                Some(format!(
-                    "unknown oracle model '{model}' for oracle '{oname}' in protocol '{owner}' (allowed: {})",
-                    ALLOWED_ORACLE_MODELS.join(", ")
-                ))
+                Some(format!("unknown oracle model '{model}' for oracle '{oname}' in protocol '{owner}' (allowed: {})", ALLOWED_ORACLE_MODELS.join(", ")))
             } else if args.len() != 1 {
-                Some(format!(
-                    "oracle '{oname}' in protocol '{owner}' must pass exactly one model/tag argument (e.g. `{model}(\"tag\")`)"
-                ))
-            } else if matches!(model, "RandomOracle" | "ROM" | "QROM") && !matches!(args[0].value.node, Expr::Str(_)) {
-                Some(format!(
-                    "oracle '{oname}' in protocol '{owner}' uses `{model}` with a non-string tag; expected `{model}(\"...\")`"
-                ))
+                Some(format!("oracle '{oname}' in protocol '{owner}' must pass exactly one model/tag argument (e.g. `{model}(\"tag\")`)"))
+            } else if matches!(model, "RandomOracle" | "ROM" | "QROM")
+                && !matches!(&args[0].value.node, Expr::Str(s) if !s.trim().is_empty())
+            {
+                Some(format!("oracle '{oname}' in protocol '{owner}' uses `{model}` with an empty or non-string tag; expected `{model}(\"...\")`"))
             } else {
                 None
             }
         }
-        _ => Some(format!(
-            "oracle '{oname}' in protocol '{owner}' must be declared as `oracles {oname}: RandomOracle(\"tag\")` (allowed models: {})",
-            ALLOWED_ORACLE_MODELS.join(", ")
-        )),
+        _ => Some(format!("oracle '{oname}' in protocol '{owner}' must be declared as `oracles {oname}: RandomOracle(\"tag\")` (allowed models: {})", ALLOWED_ORACLE_MODELS.join(", "))),
     };
     if let Some(message) = model_err {
-        diags.push(
-            DiagnosticEnvelope::error(
-                "E_SYN_UNEXPECTED_TOKEN",
-                OvenVerdict::Raw,
-                span,
-                message,
-            )
+        diags.push(DiagnosticEnvelope::error("E_SYN_UNEXPECTED_TOKEN", OvenVerdict::Raw, span, message)
             .with_cause(BurnCause::SyntaxOrTypeError)
-            .with_repair(format!(
-                "Use a closed oracle model ({}), e.g. `oracles {oname}: RandomOracle(\"domain/tag\")`.",
-                ALLOWED_ORACLE_MODELS.join(", ")
-            )),
-        );
+            .with_repair(format!("Use a closed oracle model ({}), e.g. `oracles {oname}: RandomOracle(\"domain/tag\")`.", ALLOWED_ORACLE_MODELS.join(", "))));
     }
 }
 
@@ -592,15 +566,14 @@ pub fn check_protocol_header_clauses(
                     let mut atoms = Vec::new();
                     assumption_atoms(&r.node, &mut atoms);
                     for atom in atoms {
-                        check_assumption_like(
-                            decl_kind, "requires", name, atom, r.span, &idx, diags,
-                        );
+                        check_assumption_like(decl_kind, "requires", name, atom, r.span, &idx, diags);
                     }
                 }
             }
             _ => {}
         }
     }
+    crate::schemes::check_theorem_claim_notions(decls, diags);
 }
 
 fn check_deliver_leak_proto(
@@ -817,17 +790,20 @@ pub fn check_scenario_clauses(
                 .get(t)
                 .or_else(|| functionality_parties.get(t))
         });
-        let attack_names: BTreeSet<&str> =
-            attacks.iter().map(|a| a.node.name.as_str()).collect();
+        let attack_names: BTreeSet<&str> = attacks.iter().map(|a| a.node.name.as_str()).collect();
+        let mut seen_scenario_parties = BTreeSet::new();
         for entry in parties {
             let trimmed = entry.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
+            if trimmed.is_empty() { continue; }
             let (party, role) = match trimmed.split_once(char::is_whitespace) {
                 Some((p, r)) => (p.trim(), r.trim()),
                 None => (trimmed, ""),
             };
+            if !seen_scenario_parties.insert(party) {
+                diags.push(DiagnosticEnvelope::error("E_DUPLICATE_DECL", OvenVerdict::Raw, decl.span, format!("duplicate party '{party}' in scenario '{name}' `parties:` list"))
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!("List party '{party}' only once in scenario '{name}'.")));
+            }
             if let Some(exp) = expected_parties {
                 if !exp.is_empty() && !exp.contains(party) {
                     diags.push(
@@ -918,55 +894,34 @@ pub fn check_stub_constraints(
         else {
             continue;
         };
+        let mut prop_tags = BTreeSet::new();
         for p in &constraints.properties {
-            if CapTag::parse(&p.node).is_none() {
-                diags.push(
-                    DiagnosticEnvelope::error(
-                        "E_SYN_UNEXPECTED_TOKEN",
-                        OvenVerdict::Raw,
-                        p.span,
-                        format!("unknown stub property tag '{}' on stub '{name}'", p.node),
-                    )
+            if let Some(tag) = CapTag::parse(&p.node) {
+                prop_tags.insert(tag);
+            } else {
+                diags.push(DiagnosticEnvelope::error("E_SYN_UNEXPECTED_TOKEN", OvenVerdict::Raw, p.span, format!("unknown stub property tag '{}' on stub '{name}'", p.node))
                     .with_cause(BurnCause::SyntaxOrTypeError)
-                    .with_repair(format!(
-                        "Use a registered capability tag (e.g. AEAD, IND_CCA2, CONSTANT_TIME, PQ_SAFE) instead of '{}'.",
-                        p.node
-                    )),
-                );
+                    .with_repair(format!("Use a registered capability tag (e.g. AEAD, IND_CCA2, CONSTANT_TIME, PQ_SAFE) instead of '{}'.", p.node)));
             }
         }
         for v in &constraints.view {
             if ViewTrait::parse(&v.node).is_none() {
-                diags.push(
-                    DiagnosticEnvelope::error(
-                        "E_SYN_UNEXPECTED_TOKEN",
-                        OvenVerdict::Raw,
-                        v.span,
-                        format!("unknown stub view trait '{}' on stub '{name}'", v.node),
-                    )
+                diags.push(DiagnosticEnvelope::error("E_SYN_UNEXPECTED_TOKEN", OvenVerdict::Raw, v.span, format!("unknown stub view trait '{}' on stub '{name}'", v.node))
                     .with_cause(BurnCause::SyntaxOrTypeError)
-                    .with_repair(format!(
-                        "Use a registered view trait (e.g. stateless, stateful, public_nonce) instead of '{}'.",
-                        v.node
-                    )),
-                );
+                    .with_repair(format!("Use a registered view trait (e.g. stateless, stateful, public_nonce) instead of '{}'.", v.node)));
             }
         }
         for f in &constraints.forbid {
-            if CapTag::parse(&f.node).is_none() {
-                diags.push(
-                    DiagnosticEnvelope::error(
-                        "E_SYN_UNEXPECTED_TOKEN",
-                        OvenVerdict::Raw,
-                        f.span,
-                        format!("unknown stub forbidden tag '{}' on stub '{name}'", f.node),
-                    )
+            if let Some(tag) = CapTag::parse(&f.node) {
+                if prop_tags.contains(&tag) {
+                    diags.push(DiagnosticEnvelope::error("E_TYPE_MISMATCH", OvenVerdict::Raw, f.span, format!("stub '{name}' both requires and forbids capability tag '{}'", f.node))
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(format!("Remove '{}' from either `properties:` or `forbid:` on stub '{name}'.", f.node)));
+                }
+            } else {
+                diags.push(DiagnosticEnvelope::error("E_SYN_UNEXPECTED_TOKEN", OvenVerdict::Raw, f.span, format!("unknown stub forbidden tag '{}' on stub '{name}'", f.node))
                     .with_cause(BurnCause::SyntaxOrTypeError)
-                    .with_repair(format!(
-                        "Use a registered capability tag (e.g. QUANTUM_BROKEN, DETERMINISTIC) instead of '{}'.",
-                        f.node
-                    )),
-                );
+                    .with_repair(format!("Use a registered capability tag (e.g. QUANTUM_BROKEN, DETERMINISTIC) instead of '{}'.", f.node)));
             }
         }
         if let Some(t) = &constraints.threat {

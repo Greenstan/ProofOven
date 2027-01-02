@@ -69,7 +69,7 @@ pub(super) fn compute_call_sccs(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
     state.sccs
 }
 
-fn param_is_unsigned_type(param: &Param, aliases: &TypeAliasTable) -> bool {
+pub(super) fn param_is_unsigned_type(param: &Param, aliases: &TypeAliasTable) -> bool {
     let Some(ty) = &param.ty else {
         return false;
     };
@@ -108,7 +108,7 @@ pub(super) fn measure_uses_signed_int(
     match expr {
         Expr::Ident(name) => param_map
             .get(name.as_str())
-            .is_some_and(|p| param_is_signed_int_type(p, aliases)),
+            .is_some_and(|p| p.ty.is_none() || param_is_signed_int_type(p, aliases)),
         Expr::Call { callee, args, .. } => {
             if matches!(
                 callee_base_name(&callee.node),
@@ -210,6 +210,8 @@ pub(super) fn mutual_measure_strictly_decreases(
     callee_measure: &Expr,
     callee_params: &[&str],
     call_args: &[(Option<String>, Expr)],
+    pos_vars: &BTreeSet<String>,
+    signed_params: &BTreeSet<&str>,
 ) -> bool {
     let mut subst = BTreeMap::new();
     for p in callee_params {
@@ -217,13 +219,18 @@ pub(super) fn mutual_measure_strictly_decreases(
             subst.insert((*p).to_string(), arg.clone());
         }
     }
-    let instantiated = substitute_locals(callee_measure, &subst, 4);
-    expr_strictly_smaller_than_measure(&instantiated, caller_measure)
+    let instantiated = substitute_locals(callee_measure, &subst, 8);
+    expr_strictly_smaller_than_measure(&instantiated, caller_measure, pos_vars, signed_params)
 }
 
-fn expr_strictly_smaller_than_measure(inst: &Expr, caller_measure: &Expr) -> bool {
+fn expr_strictly_smaller_than_measure(
+    inst: &Expr,
+    caller_measure: &Expr,
+    pos_vars: &BTreeSet<String>,
+    signed_params: &BTreeSet<&str>,
+) -> bool {
     match caller_measure {
-        Expr::Ident(u_var) => expr_strictly_smaller_than_var(inst, u_var),
+        Expr::Ident(u_var) => expr_strictly_smaller_than_var(inst, u_var, pos_vars, signed_params),
         Expr::Call { callee, args, .. }
             if matches!(
                 callee_base_name(&callee.node),
@@ -232,11 +239,7 @@ fn expr_strictly_smaller_than_measure(inst: &Expr, caller_measure: &Expr) -> boo
         {
             if let (
                 Expr::Ident(u_var),
-                Expr::Call {
-                    callee: c2,
-                    args: a2,
-                    ..
-                },
+                Expr::Call { callee: c2, args: a2, .. },
             ) = (&args[0].value.node, inst)
             {
                 callee_base_name(&c2.node) == callee_base_name(&callee.node)
@@ -260,8 +263,13 @@ fn expr_strictly_smaller_than_measure(inst: &Expr, caller_measure: &Expr) -> boo
                 return false;
             }
             for (u_e, v_e) in u_elems.iter().zip(v_elems.iter()) {
-                if expr_strictly_smaller_than_measure(&v_e.node, &u_e.node) {
+                if expr_strictly_smaller_than_measure(&v_e.node, &u_e.node, pos_vars, signed_params) {
                     return true;
+                }
+                if let (Some(uk), Some(vk)) = (eval_const_i128(&u_e.node), eval_const_i128(&v_e.node)) {
+                    if uk > vk && vk >= 0 {
+                        return true;
+                    }
                 }
                 if v_e.node != u_e.node {
                     return false;
@@ -302,7 +310,7 @@ pub(super) fn collect_measure_var_idents(expr: &Expr, out: &mut BTreeSet<String>
             collect_measure_var_idents(&base.node, out);
             collect_measure_var_idents(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             collect_measure_var_idents(&base.node, out);
             if let Some(s) = start {
                 collect_measure_var_idents(&s.node, out);
@@ -322,6 +330,19 @@ pub(super) fn collect_measure_var_idents(expr: &Expr, out: &mut BTreeSet<String>
         Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
             for x in xs {
                 collect_measure_var_idents(&x.node, out);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                collect_measure_var_idents(&k.node, out);
+                collect_measure_var_idents(&v.node, out);
+            }
+        }
+        Expr::ListComp { elem, iter, filter, .. } | Expr::SetComp { elem, iter, filter, .. } => {
+            collect_measure_var_idents(&elem.node, out);
+            collect_measure_var_idents(&iter.node, out);
+            if let Some(f) = filter {
+                collect_measure_var_idents(&f.node, out);
             }
         }
         Expr::IfExpr {

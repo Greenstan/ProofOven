@@ -1,4 +1,4 @@
-use proofoven_syntax::{Expr, Span, Spanned, Stmt};
+use proofoven_syntax::{Expr, Span, Spanned, Stmt, TopDecl};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::type_canon::CanonType;
@@ -165,8 +165,10 @@ pub(super) fn check_declared_kind_presence(
             })
             .collect();
 
-        let incompatible_inferred = inferred_kind
-            .filter(|&inf| !kinds_compatible(kind, inf, by_role));
+        let incompatible_inferred = inferred_kind.filter(|&inf| {
+            !kinds_compatible(kind, inf, by_role)
+                && !declared_kinds.iter().any(|&dk| kinds_compatible(dk, inf, by_role))
+        });
 
         if !missing.is_empty() {
             let missing_desc: Vec<String> = missing
@@ -208,6 +210,163 @@ pub(super) fn check_declared_kind_presence(
                 ),
                 span: scheme_span,
             });
+        }
+    }
+}
+
+/// Validate `claim: <Scheme> is <Notion>` applicability against declared or inferred scheme kinds.
+pub fn check_theorem_claim_notions(
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<crate::diag::DiagnosticEnvelope>,
+) {
+    use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
+    use proofoven_syntax::{BinOp, TopDecl};
+
+    const KNOWN_SCHEME_NOTIONS: &[&str] = &[
+        "IND_CPA", "IND_CCA", "IND_CCA2", "OW_CPA", "INT_CTXT",
+        "EUF_CMA", "sUF_CMA", "SUF_CMA", "PRP", "SPRP",
+        "CR", "CRHF", "KEM_IND_CPA", "KEM_IND_CCA", "Hiding", "Binding",
+    ];
+
+    fn scheme_kinds_from_decl(kinds: &[String], bounds: &[String], body: &[Spanned<TopDecl>]) -> Vec<SchemeKind> {
+        let mut out = Vec::new();
+        for s in kinds.iter().chain(bounds.iter()) {
+            if let Some(k) = SchemeKind::parse(s) {
+                if !out.contains(&k) {
+                    out.push(k);
+                }
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+        let mut by_role: BTreeMap<&'static str, usize> = BTreeMap::new();
+        for (idx, m) in body.iter().enumerate() {
+            let mname = match &m.node {
+                TopDecl::Fn { name, .. } | TopDecl::SchemeAlias { name, .. } => name.as_str(),
+                _ => continue,
+            };
+            if let Some(rk) = super::kinds::canonical_method_role(mname) {
+                by_role.entry(rk).or_insert(idx);
+            }
+        }
+        let has = |r: &str| by_role.contains_key(r);
+        if has("encapsulate") || has("decapsulate") {
+            out.push(SchemeKind::KEM);
+        } else if has("sign") {
+            out.push(SchemeKind::Sig);
+        } else if has("tag") {
+            out.push(SchemeKind::MAC);
+        } else if has("encrypt") || has("decrypt") {
+            out.push(SchemeKind::SymEnc);
+        } else if has("commit") {
+            out.push(SchemeKind::Commitment);
+        } else if has("hash") {
+            out.push(SchemeKind::Hash);
+        } else if has("encode") || has("decode") {
+            out.push(SchemeKind::Codec);
+        }
+        out
+    }
+
+    fn collect_mod_schemes(items: &[Spanned<TopDecl>], prefix: &[String], out: &mut BTreeMap<String, Vec<SchemeKind>>) {
+        for item in items {
+            match &item.node {
+                TopDecl::Module { name, body, .. } => {
+                    let mut next = prefix.to_vec();
+                    next.push(name.clone());
+                    collect_mod_schemes(body, &next, out);
+                }
+                TopDecl::Scheme { name, kinds, bounds, body, .. } => {
+                    let ks = scheme_kinds_from_decl(kinds, bounds, body);
+                    if !ks.is_empty() {
+                        let q = if prefix.is_empty() { name.clone() } else { format!("{}.{name}", prefix.join(".")) };
+                        out.entry(name.clone()).or_insert_with(|| ks.clone());
+                        out.insert(q, ks);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_notion_atoms<'a>(expr: &'a Expr, span: Span, out: &mut Vec<(String, String, Span)>) {
+        match expr {
+            Expr::Binary { op: BinOp::And | BinOp::Or | BinOp::Implies | BinOp::Iff, lhs, rhs } => {
+                collect_notion_atoms(&lhs.node, lhs.span, out);
+                collect_notion_atoms(&rhs.node, rhs.span, out);
+            }
+            Expr::Binary { op: BinOp::IsNotion, lhs, rhs } => {
+                if let (Some(scheme_path), Some(notion_path)) =
+                    (super::analyze::expr_fn_path(&lhs.node), super::analyze::expr_fn_path(&rhs.node))
+                {
+                    let notion = notion_path.rsplit('.').next().unwrap_or(&notion_path).to_string();
+                    out.push((scheme_path, notion, span));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut scheme_kinds: BTreeMap<String, Vec<SchemeKind>> = BTreeMap::new();
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Module { name, body, .. } => {
+                collect_mod_schemes(body, std::slice::from_ref(name), &mut scheme_kinds);
+            }
+            TopDecl::Scheme { name, kinds, bounds, body, .. } => {
+                let ks = scheme_kinds_from_decl(kinds, bounds, body);
+                if !ks.is_empty() {
+                    scheme_kinds.entry(name.clone()).or_insert(ks);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for decl in decls {
+        let (decl_kind, tname, claim) = match &decl.node {
+            TopDecl::Theorem { name, headers, .. } => ("theorem", name.as_str(), headers.claim.as_ref()),
+            TopDecl::Lemma { name, headers, .. } => ("lemma", name.as_str(), headers.claim.as_ref()),
+            _ => continue,
+        };
+        let Some(claim_spanned) = claim else { continue };
+        let mut atoms = Vec::new();
+        collect_notion_atoms(&claim_spanned.node, claim_spanned.span, &mut atoms);
+        for (scheme_path, notion, span) in atoms {
+            if !KNOWN_SCHEME_NOTIONS.contains(&notion.as_str()) {
+                continue;
+            }
+            let Some(kinds) = scheme_kinds
+                .get(&scheme_path)
+                .or_else(|| scheme_path.rsplit('.').next().and_then(|s| scheme_kinds.get(s)))
+            else {
+                continue;
+            };
+            if !kinds.iter().any(|k| k.accepts_notion(&notion)) {
+                let kind_list = kinds.iter().map(|k| k.name()).collect::<Vec<_>>().join(" + ");
+                let valid_list: Vec<&str> = kinds
+                    .iter()
+                    .flat_map(|k| k.applicable_notions().iter().copied())
+                    .collect();
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_SCHEME_KIND_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!(
+                            "{decl_kind} '{tname}' claims security notion '{notion}' on scheme '{scheme_path}' of kind `{kind_list}`, which does not apply (applicable: [{}])",
+                            valid_list.join(", ")
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(if valid_list.is_empty() {
+                        format!("Scheme kind `{kind_list}` has no standard security notions.")
+                    } else {
+                        format!("Use an applicable notion for `{kind_list}` (e.g. `{}`).", valid_list[0])
+                    }),
+                );
+            }
         }
     }
 }

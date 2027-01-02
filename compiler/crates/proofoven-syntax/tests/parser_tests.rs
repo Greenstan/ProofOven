@@ -973,11 +973,14 @@ cat = p || q
     // Nested index target: `m[c][r] += 1`
     match &sf.items[11].node {
         TopDecl::Stmt(Stmt::Assign {
-            pattern: Pattern::Index { index, .. },
+            pattern: Pattern::Place { root, steps },
             value,
             ..
         }) => {
-            assert_eq!(index.node, Expr::Ident("r".to_string()));
+            assert_eq!(root, "m");
+            assert_eq!(steps.len(), 2);
+            assert!(matches!(&steps[0], PlaceStep::Index(e) if e.node == Expr::Ident("c".to_string())));
+            assert!(matches!(&steps[1], PlaceStep::Index(e) if e.node == Expr::Ident("r".to_string())));
             match &value.node {
                 Expr::Binary {
                     op: BinOp::Add,

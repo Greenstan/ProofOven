@@ -306,14 +306,11 @@ pub fn replace_expr_in_expr(
             base: Box::new(replace_expr_in_expr(base, target, replacement)),
             index: Box::new(replace_expr_in_expr(index, target, replacement)),
         },
-        Expr::Slice { base, start, end } => Expr::Slice {
+        Expr::Slice { base, start, end, inclusive } => Expr::Slice {
             base: Box::new(replace_expr_in_expr(base, target, replacement)),
-            start: start
-                .as_ref()
-                .map(|s| Box::new(replace_expr_in_expr(s, target, replacement))),
-            end: end
-                .as_ref()
-                .map(|e| Box::new(replace_expr_in_expr(e, target, replacement))),
+            start: start.as_ref().map(|s| Box::new(replace_expr_in_expr(s, target, replacement))),
+            end: end.as_ref().map(|e| Box::new(replace_expr_in_expr(e, target, replacement))),
+            inclusive: *inclusive,
         },
         Expr::Range {
             start,
@@ -397,18 +394,9 @@ pub fn replace_expr_in_stmts(
                 ty: ty.clone(),
                 value: replace_expr_in_expr(value, target, replacement),
             },
-            Stmt::Sample { pattern, dist } => Stmt::Sample {
-                pattern: pattern.clone(),
-                dist: replace_expr_in_expr(dist, target, replacement),
-            },
-            Stmt::Recv {
-                pattern,
-                source,
-                from_recv,
-            } => Stmt::Recv {
-                pattern: pattern.clone(),
-                source: replace_expr_in_expr(source, target, replacement),
-                from_recv: *from_recv,
+            Stmt::Sample { pattern, ty, dist } => Stmt::Sample { pattern: pattern.clone(), ty: ty.clone(), dist: replace_expr_in_expr(dist, target, replacement) },
+            Stmt::Recv { pattern, ty, source, from_recv } => Stmt::Recv {
+                pattern: pattern.clone(), ty: ty.clone(), source: replace_expr_in_expr(source, target, replacement), from_recv: *from_recv,
             },
             Stmt::Return(e) => {
                 Stmt::Return(e.as_ref().map(|ex| replace_expr_in_expr(ex, target, replacement)))

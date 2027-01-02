@@ -1,4 +1,4 @@
-use proofoven_syntax::{Expr, LambdaBody, Pattern, Spanned, Stmt};
+use proofoven_syntax::{Expr, LambdaBody, Pattern, PlaceStep, Spanned, Stmt};
 use std::collections::BTreeSet;
 
 // ===========================================================================
@@ -28,6 +28,14 @@ fn collect_read_idents_in_pattern_lhs(pat: &Pattern, out: &mut BTreeSet<String>)
         Pattern::Field { base, .. } => {
             out.insert(base.clone());
         }
+        Pattern::Place { root, steps } => {
+            out.insert(root.clone());
+            for step in steps {
+                if let PlaceStep::Index(index) = step {
+                    collect_read_idents_in_expr(&index.node, out);
+                }
+            }
+        }
     }
 }
 
@@ -37,7 +45,7 @@ fn collect_read_idents_in_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
             collect_read_idents_in_pattern_lhs(pattern, out);
             collect_read_idents_in_expr(&value.node, out);
         }
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, dist, .. } => {
             collect_read_idents_in_pattern_lhs(pattern, out);
             collect_read_idents_in_expr(&dist.node, out);
         }
@@ -165,7 +173,7 @@ fn collect_read_idents_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_read_idents_in_expr(&base.node, out);
             collect_read_idents_in_expr(&index.node, out);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             collect_read_idents_in_expr(&base.node, out);
             if let Some(s) = start {
                 collect_read_idents_in_expr(&s.node, out);

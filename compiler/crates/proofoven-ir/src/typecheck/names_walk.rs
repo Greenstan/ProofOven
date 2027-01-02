@@ -29,7 +29,7 @@ pub(super) fn check_names_in_stmt(
             check_names_in_assign_target(pattern, span, globals, locals, diags);
             collect_pattern_bound_names(pattern, locals);
         }
-        Stmt::Sample { pattern, dist } => {
+        Stmt::Sample { pattern, dist, .. } => {
             check_names_in_expr(&dist.node, dist.span, globals, locals, diags);
             check_names_in_assign_target(pattern, span, globals, locals, diags);
             collect_pattern_bound_names(pattern, locals);
@@ -144,6 +144,14 @@ fn check_names_in_assign_target(
         Pattern::Field { base, .. } => {
             check_ident_in_scope(base, span, globals, locals, diags);
         }
+        Pattern::Place { root, steps } => {
+            check_ident_in_scope(root, span, globals, locals, diags);
+            for step in steps {
+                if let PlaceStep::Index(index) = step {
+                    check_names_in_expr(&index.node, index.span, globals, locals, diags);
+                }
+            }
+        }
         Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
             for p in ps {
                 check_names_in_assign_target(p, span, globals, locals, diags);
@@ -223,7 +231,7 @@ pub(super) fn check_names_in_expr(
             check_names_in_expr(&base.node, base.span, globals, locals, diags);
             check_names_in_expr(&index.node, index.span, globals, locals, diags);
         }
-        Expr::Slice { base, start, end } => {
+        Expr::Slice { base, start, end, .. } => {
             check_names_in_expr(&base.node, base.span, globals, locals, diags);
             if let Some(s) = start {
                 check_names_in_expr(&s.node, s.span, globals, locals, diags);
