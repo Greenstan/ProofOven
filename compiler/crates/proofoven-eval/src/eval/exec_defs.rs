@@ -1,11 +1,12 @@
 use super::session::EvalSession;
+use super::type_check::coerce_and_check_type;
 use super::types::{ControlFlow, MAX_TREE_CALL_DEPTH};
 use super::value_helpers::coerce_for_type_expr;
 use crate::stdlib::{set_dedup, values_equal};
 use crate::value::Value;
 use proofoven_ir::names::display_from_any_internal;
 use proofoven_syntax::{BinOp, Expr, Param, Stmt, UnaryOp};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl EvalSession {
     pub(super) fn exec_sbox(&mut self, name: &str, pos_args: &[Value]) -> Result<Value, String> {
@@ -28,7 +29,9 @@ impl EvalSession {
         let raw_x = &pos_args[0];
         let x = coerce_for_type_expr(raw_x.clone(), def.param.ty.as_ref(), self)?;
         if let Some(tbl) = &def.table {
-            let idx = x.as_i128()? as usize;
+            let idx_i = x.as_i128()?;
+            let idx = usize::try_from(idx_i)
+                .map_err(|_| format!("sbox {name} index {idx_i} out of bounds"))?;
             let val = tbl
                 .get(idx)
                 .copied()
@@ -70,35 +73,73 @@ impl EvalSession {
             .structs
             .get(name)
             .cloned()
+            .ok_or_else(|| format!("undefined struct '{name}'"))?;
+        let field_types = self
+            .struct_field_types
+            .get(name)
+            .cloned()
             .unwrap_or_default();
         let display_name = display_from_any_internal(name);
-        let mut m = BTreeMap::new();
-        m.insert("__type".to_string(), Value::Str("Struct".to_string()));
-        m.insert("__name".to_string(), Value::Str(display_name.clone()));
-        if name != display_name {
-            m.insert("__struct_key".to_string(), Value::Str(name.to_string()));
-        }
+        let mut out_fields = BTreeMap::new();
         if pos_args.len() == 1 && named_args.is_empty() {
             if let Value::Map(inner) = &pos_args[0] {
-                for (k, v) in inner {
-                    if !k.starts_with("__") {
-                        m.insert(k.clone(), v.clone());
+                for k in inner.keys() {
+                    if !fields.iter().any(|f| f == k) {
+                        return Err(format!("struct '{display_name}' has no field '{k}'"));
                     }
                 }
-                return Ok(Value::Map(m));
+                for fname in &fields {
+                    let raw = inner.get(fname).cloned().ok_or_else(|| {
+                        format!("missing required field '{fname}' in struct '{display_name}'")
+                    })?;
+                    let checked = coerce_and_check_type(raw, field_types.get(fname), self)?;
+                    out_fields.insert(fname.clone(), checked);
+                }
+                return Ok(Value::Struct {
+                    name: display_name,
+                    fields: out_fields,
+                });
+            }
+        }
+        if pos_args.len() > fields.len() {
+            return Err(format!(
+                "struct '{display_name}' expects at most {} positional argument(s), got {}",
+                fields.len(),
+                pos_args.len()
+            ));
+        }
+        let mut seen_named: BTreeSet<&str> = BTreeSet::new();
+        for (k, _) in named_args {
+            if !fields.iter().any(|f| f == k) {
+                return Err(format!("struct '{display_name}' has no field '{k}'"));
+            }
+            if !seen_named.insert(k.as_str()) {
+                return Err(format!(
+                    "duplicate field argument '{k}' in struct '{display_name}'"
+                ));
             }
         }
         for (i, fname) in fields.iter().enumerate() {
-            if let Some(v) = pos_args.get(i) {
-                m.insert(fname.clone(), v.clone());
-            } else if let Some((_, v)) = named_args.iter().find(|(k, _)| k == fname) {
-                m.insert(fname.clone(), v.clone());
+            let pos_v = pos_args.get(i);
+            let named_v = named_args.iter().find(|(k, _)| k == fname).map(|(_, v)| v);
+            if pos_v.is_some() && named_v.is_some() {
+                return Err(format!(
+                    "duplicate argument for field '{fname}' in struct '{display_name}'"
+                ));
             }
+            let raw = pos_v
+                .or(named_v)
+                .cloned()
+                .ok_or_else(|| {
+                    format!("missing required field '{fname}' in struct '{display_name}'")
+                })?;
+            let checked = coerce_and_check_type(raw, field_types.get(fname), self)?;
+            out_fields.insert(fname.clone(), checked);
         }
-        for (k, v) in named_args {
-            m.entry(k.clone()).or_insert_with(|| v.clone());
-        }
-        Ok(Value::Map(m))
+        Ok(Value::Struct {
+            name: display_name,
+            fields: out_fields,
+        })
     }
 
     pub(super) fn exec_zk_tx(

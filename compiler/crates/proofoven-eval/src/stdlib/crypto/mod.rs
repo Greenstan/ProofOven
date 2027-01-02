@@ -16,6 +16,7 @@ mod p256_curve;
 mod p256_field;
 mod p384;
 mod poseidon2;
+mod ristretto255;
 mod sigma_ipa;
 mod sigma_ristretto;
 mod symmetric;
@@ -34,15 +35,17 @@ pub use bls12_381::{
     make_bls_g2_point, make_bls_gt_point, BLS_SIG_G1_RFC9380_DST,
 };
 pub(crate) use bls12_381::{
-    serialize_bls_gt_bytes, value_to_bls_g1_affine, value_to_bls_g2, value_to_bls_g2_affine,
+    serialize_bls_gt_bytes, value_to_bls_g1_affine, value_to_bls_g2_affine,
     value_to_bls_gt,
 };
 pub use curve_params::{bls_order, p256_order, p384_order, p384_prime, ristretto_order};
+pub(crate) use dispatch_pk::sample_uniform_below;
 pub use ec_ops::{
-    curve_generator, curve_identity, ec_add, ec_curve_name, ec_is_on_curve, ec_neg,
+    curve_generator, curve_identity, ec_add, ec_curve_name, ec_is_identity, ec_is_on_curve, ec_neg,
     ec_order_for_curve, ec_point_to_bytes, ec_point_to_hex, ec_points_equal, ec_scalar_mul,
     is_curve_namespace,
 };
+pub use ristretto255::{ristretto_decode, ristretto_encode};
 pub(crate) use ec_point::EdPoint;
 pub use ec_point::{
     is_ec_point, make_p256_point, make_p384_point, make_ristretto_point, p384_from_bytes,
@@ -69,7 +72,7 @@ pub(crate) use sigma_ristretto::{
     ed_decode_subgroup_to_value, ed_encode_value_point, hash_to_ristretto_value,
 };
 pub use sigma_ristretto::sigma_pedersen_commit;
-pub use zkp::ristretto_point_to_zkp_bytes;
+pub use zkp::{check_false_string_stmt, ristretto_point_to_zkp_bytes};
 pub use zkp_sim::sim_prove_zkp_call;
 
 use crate::eval::EvalSession;

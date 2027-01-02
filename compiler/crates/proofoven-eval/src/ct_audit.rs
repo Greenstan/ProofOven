@@ -104,12 +104,18 @@ pub fn ct_audit_aes_gcm_encrypt(
     ];
     let val = with_audit_session(|session| {
         crypto::call("AES_GCM.encrypt", &args, &[], session)
-            .expect("AES_GCM.encrypt builtin must exist")
+            .unwrap_or_else(|| Err("AES_GCM.encrypt builtin missing".to_string()))
     })?;
     match val {
         Value::Tuple(mut items) if items.len() == 2 => {
-            let tag_bytes = items.pop().unwrap().as_bytes()?;
-            let ct = items.pop().unwrap().as_bytes()?;
+            let tag_val = items
+                .pop()
+                .ok_or_else(|| "AES_GCM.encrypt missing tag element".to_string())?;
+            let ct_val = items
+                .pop()
+                .ok_or_else(|| "AES_GCM.encrypt missing ciphertext element".to_string())?;
+            let tag_bytes = tag_val.as_bytes()?;
+            let ct = ct_val.as_bytes()?;
             let tag: [u8; 16] = tag_bytes
                 .try_into()
                 .map_err(|_| "AES_GCM.encrypt returned invalid tag length".to_string())?;
@@ -138,12 +144,18 @@ pub fn ct_audit_chacha20_poly1305_encrypt(
     ];
     let val = with_audit_session(|session| {
         crypto::call("ChaCha20_Poly1305.encrypt", &args, &[], session)
-            .expect("ChaCha20_Poly1305.encrypt builtin must exist")
+            .unwrap_or_else(|| Err("ChaCha20_Poly1305.encrypt builtin missing".to_string()))
     })?;
     match val {
         Value::Tuple(mut items) if items.len() == 2 => {
-            let tag_bytes = items.pop().unwrap().as_bytes()?;
-            let ct = items.pop().unwrap().as_bytes()?;
+            let tag_val = items
+                .pop()
+                .ok_or_else(|| "ChaCha20_Poly1305.encrypt missing tag element".to_string())?;
+            let ct_val = items
+                .pop()
+                .ok_or_else(|| "ChaCha20_Poly1305.encrypt missing ciphertext element".to_string())?;
+            let tag_bytes = tag_val.as_bytes()?;
+            let ct = ct_val.as_bytes()?;
             let tag: [u8; 16] = tag_bytes
                 .try_into()
                 .map_err(|_| "ChaCha20_Poly1305.encrypt returned invalid tag length".to_string())?;

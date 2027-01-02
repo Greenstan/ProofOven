@@ -222,6 +222,16 @@ impl EvalSession {
                         if target_round <= self.current_round {
                             deliveries.push(msg);
                         } else {
+                            let pending_total: usize = self
+                                .pending_attack_deliveries
+                                .values()
+                                .map(Vec::len)
+                                .sum();
+                            if pending_total >= 10_000 {
+                                return Err(ControlFlow::Error(format!(
+                                    "attack `{attack_name}` exceeded pending delivery limit (10000)"
+                                )));
+                            }
                             self.pending_attack_deliveries
                                 .entry(target_round)
                                 .or_default()

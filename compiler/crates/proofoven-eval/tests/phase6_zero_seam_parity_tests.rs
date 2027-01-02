@@ -1478,6 +1478,7 @@ fn scalar_merkle_root_blake3(leaves: &[Vec<u8>]) -> Vec<u8> {
         .map(|leaf| {
             let mut h = blake3::Hasher::new();
             h.update(&[0x00]);
+            h.update(&(leaf.len() as u64).to_be_bytes());
             h.update(leaf);
             *h.finalize().as_bytes()
         })
@@ -1485,13 +1486,15 @@ fn scalar_merkle_root_blake3(leaves: &[Vec<u8>]) -> Vec<u8> {
     while level.len() > 1 {
         let mut next = Vec::with_capacity((level.len() + 1) / 2);
         for chunk in level.chunks(2) {
-            let left = chunk[0];
-            let right = if chunk.len() == 2 { chunk[1] } else { chunk[0] };
-            let mut h = blake3::Hasher::new();
-            h.update(&[0x01]);
-            h.update(&left);
-            h.update(&right);
-            next.push(*h.finalize().as_bytes());
+            if chunk.len() == 2 {
+                let mut h = blake3::Hasher::new();
+                h.update(&[0x01]);
+                h.update(&chunk[0]);
+                h.update(&chunk[1]);
+                next.push(*h.finalize().as_bytes());
+            } else {
+                next.push(chunk[0]);
+            }
         }
         level = next;
     }

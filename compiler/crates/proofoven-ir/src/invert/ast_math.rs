@@ -375,7 +375,7 @@ pub(super) fn mod_inv_big(a: &BigInt, m: &BigInt) -> BigInt {
     x.mod_floor(m)
 }
 
-fn egcd_big(a: &BigInt, b: &BigInt) -> (BigInt, BigInt, BigInt) {
+pub(super) fn egcd_big(a: &BigInt, b: &BigInt) -> (BigInt, BigInt, BigInt) {
     let (mut old_r, mut r) = (a.clone(), b.clone());
     let (mut old_s, mut s) = (BigInt::one(), BigInt::zero());
     let (mut old_t, mut t) = (BigInt::zero(), BigInt::one());
@@ -431,7 +431,37 @@ pub(super) fn euler_phi(n: &BigInt) -> Option<BigInt> {
     euler_phi_and_squarefree(n).map(|(phi, _)| phi)
 }
 
-fn gf_poly_mul_mod_u128(mut a: u128, mut b: u128, m: u128) -> u128 {
+#[inline]
+fn gf_poly_deg_u128(x: u128) -> i32 {
+    if x == 0 {
+        -1
+    } else {
+        127 - x.leading_zeros() as i32
+    }
+}
+
+fn gf_poly_mod_u128(mut a: u128, m: u128) -> u128 {
+    let dm = gf_poly_deg_u128(m);
+    if dm < 0 {
+        return 0;
+    }
+    while a != 0 && gf_poly_deg_u128(a) >= dm {
+        let shift = (gf_poly_deg_u128(a) - dm) as u32;
+        a ^= m << shift;
+    }
+    a
+}
+
+fn gf_poly_gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = gf_poly_mod_u128(a, b);
+        a = b;
+        b = r;
+    }
+    a
+}
+
+pub(super) fn gf_poly_mul_mod_u128(mut a: u128, mut b: u128, m: u128) -> u128 {
     let n = if m == 0 { 0 } else { 127 - m.leading_zeros() };
     let top = 1u128 << n;
     let mut res = 0u128;
@@ -448,29 +478,96 @@ fn gf_poly_mul_mod_u128(mut a: u128, mut b: u128, m: u128) -> u128 {
     res
 }
 
-pub(super) fn gf_inv_const(a: u128, deg: u32, low: u64) -> u128 {
-    if a == 0 || deg == 0 || deg > 64 {
-        return 0;
+/// Rabin irreducibility test over `GF(2)` for a monic polynomial of degree `deg`
+/// whose low `deg` bits are `low` (the implied `x^deg` term is supplied here).
+pub(super) fn gf_poly_is_irreducible(deg: u8, low: u64) -> bool {
+    if deg == 0 || deg > 64 {
+        return false;
+    }
+    if deg == 1 {
+        return true;
+    }
+    let n = deg as u32;
+    if low & 1 == 0 {
+        return false;
+    }
+    let mask: u128 = (1u128 << n) - 1;
+    let m = (1u128 << n) | ((low as u128) & mask);
+    let xpoly = 2u128 % m;
+    let mut powers: Vec<u128> = Vec::with_capacity(n as usize + 1);
+    powers.push(xpoly);
+    for _ in 1..=n {
+        let prev = powers[powers.len() - 1];
+        powers.push(gf_poly_mul_mod_u128(prev, prev, m));
+    }
+    if powers[n as usize] != xpoly {
+        return false;
+    }
+    let mut temp = n;
+    let mut primes = Vec::new();
+    let mut d = 2u32;
+    while d * d <= temp {
+        if temp % d == 0 {
+            primes.push(d);
+            while temp % d == 0 {
+                temp /= d;
+            }
+        }
+        d += 1;
+    }
+    if temp > 1 {
+        primes.push(temp);
+    }
+    for q in primes {
+        let k = n / q;
+        if gf_poly_gcd_u128(powers[k as usize] ^ xpoly, m) != 1 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Extended Euclidean inversion over `GF(2)[x]`.
+/// Returns `None` when `deg` is outside `1..=64`, `a == 0`, or `gcd(a, m) != 1`.
+pub(super) fn gf_inv_const(a: u128, deg: u32, low: u64) -> Option<u128> {
+    if deg == 0 || deg > 64 {
+        return None;
     }
     let mask: u128 = if deg >= 64 {
         u64::MAX as u128
     } else {
         (1u128 << deg) - 1
     };
-    let m = (1u128 << deg) | ((low as u128) & mask);
-    if deg == 1 {
-        return 1;
+    let a = a & mask;
+    if a == 0 {
+        return None;
     }
-    let mut exp = (1u128 << deg) - 2;
-    let mut base = a & mask;
-    let mut res = 1u128;
-    while exp > 0 {
-        if exp & 1 == 1 {
-            res = gf_poly_mul_mod_u128(res, base, m);
+    if a == 1 {
+        return Some(1);
+    }
+    let full_poly: u128 = (1u128 << deg) | ((low as u128) & mask);
+    let mut r0: u128 = full_poly;
+    let mut r1: u128 = a;
+    let mut t0: u128 = 0;
+    let mut t1: u128 = 1;
+    while r1 != 0 {
+        let d0 = 127 - r0.leading_zeros();
+        let d1 = 127 - r1.leading_zeros();
+        if d0 < d1 {
+            std::mem::swap(&mut r0, &mut r1);
+            std::mem::swap(&mut t0, &mut t1);
+            continue;
         }
-        base = gf_poly_mul_mod_u128(base, base, m);
-        exp >>= 1;
+        let shift = d0 - d1;
+        r0 ^= r1 << shift;
+        t0 ^= t1 << shift;
+        if r0 == 0 {
+            break;
+        }
     }
-    res & mask
+    if r1 != 1 {
+        return None;
+    }
+    Some(t1 & mask)
 }
 

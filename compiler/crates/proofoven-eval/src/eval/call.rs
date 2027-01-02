@@ -22,6 +22,14 @@ impl EvalSession {
         let bv = self.eval_expr_cf(base)?;
         let arg0 = self.eval_expr_cf(&args[0].value)?;
         if matches!(bv, Value::List(_) | Value::Bytes(_) | Value::Matrix { .. }) {
+            if let Some(res) = super::builtins_override::try_call_builtin_override(
+                field,
+                &[bv.clone(), arg0.clone()],
+                &[],
+                self,
+            ) {
+                return res.map_err(ControlFlow::Error);
+            }
             return stdlib::call_builtin(field, &[bv, arg0], &[], self).map_err(ControlFlow::Error);
         }
         let method = self.eval_field(bv, field)?;
@@ -103,7 +111,7 @@ impl EvalSession {
         if matches!(&cv, Value::BuiltinFn(n) if n == "ElGamal.ThresholdExp") {
             let vals = self.eval_threshold_exp_args(args)?;
             let out = crypto::call("ElGamal.ThresholdExp", &vals, &[], self)
-                .unwrap()
+                .unwrap_or_else(|| Err("ElGamal.ThresholdExp builtin missing".to_string()))
                 .map_err(ControlFlow::Error)?;
             return Ok(Some(out));
         }
@@ -115,7 +123,7 @@ impl EvalSession {
     fn eval_call_threshold_exp(&mut self, args: &[CallArg]) -> Result<Value, ControlFlow> {
         let vals = self.eval_threshold_exp_args(args)?;
         crypto::call("ElGamal.ThresholdExp", &vals, &[], self)
-            .unwrap()
+            .unwrap_or_else(|| Err("ElGamal.ThresholdExp builtin missing".to_string()))
             .map_err(ControlFlow::Error)
     }
 

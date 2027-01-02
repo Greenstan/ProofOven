@@ -1,11 +1,9 @@
 use super::Compiler;
 use crate::eval::comparison_allows_literal;
-use crate::stdlib::{bigint_to_be_bytes_fixed, bigint_to_value, math, parse_raw_bigint};
+use crate::stdlib::{bigint_to_value, parse_raw_bigint};
 use crate::value::Value;
 use crate::vm::builtin_dispatch::extract_i64_imm;
 use crate::vm::types::Op;
-use num_bigint::BigInt;
-use num_traits::ToPrimitive;
 use proofoven_syntax::{BinOp, Expr, Spanned, UnaryOp};
 
 impl<'a> Compiler<'a> {
@@ -44,13 +42,8 @@ impl<'a> Compiler<'a> {
             Expr::Bits { raw, width } => {
                 let b = parse_raw_bigint(raw).ok()?;
                 let val = match width {
-                    Some(8) => Value::Int(
-                        math::mod_norm(&b, &BigInt::from(256))
-                            .to_i128()
-                            .unwrap_or(0),
-                    ),
-                    Some(w) if *w >= 16 => Value::Bytes(bigint_to_be_bytes_fixed(&b, (*w + 7) / 8)),
-                    Some(w) => bigint_to_value(b & ((BigInt::from(1u8) << *w) - 1)),
+                    Some(0) => return None,
+                    Some(w) => Value::new_bits_from_bigint(*w, &b).ok()?,
                     None => bigint_to_value(b),
                 };
                 let c = self.intern_const(val)?;
@@ -114,6 +107,7 @@ impl<'a> Compiler<'a> {
                     self.compile_expr(lhs)?;
                     let jf = self.emit(Op::JumpIfFalseKeep(0));
                     self.compile_expr(rhs)?;
+                    self.emit(Op::EnsureBool);
                     let end = self.cur_pc()?;
                     self.patch_jump(jf, end);
                     return Some(());
@@ -122,6 +116,7 @@ impl<'a> Compiler<'a> {
                     self.compile_expr(lhs)?;
                     let jt = self.emit(Op::JumpIfTrueKeep(0));
                     self.compile_expr(rhs)?;
+                    self.emit(Op::EnsureBool);
                     let end = self.cur_pc()?;
                     self.patch_jump(jt, end);
                     return Some(());
@@ -347,8 +342,10 @@ impl<'a> Compiler<'a> {
                             if self.lookup_local(s).is_some() {
                                 self.compile_expr(k)?;
                             } else {
-                                let c = self.intern_const(Value::Str(s.clone()))?;
-                                self.emit(Op::LoadConst(c));
+                                // DS:EXT-GW5-115: Resolve top-level constants/globals for bare keys
+                                // identically to AST eval, falling back to literal identifier string.
+                                let name_idx = self.intern_name(s)?;
+                                self.emit(Op::LoadGlobalOrIdentStr(name_idx));
                             }
                         }
                         _ => self.compile_expr(k)?,

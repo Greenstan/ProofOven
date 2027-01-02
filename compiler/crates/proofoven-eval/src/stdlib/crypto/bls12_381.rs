@@ -28,8 +28,7 @@ use sha2::Sha256;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use super::ct_limbs::value_bytes_cow;
 use super::curve_params::bls_order;
@@ -47,20 +46,18 @@ pub(super) type BlsG1Prepared = <Bls12_381 as Pairing>::G1Prepared;
 pub(super) type BlsG2Prepared = <Bls12_381 as Pairing>::G2Prepared;
 
 thread_local! {
-    static BLS_G1_CACHE: RefCell<HashMap<[u8; 48], G1Affine>> = RefCell::new(HashMap::with_capacity(64));
-    static BLS_G2_CACHE: RefCell<HashMap<[u8; 96], G2Affine>> = RefCell::new(HashMap::with_capacity(64));
-    static BLS_H2G1_CACHE: RefCell<HashMap<[u8; 32], G1Affine>> = RefCell::new(HashMap::with_capacity(32));
-    pub(super) static ED_VALID_POINT_CACHE: RefCell<HashSet<([u64; 4], [u64; 4])>> = RefCell::new(HashSet::with_capacity(128));
-    pub(super) static ED_DECODE_CACHE: RefCell<HashMap<[u8; 32], EdExt>> = RefCell::new(HashMap::with_capacity(64));
+    static BLS_G1_CACHE: RefCell<BTreeMap<[u8; 48], G1Affine>> = const { RefCell::new(BTreeMap::new()) };
+    static BLS_G2_CACHE: RefCell<BTreeMap<[u8; 96], G2Affine>> = const { RefCell::new(BTreeMap::new()) };
+    static BLS_H2G1_CACHE: RefCell<BTreeMap<[u8; 32], G1Affine>> = const { RefCell::new(BTreeMap::new()) };
+    pub(super) static ED_VALID_POINT_CACHE: RefCell<BTreeSet<([u64; 4], [u64; 4])>> = const { RefCell::new(BTreeSet::new()) };
+    pub(super) static ED_DECODE_CACHE: RefCell<BTreeMap<[u8; 32], EdExt>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 fn bls_g1_gen_bytes() -> &'static [u8; 48] {
     static BYTES: OnceLock<[u8; 48]> = OnceLock::new();
     BYTES.get_or_init(|| {
         let mut arr = [0u8; 48];
-        G1Affine::generator()
-            .serialize_compressed(&mut arr[..])
-            .expect("G1 generator serialize");
+        let _ = G1Affine::generator().serialize_compressed(&mut arr[..]);
         arr
     })
 }
@@ -69,9 +66,7 @@ fn bls_g1_id_bytes() -> &'static [u8; 48] {
     static BYTES: OnceLock<[u8; 48]> = OnceLock::new();
     BYTES.get_or_init(|| {
         let mut arr = [0u8; 48];
-        G1Affine::identity()
-            .serialize_compressed(&mut arr[..])
-            .expect("G1 identity serialize");
+        let _ = G1Affine::identity().serialize_compressed(&mut arr[..]);
         arr
     })
 }
@@ -80,9 +75,7 @@ fn bls_g2_gen_bytes() -> &'static [u8; 96] {
     static BYTES: OnceLock<[u8; 96]> = OnceLock::new();
     BYTES.get_or_init(|| {
         let mut arr = [0u8; 96];
-        G2Affine::generator()
-            .serialize_compressed(&mut arr[..])
-            .expect("G2 generator serialize");
+        let _ = G2Affine::generator().serialize_compressed(&mut arr[..]);
         arr
     })
 }
@@ -91,9 +84,7 @@ fn bls_g2_id_bytes() -> &'static [u8; 96] {
     static BYTES: OnceLock<[u8; 96]> = OnceLock::new();
     BYTES.get_or_init(|| {
         let mut arr = [0u8; 96];
-        G2Affine::identity()
-            .serialize_compressed(&mut arr[..])
-            .expect("G2 identity serialize");
+        let _ = G2Affine::identity().serialize_compressed(&mut arr[..]);
         arr
     })
 }
@@ -167,8 +158,7 @@ pub(super) fn value_to_bls_fr(v: &Value) -> Result<BlsFr, String> {
 
 fn serialize_bls_gt(gt: PairingOutput<Bls12_381>) -> Vec<u8> {
     let mut out = Vec::with_capacity(576);
-    gt.0.serialize_compressed(&mut out)
-        .expect("Fq12 compressed serialization");
+    let _ = gt.0.serialize_compressed(&mut out);
     out
 }
 
@@ -180,9 +170,7 @@ pub fn make_bls_g1_point(p: G1Projective) -> Value {
     let affine: G1Affine = p.into_affine();
     let is_inf = affine.is_zero();
     let mut arr = [0u8; 48];
-    affine
-        .serialize_compressed(&mut arr[..])
-        .expect("G1Affine compressed serialization");
+    let _ = affine.serialize_compressed(&mut arr[..]);
     bls_cache_insert_g1(arr, affine);
     let mut m = BTreeMap::new();
     m.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
@@ -196,9 +184,7 @@ pub fn make_bls_g2_point(q: G2Projective) -> Value {
     let affine: G2Affine = q.into_affine();
     let is_inf = affine.is_zero();
     let mut arr = [0u8; 96];
-    affine
-        .serialize_compressed(&mut arr[..])
-        .expect("G2Affine compressed serialization");
+    let _ = affine.serialize_compressed(&mut arr[..]);
     bls_cache_insert_g2(arr, affine);
     let mut m = BTreeMap::new();
     m.insert("__type".to_string(), Value::Str("ECPoint".to_string()));
@@ -231,25 +217,28 @@ pub(crate) fn value_to_bls_g1_affine(v: &Value) -> Result<G1Affine, String> {
         _ => return Err("expected BLS12_381_G1 point or compressed bytes".to_string()),
     };
     let slice = bytes_cow.as_ref();
-    if slice.len() == 48 {
-        let arr: [u8; 48] = slice.try_into().unwrap();
-        if &arr == bls_g1_gen_bytes() {
-            return Ok(G1Affine::generator());
-        }
-        if &arr == bls_g1_id_bytes() {
-            return Ok(G1Affine::identity());
-        }
-        if let Some(hit) = BLS_G1_CACHE.with(|c| c.borrow().get(&arr).copied()) {
-            return Ok(hit);
-        }
-        // `deserialize_compressed` enforces both on-curve AND prime-order subgroup checks.
-        let affine = G1Affine::deserialize_compressed(&arr[..])
-            .map_err(|e| format!("invalid BLS12_381 G1 point (curve/subgroup check failed): {e}"))?;
-        bls_cache_insert_g1(arr, affine);
-        return Ok(affine);
+    if slice.len() != 48 {
+        return Err(format!(
+            "invalid BLS12_381 G1 point: expected exactly 48 compressed bytes, got {}",
+            slice.len()
+        ));
     }
-    G1Affine::deserialize_compressed(slice)
-        .map_err(|e| format!("invalid BLS12_381 G1 point (curve/subgroup check failed): {e}"))
+    let mut arr = [0u8; 48];
+    arr.copy_from_slice(slice);
+    if &arr == bls_g1_gen_bytes() {
+        return Ok(G1Affine::generator());
+    }
+    if &arr == bls_g1_id_bytes() {
+        return Ok(G1Affine::identity());
+    }
+    if let Some(hit) = BLS_G1_CACHE.with(|c| c.borrow().get(&arr).copied()) {
+        return Ok(hit);
+    }
+    // `deserialize_compressed` enforces both on-curve AND prime-order subgroup checks.
+    let affine = G1Affine::deserialize_compressed(&arr[..])
+        .map_err(|e| format!("invalid BLS12_381 G1 point (curve/subgroup check failed): {e}"))?;
+    bls_cache_insert_g1(arr, affine);
+    Ok(affine)
 }
 
 pub(crate) fn value_to_bls_g2_affine(v: &Value) -> Result<G2Affine, String> {
@@ -264,29 +253,28 @@ pub(crate) fn value_to_bls_g2_affine(v: &Value) -> Result<G2Affine, String> {
         _ => return Err("expected BLS12_381_G2 point or compressed bytes".to_string()),
     };
     let slice = bytes_cow.as_ref();
-    if slice.len() == 96 {
-        let arr: [u8; 96] = slice.try_into().unwrap();
-        if &arr == bls_g2_gen_bytes() {
-            return Ok(G2Affine::generator());
-        }
-        if &arr == bls_g2_id_bytes() {
-            return Ok(G2Affine::identity());
-        }
-        if let Some(hit) = BLS_G2_CACHE.with(|c| c.borrow().get(&arr).copied()) {
-            return Ok(hit);
-        }
-        // `deserialize_compressed` enforces both on-curve AND prime-order subgroup checks.
-        let affine = G2Affine::deserialize_compressed(&arr[..])
-            .map_err(|e| format!("invalid BLS12_381 G2 point (curve/subgroup check failed): {e}"))?;
-        bls_cache_insert_g2(arr, affine);
-        return Ok(affine);
+    if slice.len() != 96 {
+        return Err(format!(
+            "invalid BLS12_381 G2 point: expected exactly 96 compressed bytes, got {}",
+            slice.len()
+        ));
     }
-    G2Affine::deserialize_compressed(slice)
-        .map_err(|e| format!("invalid BLS12_381 G2 point (curve/subgroup check failed): {e}"))
-}
-
-pub(crate) fn value_to_bls_g2(v: &Value) -> Result<G2Projective, String> {
-    Ok(value_to_bls_g2_affine(v)?.into_group())
+    let mut arr = [0u8; 96];
+    arr.copy_from_slice(slice);
+    if &arr == bls_g2_gen_bytes() {
+        return Ok(G2Affine::generator());
+    }
+    if &arr == bls_g2_id_bytes() {
+        return Ok(G2Affine::identity());
+    }
+    if let Some(hit) = BLS_G2_CACHE.with(|c| c.borrow().get(&arr).copied()) {
+        return Ok(hit);
+    }
+    // `deserialize_compressed` enforces both on-curve AND prime-order subgroup checks.
+    let affine = G2Affine::deserialize_compressed(&arr[..])
+        .map_err(|e| format!("invalid BLS12_381 G2 point (curve/subgroup check failed): {e}"))?;
+    bls_cache_insert_g2(arr, affine);
+    Ok(affine)
 }
 
 pub(crate) fn value_to_bls_gt(v: &Value) -> Result<PairingOutput<Bls12_381>, String> {
@@ -300,6 +288,12 @@ pub(crate) fn value_to_bls_gt(v: &Value) -> Result<PairingOutput<Bls12_381>, Str
         Value::Bytes(bs) => Cow::Borrowed(bs.as_slice()),
         _ => return Err("expected BLS12_381_GT element or compressed bytes".to_string()),
     };
+    if bytes.len() != 576 {
+        return Err(format!(
+            "invalid BLS12_381 GT element: expected exactly 576 compressed bytes, got {}",
+            bytes.len()
+        ));
+    }
     let fq12 = Fq12::deserialize_compressed(bytes.as_ref())
         .map_err(|e| format!("invalid BLS12_381 GT element: {e}"))?;
     // Verify prime-order-r subgroup membership in Fq12*.
@@ -309,8 +303,8 @@ pub(crate) fn value_to_bls_gt(v: &Value) -> Result<PairingOutput<Bls12_381>, Str
     Ok(PairingOutput(fq12))
 }
 
-/// Standard IETF RFC 9380 / BLS signature ciphersuite DST for BLS12-381 G1.
-pub const BLS_SIG_G1_RFC9380_DST: &[u8] = b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_";
+/// Standard IETF RFC 9380 / BLS signature Basic ciphersuite DST for BLS12-381 G1 (`_NUL_`).
+pub const BLS_SIG_G1_RFC9380_DST: &[u8] = b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_";
 
 type BlsG1Rfc9380Hasher = MapToCurveBasedHasher<
     G1Projective,
@@ -318,18 +312,21 @@ type BlsG1Rfc9380Hasher = MapToCurveBasedHasher<
     WBMap<ark_bls12_381::g1::Config>,
 >;
 
-fn default_bls_g1_hasher() -> &'static BlsG1Rfc9380Hasher {
-    static HASHER: OnceLock<BlsG1Rfc9380Hasher> = OnceLock::new();
-    HASHER.get_or_init(|| {
-        BlsG1Rfc9380Hasher::new(BLS_SIG_G1_RFC9380_DST)
-            .expect("RFC 9380 BLS12-381 G1 hasher initialization must succeed")
-    })
+fn default_bls_g1_hasher() -> Result<&'static BlsG1Rfc9380Hasher, String> {
+    static HASHER: OnceLock<Result<BlsG1Rfc9380Hasher, String>> = OnceLock::new();
+    HASHER
+        .get_or_init(|| {
+            BlsG1Rfc9380Hasher::new(BLS_SIG_G1_RFC9380_DST)
+                .map_err(|e| format!("RFC 9380 BLS12-381 G1 hasher init failed: {e:?}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 /// RFC 9380 `BLS12381G1_XMD:SHA-256_SSWU_RO_` hash-to-curve with an explicit DST.
 pub fn bls_hash_to_g1_affine_with_dst(msg: &[u8], dst: &[u8]) -> Result<G1Affine, String> {
     if dst == BLS_SIG_G1_RFC9380_DST {
-        return Ok(bls_hash_to_g1_affine(msg));
+        return bls_hash_to_g1_affine(msg);
     }
     let hasher = BlsG1Rfc9380Hasher::new(dst)
         .map_err(|e| format!("BLS12_381.hash_to_g1 RFC 9380 init failed: {e:?}"))?;
@@ -338,14 +335,14 @@ pub fn bls_hash_to_g1_affine_with_dst(msg: &[u8], dst: &[u8]) -> Result<G1Affine
         .map_err(|e| format!("BLS12_381.hash_to_g1 RFC 9380 hash failed: {e:?}"))
 }
 
-pub(super) fn bls_hash_to_g1_affine(msg: &[u8]) -> G1Affine {
+pub(super) fn bls_hash_to_g1_affine(msg: &[u8]) -> Result<G1Affine, String> {
     let key: [u8; 32] = Sha256::digest(msg).into();
     if let Some(hit) = BLS_H2G1_CACHE.with(|c| c.borrow().get(&key).copied()) {
-        return hit;
+        return Ok(hit);
     }
-    let pt = default_bls_g1_hasher()
+    let pt = default_bls_g1_hasher()?
         .hash(msg)
-        .expect("RFC 9380 BLS12-381 G1 hash_to_curve is infallible for valid ciphersuite");
+        .map_err(|e| format!("BLS12_381 hash_to_g1 failed: {e:?}"))?;
     BLS_H2G1_CACHE.with(|c| {
         let mut map = c.borrow_mut();
         if map.len() >= BLS_H2G1_CACHE_CAP {
@@ -353,13 +350,13 @@ pub(super) fn bls_hash_to_g1_affine(msg: &[u8]) -> G1Affine {
         }
         map.insert(key, pt);
     });
-    pt
+    Ok(pt)
 }
 
-/// Deterministic RFC 9380 (`BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_`) hash-to-G1
+/// Deterministic RFC 9380 (`BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`) hash-to-G1
 /// using `expand_message_xmd(SHA-256)` + Simplified SWU + 11-isogeny + cofactor clearing.
-pub fn bls_hash_to_g1(msg: &[u8]) -> G1Projective {
-    bls_hash_to_g1_affine(msg).into_group()
+pub fn bls_hash_to_g1(msg: &[u8]) -> Result<G1Projective, String> {
+    Ok(bls_hash_to_g1_affine(msg)?.into_group())
 }
 
 pub fn bls_gt_generator() -> PairingOutput<Bls12_381> {

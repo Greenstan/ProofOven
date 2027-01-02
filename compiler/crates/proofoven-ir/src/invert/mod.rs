@@ -16,6 +16,7 @@ mod derive;
 mod forbidden;
 mod format;
 mod shape_infer;
+mod small_bijection;
 mod stmt;
 mod transform;
 mod type_infer;

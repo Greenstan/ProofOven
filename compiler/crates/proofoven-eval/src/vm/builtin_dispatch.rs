@@ -105,7 +105,7 @@ pub(super) fn resolve_stdlib_callable(root: &str, fields: &[&str]) -> Option<&'s
     }
     match cur {
         Value::BuiltinFn(canonical) => {
-            if canonical.contains(':') {
+            if canonical.contains(':') && !canonical.starts_with("self_hosted:") {
                 return None;
             }
             Some(canonical.as_str())

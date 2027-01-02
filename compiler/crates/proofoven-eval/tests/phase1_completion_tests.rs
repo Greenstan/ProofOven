@@ -417,8 +417,11 @@ scenario "shape_sc" for ShapeEcho() [seed = 0x1234]:
                         other => panic!("expected Int, got {other:?}"),
                     }
                     match &parts[1] {
-                        Value::Bytes(bs) => assert_eq!(bs.len(), 4),
-                        other => panic!("expected Bytes(4), got {other:?}"),
+                        Value::Bits { width, bytes } => {
+                            assert_eq!(*width, 32);
+                            assert_eq!(bytes.len(), 4);
+                        }
+                        other => panic!("expected Bits(32), got {other:?}"),
                     }
                     match &parts[2] {
                         Value::List(xs) => assert_eq!(xs.len(), 3),

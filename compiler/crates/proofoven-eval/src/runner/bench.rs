@@ -113,8 +113,16 @@ fn run_bigo_sweep(
         });
     };
     let range_val = s.eval_expr(range_expr)?;
-    let (sizes, spec_desc) = if dist::is_range_value(&range_val) {
-        let (start, end, inc, rev) = dist::range_bounds(&range_val)?;
+    let (sizes, spec_desc) = if let Some((start, end, inc, rev)) = match &range_val {
+        Value::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        } => Some((*start, *end, *inclusive, *step < 0)),
+        v if dist::is_range_value(v) => dist::range_bounds(v).ok(),
+        _ => None,
+    } {
         let sep = if inc { "..=" } else { ".." };
         let eff_end = if inc {
             end

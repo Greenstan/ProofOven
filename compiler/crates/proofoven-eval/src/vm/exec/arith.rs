@@ -33,8 +33,8 @@ pub(super) fn exec_add(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
         vm.stack[len - 2] = r;
         vm.stack.truncate(len - 1);
     } else {
-        let rv = vm.stack.pop().unwrap();
-        let lv = vm.stack.pop().unwrap();
+        let rv = vm.pop_stack()?;
+        let lv = vm.pop_stack()?;
         call_bin_fallback(&mut vm.stack, lv, rv, eval_bin_add)?;
     }
     vm.pc = next_pc;
@@ -67,8 +67,8 @@ pub(super) fn exec_sub(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
         vm.stack[len - 2] = r;
         vm.stack.truncate(len - 1);
     } else {
-        let rv = vm.stack.pop().unwrap();
-        let lv = vm.stack.pop().unwrap();
+        let rv = vm.pop_stack()?;
+        let lv = vm.pop_stack()?;
         call_bin_fallback(&mut vm.stack, lv, rv, eval_bin_sub)?;
     }
     vm.pc = next_pc;
@@ -101,8 +101,8 @@ pub(super) fn exec_mul(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
         vm.stack[len - 2] = r;
         vm.stack.truncate(len - 1);
     } else {
-        let rv = vm.stack.pop().unwrap();
-        let lv = vm.stack.pop().unwrap();
+        let rv = vm.pop_stack()?;
+        let lv = vm.pop_stack()?;
         call_bin_fallback(&mut vm.stack, lv, rv, eval_bin_mul)?;
     }
     vm.pc = next_pc;
@@ -133,8 +133,8 @@ pub(super) fn exec_div(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
         vm.stack[len - 2] = r;
         vm.stack.truncate(len - 1);
     } else {
-        let rv = vm.stack.pop().unwrap();
-        let lv = vm.stack.pop().unwrap();
+        let rv = vm.pop_stack()?;
+        let lv = vm.pop_stack()?;
         call_bin_fallback(&mut vm.stack, lv, rv, eval_bin_div)?;
     }
     vm.pc = next_pc;
@@ -166,8 +166,8 @@ pub(super) fn exec_mod(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
         vm.stack[len - 2] = r;
         vm.stack.truncate(len - 1);
     } else {
-        let rv = vm.stack.pop().unwrap();
-        let lv = vm.stack.pop().unwrap();
+        let rv = vm.pop_stack()?;
+        let lv = vm.pop_stack()?;
         call_bin_fallback(&mut vm.stack, lv, rv, eval_bin_mod)?;
     }
     vm.pc = next_pc;
@@ -214,8 +214,8 @@ pub(super) fn exec_bit_xor(vm: &mut VmState, next_pc: usize) -> Result<(), Strin
         vm.stack[len - 2] = r;
         vm.stack.truncate(len - 1);
     } else {
-        let rv = vm.stack.pop().unwrap();
-        let lv = vm.stack.pop().unwrap();
+        let rv = vm.pop_stack()?;
+        let lv = vm.pop_stack()?;
         call_bin_fallback(&mut vm.stack, lv, rv, eval_bin_xor)?;
     }
     vm.pc = next_pc;
@@ -243,8 +243,8 @@ pub(super) fn exec_bit_and(vm: &mut VmState, next_pc: usize) -> Result<(), Strin
         vm.stack[len - 2] = r;
         vm.stack.truncate(len - 1);
     } else {
-        let rv = vm.stack.pop().unwrap();
-        let lv = vm.stack.pop().unwrap();
+        let rv = vm.pop_stack()?;
+        let lv = vm.pop_stack()?;
         call_bin_fallback(&mut vm.stack, lv, rv, eval_bin_bitand)?;
     }
     vm.pc = next_pc;
@@ -272,8 +272,8 @@ pub(super) fn exec_bit_or(vm: &mut VmState, next_pc: usize) -> Result<(), String
         vm.stack[len - 2] = r;
         vm.stack.truncate(len - 1);
     } else {
-        let rv = vm.stack.pop().unwrap();
-        let lv = vm.stack.pop().unwrap();
+        let rv = vm.pop_stack()?;
+        let lv = vm.pop_stack()?;
         call_bin_fallback(&mut vm.stack, lv, rv, eval_bin_bitor)?;
     }
     vm.pc = next_pc;
@@ -308,8 +308,8 @@ pub(super) fn exec_shl(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
         vm.stack[len - 2] = r;
         vm.stack.truncate(len - 1);
     } else {
-        let rv = vm.stack.pop().unwrap();
-        let lv = vm.stack.pop().unwrap();
+        let rv = vm.pop_stack()?;
+        let lv = vm.pop_stack()?;
         if let Err(msg) = call_bin_val_fallback(&mut vm.stack, lv, rv, eval_bin_shl) {
             return Err(msg);
         }
@@ -340,8 +340,8 @@ pub(super) fn exec_shr(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
         vm.stack[len - 2] = r;
         vm.stack.truncate(len - 1);
     } else {
-        let rv = vm.stack.pop().unwrap();
-        let lv = vm.stack.pop().unwrap();
+        let rv = vm.pop_stack()?;
+        let lv = vm.pop_stack()?;
         if let Err(msg) = call_bin_val_fallback(&mut vm.stack, lv, rv, eval_bin_shr) {
             return Err(msg);
         }

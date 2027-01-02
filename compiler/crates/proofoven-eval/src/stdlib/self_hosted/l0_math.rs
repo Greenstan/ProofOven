@@ -262,10 +262,12 @@ pub(super) fn parse_recipient_ids_l0(v: &Value, n: usize) -> Result<Vec<Value>, 
     let mut ids = BTreeSet::new();
     for item in items {
         let id = item.as_i128()?;
-        if id < 1 || (id as usize) > n {
+        let uid = usize::try_from(id)
+            .map_err(|_| format!("recipient user_id {id} out of range 1..={n}"))?;
+        if uid < 1 || uid > n {
             return Err(format!("recipient user_id {id} out of range 1..={n}"));
         }
-        ids.insert(id as usize);
+        ids.insert(uid);
     }
     Ok(ids.into_iter().map(|i| Value::Int(i as i128)).collect())
 }

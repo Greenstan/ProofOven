@@ -1,8 +1,14 @@
-use num_bigint::BigInt;
+use num_bigint::{BigInt, Sign};
 use proofoven_syntax::{LambdaBody, Param};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
+
+/// Maximum concrete bit width allowed for `Value::Bits` allocations (2 MiB).
+pub const MAX_BITS_WIDTH: usize = 1 << 24;
+
+/// Maximum number of elements allowed when eagerly materializing a `Value::Range`.
+pub const MAX_RANGE_MATERIALIZE: usize = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PartyView {
@@ -86,6 +92,10 @@ pub struct EvalOptions {
     pub base_dir: Option<String>,
     pub search_dirs: Vec<String>,
     pub allow_io_dirs: Vec<String>,
+    /// Directory containing the project `ProofOven.kitchen` manifest when known,
+    /// used to resolve relative `allow_io_dirs` entries cleanly (Kimi:RT-4-15).
+    #[serde(default)]
+    pub manifest_dir: Option<String>,
     pub scenario_filter: Option<String>,
     pub input_overrides: BTreeMap<String, String>,
     pub gen_override: Option<String>,
@@ -111,6 +121,52 @@ impl EvalOptions {
         self.seed_bytes = Some(bytes);
         self
     }
+
+    /// Encode the active 256-bit OS entropy seed as lowercase hex for replayable reporting.
+    pub fn seed_bytes_hex(&self) -> Option<String> {
+        self.seed_bytes.map(|bytes| {
+            let mut s = String::with_capacity(64);
+            for b in bytes {
+                use fmt::Write;
+                let _ = write!(&mut s, "{b:02x}");
+            }
+            s
+        })
+    }
+
+    /// Restore an exact 256-bit OS entropy seed from a 64-character hex string.
+    pub fn with_seed_bytes_hex(mut self, hex: &str) -> Result<Self, String> {
+        let cleaned: String = hex
+            .trim()
+            .strip_prefix("0x")
+            .or_else(|| hex.trim().strip_prefix("0X"))
+            .unwrap_or_else(|| hex.trim())
+            .chars()
+            .filter(|c| *c != '_')
+            .collect();
+        if cleaned.len() != 64 {
+            return Err(format!(
+                "seed_bytes hex must be exactly 64 hex chars (32 bytes), got {}",
+                cleaned.len()
+            ));
+        }
+        let mut bytes = [0u8; 32];
+        for (i, slot) in bytes.iter_mut().enumerate() {
+            let pair = &cleaned[i * 2..i * 2 + 2];
+            *slot = u8::from_str_radix(pair, 16)
+                .map_err(|_| format!("invalid hex byte '{pair}' in seed_bytes"))?;
+        }
+        self.seed_bytes = Some(bytes);
+        Ok(self)
+    }
+
+    /// Format a replayable CLI seed specification (`--seed-bytes <hex>` or `--seed 0x<hex>`).
+    pub fn replay_seed_flag(&self) -> String {
+        match self.seed_bytes_hex() {
+            Some(hex) => format!("--seed-bytes {hex}"),
+            None => format!("--seed 0x{:016x}", self.seed),
+        }
+    }
 }
 
 impl Default for EvalOptions {
@@ -126,6 +182,7 @@ impl Default for EvalOptions {
             base_dir: None,
             search_dirs: Vec::new(),
             allow_io_dirs: Vec::new(),
+            manifest_dir: None,
             scenario_filter: None,
             input_overrides: BTreeMap::new(),
             gen_override: None,
@@ -198,6 +255,10 @@ pub enum Value {
     Float(f64),
     Str(String),
     Bytes(Vec<u8>),
+    Bits {
+        width: usize,
+        bytes: Vec<u8>,
+    },
     GfElem {
         val: u64,
         deg: u8,
@@ -218,6 +279,16 @@ pub enum Value {
     Tuple(Vec<Value>),
     Set(Vec<Value>),
     Map(BTreeMap<String, Value>),
+    Struct {
+        name: String,
+        fields: BTreeMap<String, Value>,
+    },
+    Range {
+        start: i128,
+        end: i128,
+        inclusive: bool,
+        step: i128,
+    },
     Closure {
         params: Vec<Param>,
         body: LambdaBody,
@@ -235,6 +306,204 @@ pub enum Value {
 }
 
 impl Value {
+    /// Mask unused high bits in the MSB byte (big-endian) to exact `width` bits.
+    pub fn mask_bits_msb(width: usize, bytes: &mut [u8]) {
+        if width == 0 {
+            for b in bytes {
+                *b = 0;
+            }
+            return;
+        }
+        let rem = width % 8;
+        if rem != 0 {
+            if let Some(msb) = bytes.first_mut() {
+                *msb &= (1u8 << rem) - 1;
+            }
+        }
+    }
+
+    /// Checked byte length for a bit width without `usize` wraparound.
+    pub fn checked_bits_byte_len(width: usize) -> Result<usize, String> {
+        if width > MAX_BITS_WIDTH {
+            return Err(format!(
+                "Bits(n) width out of range: {width} (must be in 0..={MAX_BITS_WIDTH})"
+            ));
+        }
+        width
+            .checked_add(7)
+            .map(|w| w / 8)
+            .ok_or_else(|| format!("Bits(n) width overflow: {width}"))
+    }
+
+    /// Construct an exact-width `Value::Bits` after checking `MAX_BITS_WIDTH` and masking MSB bits.
+    pub fn new_bits(width: usize, mut bytes: Vec<u8>) -> Result<Self, String> {
+        let expected = Self::checked_bits_byte_len(width)?;
+        if bytes.len() != expected {
+            return Err(format!(
+                "Bits({width}) requires {expected} byte(s), got {}",
+                bytes.len()
+            ));
+        }
+        Self::mask_bits_msb(width, &mut bytes);
+        Ok(Value::Bits { width, bytes })
+    }
+
+    /// Construct an exact-width `Value::Bits` from a `BigInt`, masking to the low `width` bits.
+    pub fn new_bits_from_bigint(width: usize, val: &BigInt) -> Result<Self, String> {
+        let nbytes = Self::checked_bits_byte_len(width)?;
+        if width == 0 {
+            return Ok(Value::Bits {
+                width: 0,
+                bytes: Vec::new(),
+            });
+        }
+        let mask = (BigInt::from(1u8) << width) - BigInt::from(1u8);
+        let masked = val & mask;
+        let (_, raw) = masked.to_bytes_be();
+        let mut out = vec![0u8; nbytes];
+        if raw.len() >= nbytes {
+            let start = raw.len() - nbytes;
+            out.copy_from_slice(&raw[start..]);
+        } else {
+            let start = nbytes - raw.len();
+            out[start..].copy_from_slice(&raw);
+        }
+        Self::mask_bits_msb(width, &mut out);
+        Ok(Value::Bits { width, bytes: out })
+    }
+
+    /// Interpret `Value::Bits` as an unsigned big-endian `BigInt`.
+    pub fn bits_to_bigint(bytes: &[u8]) -> BigInt {
+        BigInt::from_bytes_be(Sign::Plus, bytes)
+    }
+
+    /// Construct a validated `Value::Range` (rejects `step == 0`).
+    pub fn new_range(start: i128, end: i128, inclusive: bool, step: i128) -> Result<Self, String> {
+        if step == 0 {
+            return Err("range step cannot be 0".to_string());
+        }
+        Ok(Value::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        })
+    }
+
+    /// Exact element count of a range `(start, end, inclusive, step)` using overflow-safe arithmetic.
+    pub fn range_len(start: i128, end: i128, inclusive: bool, step: i128) -> u128 {
+        if step == 0 {
+            return 0;
+        }
+        let span = if inclusive {
+            if end < start {
+                return 0;
+            }
+            (end as u128).wrapping_sub(start as u128).saturating_add(1)
+        } else {
+            if end <= start {
+                return 0;
+            }
+            (end as u128).wrapping_sub(start as u128)
+        };
+        let mag = step.unsigned_abs();
+        if mag == 1 {
+            span
+        } else {
+            span.div_ceil(mag)
+        }
+    }
+
+    pub fn is_range(&self) -> bool {
+        matches!(self, Value::Range { .. })
+            || matches!(self, Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Range"))
+    }
+
+    pub fn range_to_vec(&self) -> Result<Vec<Value>, String> {
+        let (start, end, inclusive, step) = match self {
+            Value::Range {
+                start,
+                end,
+                inclusive,
+                step,
+            } => (*start, *end, *inclusive, *step),
+            other => return Err(format!("expected Range, got {}", other.type_name())),
+        };
+        if step == 0 {
+            return Err("range step cannot be 0".to_string());
+        }
+        let count = Self::range_len(start, end, inclusive, step);
+        if count > MAX_RANGE_MATERIALIZE as u128 {
+            return Err(format!(
+                "range length {count} exceeds materialization limit ({MAX_RANGE_MATERIALIZE})"
+            ));
+        }
+        let mut out = Vec::with_capacity(count as usize);
+        if step > 0 {
+            let mut cur = start;
+            loop {
+                let ok = if inclusive { cur <= end } else { cur < end };
+                if !ok {
+                    break;
+                }
+                if out.len() >= MAX_RANGE_MATERIALIZE {
+                    return Err(format!(
+                        "range length exceeds materialization limit ({MAX_RANGE_MATERIALIZE})"
+                    ));
+                }
+                out.push(Value::Int(cur));
+                match cur.checked_add(step) {
+                    Some(next) => cur = next,
+                    None => break,
+                }
+            }
+        } else {
+            let nonempty = if inclusive { start <= end } else { start < end };
+            if nonempty {
+                let mut cur = if inclusive {
+                    end
+                } else {
+                    match end.checked_sub(1) {
+                        Some(v) => v,
+                        None => return Ok(out),
+                    }
+                };
+                while cur >= start {
+                    if out.len() >= MAX_RANGE_MATERIALIZE {
+                        return Err(format!(
+                            "range length exceeds materialization limit ({MAX_RANGE_MATERIALIZE})"
+                        ));
+                    }
+                    out.push(Value::Int(cur));
+                    match cur.checked_add(step) {
+                        Some(next) => cur = next,
+                        None => break,
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn as_bytes_slice(&self) -> Option<&[u8]> {
+        match self {
+            Value::Bytes(bs) => Some(bs.as_slice()),
+            Value::Bits { bytes, .. } => Some(bytes.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn into_bytes(self) -> Result<Vec<u8>, String> {
+        match self {
+            Value::Bytes(bs) => Ok(bs),
+            Value::Bits { bytes, .. } => Ok(bytes),
+            Value::Byte(b) => Ok(vec![b]),
+            Value::List(xs) => xs.iter().map(Value::as_u8).collect(),
+            Value::Str(s) => Ok(s.into_bytes()),
+            other => Err(format!("expected Bytes, got {}", other.type_name())),
+        }
+    }
+
     pub fn as_i128(&self) -> Result<i128, String> {
         match self {
             Value::Int(n) => Ok(*n),
@@ -254,6 +523,7 @@ impl Value {
     pub fn as_u8_wrapping(&self) -> Result<u8, String> {
         match self {
             Value::Byte(b) => Ok(*b),
+            Value::Bits { width: 8, bytes } if bytes.len() == 1 => Ok(bytes[0]),
             Value::Int(n) => Ok((*n & 0xFF) as u8),
             Value::GfElem { val, .. } => Ok((*val & 0xFF) as u8),
             Value::BigInt(b) => {
@@ -277,6 +547,7 @@ impl Value {
     pub fn as_u8(&self) -> Result<u8, String> {
         match self {
             Value::Byte(b) => Ok(*b),
+            Value::Bits { width: 8, bytes } if bytes.len() == 1 => Ok(bytes[0]),
             Value::Int(n) if (0..=255).contains(n) => Ok(*n as u8),
             Value::Int(n) => Err(format!(
                 "Byte value out of range: {n} is not in 0..=255"
@@ -318,6 +589,7 @@ impl Value {
     pub fn as_bytes(&self) -> Result<Vec<u8>, String> {
         match self {
             Value::Bytes(b) => Ok(b.clone()),
+            Value::Bits { bytes, .. } => Ok(bytes.clone()),
             Value::Byte(b) => Ok(vec![*b]),
             Value::List(xs) => xs.iter().map(Value::as_u8).collect(),
             Value::Str(s) => Ok(s.as_bytes().to_vec()),
@@ -335,6 +607,7 @@ impl Value {
             Value::Float(_) => "Float",
             Value::Str(_) => "Str",
             Value::Bytes(_) => "Bytes",
+            Value::Bits { .. } => "Bits",
             Value::GfElem { .. } => "GfElem",
             Value::ModInt { .. } => "ModInt",
             Value::Matrix { .. } => "Matrix",
@@ -343,6 +616,8 @@ impl Value {
             Value::Tuple(_) => "Tuple",
             Value::Set(_) => "Set",
             Value::Map(_) => "Map",
+            Value::Struct { .. } => "Struct",
+            Value::Range { .. } => "Range",
             Value::Closure { .. } | Value::BuiltinFn(_) => "Fn",
             Value::Inverse { .. } => "Inverse",
             Value::ProtocolRef(_) => "Protocol",
@@ -372,11 +647,21 @@ impl fmt::Display for Value {
                 }
                 Ok(())
             }
-            Value::GfElem { val, deg, .. } => {
-                if *deg <= 8 {
+            Value::Bits { width, bytes } => {
+                write!(f, "0x")?;
+                for b in bytes {
+                    write!(f, "{b:02x}")?;
+                }
+                write!(f, ":{width}")
+            }
+            Value::GfElem { val, deg, poly } => {
+                let is_default = *deg == 8 && (*poly == 0x11b || *poly == 0x1b);
+                if is_default {
                     write!(f, "GF(2^{deg})(0x{val:02x})")
+                } else if *deg <= 8 {
+                    write!(f, "GF(2^{deg}, 0x{poly:x})(0x{val:02x})")
                 } else {
-                    write!(f, "GF(2^{deg})(0x{val:x})")
+                    write!(f, "GF(2^{deg}, 0x{poly:x})(0x{val:x})")
                 }
             }
             Value::ModInt { val, modulus } => write!(f, "{val} (mod {modulus})"),
@@ -500,6 +785,33 @@ impl fmt::Display for Value {
                     write!(f, "{k}: {v}")?;
                 }
                 write!(f, "}}")
+            }
+            Value::Struct { name, fields } => {
+                write!(f, "{name} {{")?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{k}: {v}")?;
+                }
+                write!(f, "}}")
+            }
+            Value::Range {
+                start,
+                end,
+                inclusive,
+                step,
+            } => {
+                let sep = if *inclusive { "..=" } else { ".." };
+                if *step == 1 {
+                    write!(f, "{start}{sep}{end}")
+                } else if *step == -1 {
+                    write!(f, "reversed({start}{sep}{end})")
+                } else if *step > 1 {
+                    write!(f, "{start}{sep}{end} step {step}")
+                } else {
+                    write!(f, "reversed({start}{sep}{end} step {})", step.unsigned_abs())
+                }
             }
             Value::Closure { .. } => write!(f, "<closure>"),
             Value::BuiltinFn(n) => write!(f, "<fn {n}>"),

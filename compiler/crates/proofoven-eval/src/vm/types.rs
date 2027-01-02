@@ -27,6 +27,7 @@ pub enum Op {
     StoreLocal(u32),
     TakeLocal(u32),
     LoadGlobal(u32),
+    LoadGlobalOrIdentStr(u32),
 
     Pop,
     Dup,
@@ -56,6 +57,7 @@ pub enum Op {
     Neg,
     BitNot,
     Not,
+    EnsureBool,
     Inv,
 
     // Hot immediate arithmetic & bitwise ops
@@ -210,6 +212,8 @@ pub struct BytecodeChunk {
     pub num_locals: usize,
     pub num_iters: usize,
     pub params: usize,
+    pub required_params: usize,
+    pub param_has_default: Vec<bool>,
     pub param_is_byte: Vec<bool>,
     pub param_is_bits8: Vec<bool>,
     pub param_types: Vec<Option<TypeExpr>>,
@@ -348,7 +352,7 @@ pub(super) enum IterState {
         start: i128,
         end: i128,
         inclusive: bool,
-        reversed: bool,
+        step: i128,
         done: bool,
     },
     ItemsArc { arc: Arc<Value>, idx: usize },

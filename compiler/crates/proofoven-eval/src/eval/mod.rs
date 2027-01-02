@@ -28,14 +28,16 @@ mod rewrite_defs;
 mod redact;
 mod value_helpers;
 mod assign;
+mod builtins_override;
 mod free_vars;
 mod ops_cmp;
 mod ops_arith;
 mod ops_div_inv;
 mod ops_bits;
 mod ops_shift_set;
+mod type_check;
 
-pub use session::EvalSession;
+pub use session::{EvalSession, TrialSnapshot};
 pub use types::{
     AttackMessage, BenchDef, ControlFlow, FnDef, FunctionalityDef, FunctionalityInstance,
     ImportedDefs, MAX_TREE_CALL_DEPTH, ProtocolDef, SBoxDef, ScenarioDef, SchemeInverseRedirect,
@@ -43,7 +45,11 @@ pub use types::{
 };
 
 pub(crate) use assign::{
-    EvalLhsStep, LhsStep, assign_map_field, assign_nested_path, extract_nested_lhs_path,
+    EvalLhsStep, LhsStep, assign_map_field, assign_nested_path_checked,
+    assign_struct_field_checked, extract_nested_lhs_path,
+};
+pub(crate) use builtins_override::{
+    checked_seq_index, try_call_builtin_override, value_len_extended,
 };
 pub(crate) use ops_arith::{eval_bin_add, eval_bin_mul, eval_bin_sub};
 pub(crate) use ops_bits::{
@@ -52,12 +58,14 @@ pub(crate) use ops_bits::{
 };
 pub(crate) use ops_cmp::{
     compare_values, comparison_allows_literal, eval_bin_cmp, eval_bin_cmp_with_literal,
+    eval_try_values_equal, eval_values_equal_with_literal,
 };
 pub(crate) use ops_div_inv::{eval_bin_div, eval_bin_mod, eval_bin_pow};
 pub(crate) use ops_shift_set::{
     eval_bin_concat, eval_bin_in, eval_bin_inter, eval_bin_rotl, eval_bin_rotr, eval_bin_shl,
     eval_bin_shr, eval_bin_union,
 };
+pub(crate) use type_check::{coerce_and_check_type, type_needs_runtime_check_with_aliases};
 pub(crate) use value_helpers::{
     coerce_for_type_expr, is_bits8_type_with_aliases, is_scalar_byte_type_with_aliases,
     type_needs_non_byte_coercion,

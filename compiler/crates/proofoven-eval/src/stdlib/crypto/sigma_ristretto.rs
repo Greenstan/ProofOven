@@ -17,7 +17,7 @@ use super::fp25519::{ED25519_L, ED25519_P, Fp25519};
 // ---------------------------------------------------------------------------
 
 /// `sqrt(-1) = 2^((p-1)/4) mod (2^255 - 19)` in `Fp25519`.
-fn fp25519_sqrt_m1() -> Fp25519 {
+pub(super) fn fp25519_sqrt_m1() -> Fp25519 {
     static SQRT_M1: OnceLock<Fp25519> = OnceLock::new();
     *SQRT_M1.get_or_init(|| {
         Fp25519::from_u64x4([
@@ -52,7 +52,7 @@ fn fp25519_pow_p_minus_5_div_8(z: Fp25519) -> Fp25519 {
 }
 
 /// RFC 8032 §5.1.3 square root of `u / v mod (2^255 - 19)`.
-fn fp25519_sqrt_ratio_i(u: Fp25519, v: Fp25519) -> (bool, Fp25519) {
+pub(super) fn fp25519_sqrt_ratio_i(u: Fp25519, v: Fp25519) -> (bool, Fp25519) {
     let v3 = v.sqr().mul(v);
     let v7 = v3.sqr().mul(v);
     let uv3 = u.mul(v3);
@@ -87,7 +87,8 @@ pub(super) fn ed_decode_point_subgroup(bytes: &[u8]) -> Result<EdExt, String> {
     if bytes.len() != 32 {
         return Err(format!("expected 32-byte Ristretto255 point, got {}", bytes.len()));
     }
-    let key: [u8; 32] = bytes.try_into().unwrap();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(bytes);
     if let Some(hit) = ED_DECODE_CACHE.with(|c| c.borrow().get(&key).copied()) {
         return Ok(hit);
     }
@@ -97,7 +98,9 @@ pub(super) fn ed_decode_point_subgroup(bytes: &[u8]) -> Result<EdExt, String> {
 
     let mut y_limbs = [0u64; 4];
     for i in 0..4 {
-        y_limbs[i] = u64::from_le_bytes(y_bytes[i * 8..(i + 1) * 8].try_into().unwrap());
+        let mut limb_buf = [0u8; 8];
+        limb_buf.copy_from_slice(&y_bytes[i * 8..(i + 1) * 8]);
+        y_limbs[i] = u64::from_le_bytes(limb_buf);
     }
     // Check y < p = 2^255 - 19
     let mut ge_p = true;
@@ -156,7 +159,9 @@ fn hash_to_ristretto_point(domain: &[u8]) -> EdExt {
 
         let mut y_limbs = [0u64; 4];
         for i in 0..4 {
-            y_limbs[i] = u64::from_le_bytes(y_bytes[i * 8..(i + 1) * 8].try_into().unwrap());
+            let mut limb_buf = [0u8; 8];
+            limb_buf.copy_from_slice(&y_bytes[i * 8..(i + 1) * 8]);
+            y_limbs[i] = u64::from_le_bytes(limb_buf);
         }
         let y = Fp25519::from_u64x4(y_limbs);
         let y2 = y.sqr();
@@ -172,7 +177,7 @@ fn hash_to_ristretto_point(domain: &[u8]) -> EdExt {
             }
         }
     }
-    unreachable!("SHA-256 hash-to-Ristretto255 always succeeds")
+    EdExt::from_affine(Fp25519::BX, Fp25519::BY)
 }
 
 pub(super) fn hash_to_ristretto_scalar(domain: &[u8], parts: &[&[u8]]) -> BigInt {

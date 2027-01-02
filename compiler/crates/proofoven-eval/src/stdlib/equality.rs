@@ -2,7 +2,7 @@ use super::keys_sets::{strict_value_key_string, value_key_string};
 use super::{crypto, math};
 use crate::value::Value;
 use num_bigint::{BigInt, Sign};
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 /// Structural value equality used by containers, hashing, and internal checks.
 ///
@@ -67,6 +67,34 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
         }
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Bytes(x), Value::Bytes(y)) => x == y,
+        (Value::Bits { width: w1, bytes: b1 }, Value::Bits { width: w2, bytes: b2 }) => {
+            w1 == w2 && b1 == b2
+        }
+        (Value::Bits { width, bytes }, Value::Bytes(bs))
+        | (Value::Bytes(bs), Value::Bits { width, bytes }) => {
+            *width == bs.len().saturating_mul(8) && bytes == bs
+        }
+        (Value::Struct { name: n1, fields: f1 }, Value::Struct { name: n2, fields: f2 }) => {
+            n1 == n2
+                && f1.len() == f2.len()
+                && f1
+                    .iter()
+                    .all(|(k, v)| f2.get(k).is_some_and(|w| values_equal(v, w)))
+        }
+        (
+            Value::Range {
+                start: s1,
+                end: e1,
+                inclusive: i1,
+                step: st1,
+            },
+            Value::Range {
+                start: s2,
+                end: e2,
+                inclusive: i2,
+                step: st2,
+            },
+        ) => s1 == s2 && e1 == e2 && i1 == i2 && st1 == st2,
         // Allow comparing byte lists (like AES state_to_bytes output) directly against Bytes (like Hex(...))
         (Value::Bytes(bs), Value::List(xs)) | (Value::List(xs), Value::Bytes(bs)) => {
             if bs.len() != xs.len() {
@@ -134,8 +162,8 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| values_equal(u, v))
         }
         (Value::Set(x), Value::Set(y)) => {
-            let x_keys: HashSet<String> = x.iter().map(value_key_string).collect();
-            let y_keys: HashSet<String> = y.iter().map(value_key_string).collect();
+            let x_keys: BTreeSet<String> = x.iter().map(value_key_string).collect();
+            let y_keys: BTreeSet<String> = y.iter().map(value_key_string).collect();
             x_keys == y_keys
         }
         (Value::Map(x), Value::Map(y)) => {
@@ -259,6 +287,49 @@ pub fn try_values_equal(a: &Value, b: &Value) -> Result<bool, String> {
         }
         (Value::Str(x), Value::Str(y)) => Ok(x == y),
         (Value::Bytes(x), Value::Bytes(y)) => Ok(x == y),
+        (Value::Bits { width: w1, bytes: b1 }, Value::Bits { width: w2, bytes: b2 }) => {
+            Ok(w1 == w2 && b1 == b2)
+        }
+        (Value::Bits { width, bytes }, Value::Bytes(bs))
+        | (Value::Bytes(bs), Value::Bits { width, bytes }) => {
+            Ok(*width == bs.len().saturating_mul(8) && bytes == bs)
+        }
+        (Value::Struct { name: n1, fields: f1 }, Value::Struct { name: n2, fields: f2 }) => {
+            if n1 != n2 || f1.len() != f2.len() {
+                return Ok(false);
+            }
+            for (k, v) in f1 {
+                let Some(w) = f2.get(k) else {
+                    return Ok(false);
+                };
+                if !try_values_equal(v, w)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (
+            Value::Range {
+                start: s1,
+                end: e1,
+                inclusive: i1,
+                step: st1,
+            },
+            Value::Range {
+                start: s2,
+                end: e2,
+                inclusive: i2,
+                step: st2,
+            },
+        ) => Ok(s1 == s2 && e1 == e2 && i1 == i2 && st1 == st2),
+        (Value::Unit, other) | (other, Value::Unit)
+            if !matches!(other, Value::Map(m) if matches!(
+                m.get("__type").and_then(|t| t.as_str().ok()),
+                Some("Dist") | Some("Domain")
+            )) =>
+        {
+            Ok(false)
+        }
         (Value::Bytes(bs), Value::List(xs)) | (Value::List(xs), Value::Bytes(bs)) => {
             if bs.len() != xs.len() {
                 return Ok(false);
@@ -372,6 +443,14 @@ pub fn values_equal_with_literal(a: &Value, b: &Value) -> Result<bool, String> {
         (Value::Bytes(bs), Value::BigInt(n)) | (Value::BigInt(n), Value::Bytes(bs)) => {
             Ok(&BigInt::from_bytes_be(Sign::Plus, bs) == n)
         }
+        (Value::Bits { bytes, .. }, Value::Int(n))
+        | (Value::Int(n), Value::Bits { bytes, .. }) => {
+            Ok(BigInt::from_bytes_be(Sign::Plus, bytes) == BigInt::from(*n))
+        }
+        (Value::Bits { bytes, .. }, Value::BigInt(n))
+        | (Value::BigInt(n), Value::Bits { bytes, .. }) => {
+            Ok(&BigInt::from_bytes_be(Sign::Plus, bytes) == n)
+        }
         _ => try_values_equal(a, b),
     }
 }
@@ -392,6 +471,30 @@ pub fn values_strict_equal(a: &Value, b: &Value) -> bool {
         (Value::Float(x), Value::Float(y)) => x == y,
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Bytes(x), Value::Bytes(y)) => x == y,
+        (Value::Bits { width: w1, bytes: b1 }, Value::Bits { width: w2, bytes: b2 }) => {
+            w1 == w2 && b1 == b2
+        }
+        (Value::Struct { name: n1, fields: f1 }, Value::Struct { name: n2, fields: f2 }) => {
+            n1 == n2
+                && f1.len() == f2.len()
+                && f1
+                    .iter()
+                    .all(|(k, v)| f2.get(k).is_some_and(|w| values_strict_equal(v, w)))
+        }
+        (
+            Value::Range {
+                start: s1,
+                end: e1,
+                inclusive: i1,
+                step: st1,
+            },
+            Value::Range {
+                start: s2,
+                end: e2,
+                inclusive: i2,
+                step: st2,
+            },
+        ) => s1 == s2 && e1 == e2 && i1 == i2 && st1 == st2,
         (
             Value::GfElem {
                 val: v1,
@@ -454,8 +557,8 @@ pub fn values_strict_equal(a: &Value, b: &Value) -> bool {
                     .all(|(u, v)| values_strict_equal(u, v))
         }
         (Value::Set(x), Value::Set(y)) => {
-            let x_keys: HashSet<String> = x.iter().map(strict_value_key_string).collect();
-            let y_keys: HashSet<String> = y.iter().map(strict_value_key_string).collect();
+            let x_keys: BTreeSet<String> = x.iter().map(strict_value_key_string).collect();
+            let y_keys: BTreeSet<String> = y.iter().map(strict_value_key_string).collect();
             x_keys == y_keys
         }
         (Value::Map(x), Value::Map(y)) => {

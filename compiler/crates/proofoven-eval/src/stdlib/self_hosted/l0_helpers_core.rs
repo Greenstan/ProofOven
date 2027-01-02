@@ -41,6 +41,15 @@ pub fn call_l0_helper(
             }
             Ok(Value::Bytes(buf))
         })(),
+        "__l0_rand_below" => (|| {
+            let bound = value_to_bigint(
+                pos_args
+                    .first()
+                    .ok_or("__l0_rand_below(bound) expects 1 arg")?,
+            )?;
+            let val = crypto::sample_uniform_below(&mut session.rng, &bound)?;
+            Ok(bigint_to_value(val))
+        })(),
         "__l0_zero_bytes" => (|| {
             let n = pos_args
                 .first()

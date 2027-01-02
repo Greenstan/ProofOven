@@ -164,6 +164,7 @@ impl EvalSession {
                     for (vname, fields) in variants {
                         names.push(vname.clone());
                         if fields.is_empty() {
+                            self.enum_nullary_variants.insert(vname.clone());
                             vmap.insert(
                                 vname.clone(),
                                 make_enum_variant(name, vname, Vec::new()),
@@ -188,6 +189,15 @@ impl EvalSession {
                     let key = ctx.key_for(name);
                     self.structs
                         .insert(key.clone(), fields.iter().map(|(f, _)| f.clone()).collect());
+                    let mut ftypes = BTreeMap::new();
+                    for (f, ty) in fields {
+                        let mut rw_ty = ty.clone();
+                        if !siblings.is_empty() {
+                            rewrite_type_expr(&mut rw_ty, siblings);
+                        }
+                        ftypes.insert(f.clone(), rw_ty);
+                    }
+                    self.struct_field_types.insert(key.clone(), ftypes);
                     let val = Value::BuiltinFn(format!("struct:{key}"));
                     self.define_local(key.clone(), val.clone());
                     if let Some(ns_key) = current_ns_key {
@@ -357,6 +367,9 @@ impl EvalSession {
                     self.stubs.insert(key.clone(), ideal);
                     if let Some(out_bytes) = self.extract_stub_output_bytes(rw_ty.as_ref()) {
                         self.stub_output_bytes.insert(key.clone(), out_bytes);
+                    }
+                    if self.extract_stub_returns_byte(rw_ty.as_ref()) {
+                        self.stub_returns_byte.insert(key.clone());
                     }
                     let val = Value::BuiltinFn(format!("RO:{key}"));
                     self.define_local(key.clone(), val.clone());

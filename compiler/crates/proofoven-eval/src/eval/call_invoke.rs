@@ -1,6 +1,8 @@
+use super::builtins_override::try_call_builtin_override;
 use super::free_vars::stmts_contain_yield;
 use super::functionality_helpers::collapse_delivered_map;
 use super::session::EvalSession;
+use super::type_check::coerce_and_check_type;
 use super::types::{ControlFlow, MAX_TREE_CALL_DEPTH};
 use super::value_helpers::{coerce_for_type_expr, make_enum_variant};
 use crate::stdlib::self;
@@ -18,7 +20,26 @@ impl EvalSession {
         named_args: Vec<(String, Value)>,
         using_vals: Vec<(String, Value)>,
     ) -> Result<Value, String> {
+        // DS:EXT-GW5-211: Propagate call-site `using` overrides into direct user-function,
+        // closure, sbox, inverse, and builtin calls uniformly (protocols curry their own `using`).
+        let is_protocol_target = matches!(callee, Value::ProtocolRef(_))
+            || matches!(
+                callee,
+                Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "BoundProtocol")
+            );
+        if !using_vals.is_empty() && !is_protocol_target {
+            let mut umap = BTreeMap::new();
+            for (k, v) in using_vals {
+                umap.insert(k, v);
+            }
+            self.using_stack.push(umap);
+            let res = self.invoke_value(callee, pos_args, named_args, Vec::new());
+            self.using_stack.pop();
+            return res;
+        }
         match callee {
+            Value::Struct { name, .. } => Err(format!("struct '{name}' is not callable")),
+            Value::Range { .. } => Err("value of type Range is not callable".to_string()),
             Value::Closure {
                 params,
                 body,
@@ -124,17 +145,19 @@ impl EvalSession {
                     );
                     return Ok(Value::Map(snap));
                 }
-                if !using_vals.is_empty() {
-                    let mut umap = BTreeMap::new();
-                    for (k, v) in using_vals {
-                        umap.insert(k, v);
-                    }
-                    self.using_stack.push(umap);
-                    let r = stdlib::call_builtin(name, &pos_args, &named_args, self);
-                    self.using_stack.pop();
-                    return r;
+                if let Some(res) = try_call_builtin_override(name, &pos_args, &named_args, self) {
+                    return res;
                 }
-                stdlib::call_builtin(name, &pos_args, &named_args, self)
+                let out = stdlib::call_builtin(name, &pos_args, &named_args, self)?;
+                if let Some(oracle_name) = name.strip_prefix("RO:") {
+                    if self.stub_returns_byte.contains(oracle_name) {
+                        if let Value::Bytes(bs) = out {
+                            let b = bs.first().copied().unwrap_or(0);
+                            return Ok(Value::Byte(b));
+                        }
+                    }
+                }
+                Ok(out)
             }
             other => Err(format!("value of type {} is not callable", other.type_name())),
         }
@@ -186,7 +209,7 @@ impl EvalSession {
                     pos_args.len() + named_args.len()
                 ));
             };
-            let coerced = coerce_for_type_expr(raw, p.ty.as_ref(), self)?;
+            let coerced = coerce_and_check_type(raw, p.ty.as_ref(), self)?;
             self.define_local(p.name.clone(), coerced);
         }
         Ok(())

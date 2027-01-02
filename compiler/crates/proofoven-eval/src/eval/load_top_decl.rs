@@ -127,14 +127,17 @@ impl EvalSession {
             TopDecl::Stub { name, ty, .. } => {
                 if let Some(t) = ty {
                     let key = ctx.key_for(name);
+                    let mut rw_ty = t.clone();
+                    if !siblings.is_empty() {
+                        rewrite_type_expr(&mut rw_ty, siblings);
+                    }
                     if !self.stub_output_bytes.contains_key(&key) {
-                        let mut rw_ty = t.clone();
-                        if !siblings.is_empty() {
-                            rewrite_type_expr(&mut rw_ty, siblings);
-                        }
                         if let Some(out_bytes) = self.extract_stub_output_bytes(Some(&rw_ty)) {
-                            self.stub_output_bytes.insert(key, out_bytes);
+                            self.stub_output_bytes.insert(key.clone(), out_bytes);
                         }
+                    }
+                    if self.extract_stub_returns_byte(Some(&rw_ty)) {
+                        self.stub_returns_byte.insert(key);
                     }
                 }
                 Ok(Value::Unit)

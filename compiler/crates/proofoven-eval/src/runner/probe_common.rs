@@ -34,6 +34,33 @@ pub(super) fn tamper_value(val: &Value) -> Option<Value> {
             }
             Some(Value::Bytes(out))
         }
+        Value::Bits { width, bytes } => {
+            if *width == 0 {
+                return None;
+            }
+            let mut out = bytes.clone();
+            if let Some(last) = out.last_mut() {
+                *last ^= 0x01;
+            }
+            Value::mask_bits_msb(*width, &mut out);
+            Some(Value::Bits {
+                width: *width,
+                bytes: out,
+            })
+        }
+        Value::Struct { name, fields } => {
+            for (k, v) in fields {
+                if let Some(mutated) = tamper_value(v) {
+                    let mut out = fields.clone();
+                    out.insert(k.clone(), mutated);
+                    return Some(Value::Struct {
+                        name: name.clone(),
+                        fields: out,
+                    });
+                }
+            }
+            None
+        }
         Value::Str(s) => {
             if s.is_empty() {
                 Some(Value::Str("x".to_string()))
@@ -130,6 +157,7 @@ pub(super) fn sample_distinct_value(
 pub(super) fn is_large_auth_value(val: &Value) -> bool {
     match val {
         Value::Bytes(bs) => bs.len() >= 4,
+        Value::Bits { width, .. } => *width >= 32,
         Value::Str(s) => s.len() >= 4,
         Value::BigInt(_) => true,
         Value::Tuple(xs) | Value::List(xs) => xs.len() >= 2 || xs.iter().any(is_large_auth_value),

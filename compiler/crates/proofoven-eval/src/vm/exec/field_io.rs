@@ -1,6 +1,7 @@
 use super::VmState;
-use crate::eval::{coerce_for_type_expr, EvalSession};
-use crate::stdlib::math;
+use crate::eval::{
+    assign_struct_field_checked, coerce_and_check_type, value_len_extended, EvalSession,
+};
 use crate::value::Value;
 use crate::vm::builtin_dispatch::with_value_ref;
 use crate::vm::runtime_helpers::eval_field_borrowed;
@@ -34,7 +35,7 @@ pub(super) fn exec_coerce_type(vm: &mut VmState, session: &mut EvalSession, cur_
     let v = vm.pop_stack()?.into_value();
     let ty = &cur_chunk.type_exprs[ty_idx as usize];
     vm.flush_budget(session);
-    let res = coerce_for_type_expr(v, Some(ty), session);
+    let res = coerce_and_check_type(v, Some(ty), session);
     vm.reload_budget(session);
     match res {
         Ok(coerced) => vm.stack.push(VmVal::from_value(coerced)),
@@ -65,23 +66,22 @@ pub(super) fn exec_field_get(vm: &mut VmState, session: &mut EvalSession, cur_ch
 pub(super) fn exec_field_set_local(vm: &mut VmState, session: &mut EvalSession, cur_chunk: &BytecodeChunk, slot: u32, field_idx: u32, next_pc: usize) -> Result<(), String> {
     let val = vm.pop_stack()?.into_value();
     let field = &cur_chunk.names[field_idx as usize];
-    match &mut vm.locals[vm.local_base + slot as usize] {
+    vm.flush_budget(session);
+    let idx = vm.local_base + slot as usize;
+    let res = match &mut vm.locals[idx] {
         VmVal::Shared(arc) => match Arc::make_mut(arc) {
+            Value::Struct { name, fields } => {
+                assign_struct_field_checked(name, fields, field, val, session)
+            }
             Value::Map(m) => {
-                if let Err(e) =
-                    crate::eval::assign_map_field(m, field, val, &session.structs)
-                {
-                    return Err(e);
-                }
+                crate::eval::assign_map_field(m, field, val, &session.structs)
             }
-            other => {
-                return Err(format!("cannot field-assign on {}", other.type_name()));
-            }
+            other => Err(format!("cannot field-assign on {}", other.type_name())),
         },
-        other => {
-            return Err(format!("cannot field-assign on {}", other.type_name()));
-        }
-    }
+        other => Err(format!("cannot field-assign on {}", other.type_name())),
+    };
+    vm.reload_budget(session);
+    res?;
     vm.pc = next_pc;
     Ok(())
 }
@@ -119,7 +119,7 @@ pub(super) fn exec_len(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
     let Some(top) = vm.stack.last_mut() else {
         return Err("VM stack underflow".to_string());
     };
-    match with_value_ref(top, math::value_len) {
+    match with_value_ref(top, value_len_extended) {
         Ok(n) => *top = VmVal::from_i128(n as i128),
         Err(e) => return Err(e),
     }
@@ -130,7 +130,7 @@ pub(super) fn exec_len(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
 #[inline]
 pub(super) fn exec_len_local(vm: &mut VmState, slot: u32, next_pc: usize) -> Result<(), String> {
     let res = match &vm.locals[vm.local_base + slot as usize] {
-        VmVal::Shared(arc) => math::value_len(arc.as_ref()),
+        VmVal::Shared(arc) => value_len_extended(arc.as_ref()),
         other => Err(format!("len() unsupported for {}", other.type_name())),
     };
     match res {

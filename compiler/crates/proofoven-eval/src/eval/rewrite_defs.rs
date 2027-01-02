@@ -168,11 +168,31 @@ pub(super) fn prefix_module_defs(
     for (k, v) in &child.enums {
         defs.enums.insert(k.clone(), v.clone());
     }
+    for v in &child.enum_nullary_variants {
+        defs.enum_nullary_variants.insert(v.clone());
+    }
     for (k, v) in &child.structs {
         if let Some(new_k) = struct_map.get(k) {
             defs.structs.insert(new_k.clone(), v.clone());
         } else {
             defs.structs.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in &child.struct_field_types {
+        let rw_fields: BTreeMap<String, proofoven_syntax::TypeExpr> = v
+            .iter()
+            .map(|(fk, fty)| {
+                let mut rw_ty = fty.clone();
+                if !type_alias_map.is_empty() {
+                    rewrite_type_expr(&mut rw_ty, &type_alias_map);
+                }
+                (fk.clone(), rw_ty)
+            })
+            .collect();
+        if let Some(new_k) = struct_map.get(k) {
+            defs.struct_field_types.insert(new_k.clone(), rw_fields);
+        } else {
+            defs.struct_field_types.insert(k.clone(), rw_fields);
         }
     }
     for (k, v) in &child.type_aliases {
@@ -198,6 +218,13 @@ pub(super) fn prefix_module_defs(
             defs.stub_output_bytes.insert(new_k.clone(), *v);
         } else {
             defs.stub_output_bytes.insert(k.clone(), *v);
+        }
+    }
+    for k in &child.stub_returns_byte {
+        if let Some(new_k) = stub_map.get(k) {
+            defs.stub_returns_byte.insert(new_k.clone());
+        } else {
+            defs.stub_returns_byte.insert(k.clone());
         }
     }
     defs

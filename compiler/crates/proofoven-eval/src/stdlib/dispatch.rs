@@ -150,6 +150,108 @@ pub fn call_builtin_ordered(
     call_builtin_impl(name, pos_args, named_args, session, true)
 }
 
+fn validate_builtin_arity(
+    canonical: &str,
+    pos_args: &[Value],
+    named_args: &[(String, Value)],
+) -> Result<(), String> {
+    if !named_args.is_empty() {
+        if canonical.starts_with("Lattice.")
+            || matches!(
+                canonical,
+                "Matrix"
+                    | "uniform"
+                    | "bernoulli"
+                    | "cbd"
+                    | "discrete_gauss"
+                    | "laplace"
+                    | "choose"
+                    | "tvd"
+                    | "shannon_entropy"
+                    | "entropy"
+                    | "min_entropy"
+                    | "hist"
+            )
+        {
+            // These dispatchers validate their own domain-specific named options.
+        } else {
+            let allowed: &[&str] = match canonical {
+                "merkle_root" | "batch_ec_mul" | "ntt" | "intt" => &["device"],
+                "inv" => &["wrt"],
+                "RSA_OAEP.keygen" | "RSA_PSS.keygen" => &["bits", "allow_insecure_bits"],
+                "RSA_OAEP.encrypt" | "RSA_OAEP.decrypt" => &["label"],
+                "RSA_PSS.sign" | "RSA_PSS.verify" => &["salt_len"],
+                "LatticeTLP.setup" => &["n", "q"],
+                "LatticeTLP.lock" => &["td"],
+                _ => &[],
+            };
+            for (k, _) in named_args {
+                if !allowed.contains(&k.as_str()) {
+                    return Err(format!(
+                        "E_TYPE_ARITY_MISMATCH: `{canonical}` got unexpected named argument `{k}`"
+                    ));
+                }
+            }
+        }
+    }
+    let exact_one = matches!(
+        canonical,
+        "str"
+            | "int"
+            | "float"
+            | "bytes"
+            | "abs"
+            | "len"
+            | "sort"
+            | "sum"
+            | "prod"
+            | "keys"
+            | "values"
+            | "reverse"
+            | "reversed"
+            | "is_prime"
+            | "totient"
+            | "transpose"
+            | "flatten"
+            | "Byte"
+            | "BitsType"
+            | "BytesType"
+            | "Hex.decode"
+            | "Hex.encode"
+            | "Utf8.encode"
+            | "Utf8.decode"
+            | "Alpha26.encode"
+            | "Alpha26.lossy"
+            | "Alpha26.decode"
+            | "from_bytes_be"
+            | "from_bytes_le"
+            | "to_bits"
+            | "from_bits"
+            | "unpad_pkcs7"
+            | "transcript_encode"
+            | "merkle_root"
+    );
+    if exact_one && pos_args.len() != 1 {
+        return Err(format!(
+            "E_TYPE_ARITY_MISMATCH: `{canonical}` expects 1 argument, got {}",
+            pos_args.len()
+        ));
+    }
+    if matches!(canonical, "det" | "inv" | "rref") && !(1..=2).contains(&pos_args.len()) {
+        return Err(format!(
+            "E_TYPE_ARITY_MISMATCH: `{canonical}` expects 1 or 2 arguments, got {}",
+            pos_args.len()
+        ));
+    }
+    if matches!(canonical, "list" | "set") && pos_args.len() > 1 {
+        return Err(format!(
+            "E_TYPE_ARITY_MISMATCH: `{canonical}` expects at most 1 argument, got {}",
+            pos_args.len()
+        ));
+    }
+    Ok(())
+}
+
 fn call_builtin_impl(
     name: &str,
     pos_args: &[Value],
@@ -191,6 +293,7 @@ fn call_builtin_impl(
     } else {
         (pos_args, named_args)
     };
+    validate_builtin_arity(canonical, pos_args, named_args)?;
     if is_l1_tag || self_hosted::is_self_hosted_builtin(canonical) {
         match self_hosted::current_mode() {
             self_hosted::SelfHostedMode::SelfHosted => {

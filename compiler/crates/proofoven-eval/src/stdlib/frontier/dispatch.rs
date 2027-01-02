@@ -40,21 +40,23 @@ pub fn call(
             if pos_args.len() != 1 {
                 return Err("TraitorTracing.setup(n) expects 1 argument".to_string());
             }
-            let n = pos_args[0].as_i128()?;
-            if n <= 0 {
-                return Err("TraitorTracing.setup(n) requires n >= 1".to_string());
+            let n = usize::try_from(pos_args[0].as_i128()?)
+                .map_err(|_| "TraitorTracing.setup(n) requires 1 <= n <= 64".to_string())?;
+            if n == 0 || n > 64 {
+                return Err("TraitorTracing.setup(n) requires 1 <= n <= 64".to_string());
             }
-            tt_setup(n as usize, &mut session.rng)
+            tt_setup(n, &mut session.rng)
         })(),
         "TraitorTracing.keygen" => (|| {
             if pos_args.len() != 2 {
                 return Err("TraitorTracing.keygen(msk, idx) expects 2 arguments".to_string());
             }
-            let idx = pos_args[1].as_i128()?;
-            if idx <= 0 {
+            let idx = usize::try_from(pos_args[1].as_i128()?)
+                .map_err(|_| "TraitorTracing.keygen idx must be >= 1".to_string())?;
+            if idx == 0 {
                 return Err("TraitorTracing.keygen idx must be >= 1".to_string());
             }
-            tt_keygen(&pos_args[0], idx as usize)
+            tt_keygen(&pos_args[0], idx)
         })(),
         "TraitorTracing.encrypt" => (|| {
             if pos_args.len() != 2 {
@@ -68,11 +70,12 @@ pub fn call(
                     "TraitorTracing.encrypt_index(pk, msg, cutoff_i) expects 3 arguments".to_string(),
                 );
             }
-            let cutoff = pos_args[2].as_i128()?;
-            if cutoff <= 0 {
+            let cutoff = usize::try_from(pos_args[2].as_i128()?)
+                .map_err(|_| "TraitorTracing.encrypt_index cutoff_i must be >= 1".to_string())?;
+            if cutoff == 0 {
                 return Err("TraitorTracing.encrypt_index cutoff_i must be >= 1".to_string());
             }
-            tt_encrypt_index_inner(&pos_args[0], &pos_args[1], cutoff as usize, &mut session.rng)
+            tt_encrypt_index_inner(&pos_args[0], &pos_args[1], cutoff, &mut session.rng)
         })(),
         "TraitorTracing.decrypt" => (|| {
             if pos_args.len() != 2 {
@@ -94,21 +97,23 @@ pub fn call(
             if pos_args.len() != 1 {
                 return Err("BroadcastEnc.setup(n) expects 1 argument".to_string());
             }
-            let n = pos_args[0].as_i128()?;
-            if n <= 0 {
-                return Err("BroadcastEnc.setup(n) requires n >= 1".to_string());
+            let n = usize::try_from(pos_args[0].as_i128()?)
+                .map_err(|_| "BroadcastEnc.setup(n) requires 1 <= n <= 256".to_string())?;
+            if n == 0 || n > 256 {
+                return Err("BroadcastEnc.setup(n) requires 1 <= n <= 256".to_string());
             }
-            bc_setup(n as usize, &mut session.rng)
+            bc_setup(n, &mut session.rng)
         })(),
         "BroadcastEnc.keygen" => (|| {
             if pos_args.len() != 2 {
                 return Err("BroadcastEnc.keygen(msk, user_id) expects 2 arguments".to_string());
             }
-            let uid = pos_args[1].as_i128()?;
-            if uid <= 0 {
+            let uid = usize::try_from(pos_args[1].as_i128()?)
+                .map_err(|_| "BroadcastEnc.keygen user_id must be >= 1".to_string())?;
+            if uid == 0 {
                 return Err("BroadcastEnc.keygen user_id must be >= 1".to_string());
             }
-            bc_keygen(&pos_args[0], uid as usize)
+            bc_keygen(&pos_args[0], uid)
         })(),
         "BroadcastEnc.encrypt" => (|| {
             if pos_args.len() != 3 {
@@ -177,11 +182,12 @@ pub fn call(
                         .to_string(),
                 );
             }
-            let thr = pos_args[2].as_i128()?;
-            if thr <= 0 {
+            let thr = usize::try_from(pos_args[2].as_i128()?)
+                .map_err(|_| "ABE.encrypt threshold out of range".to_string())?;
+            if thr == 0 {
                 return Err("ABE.encrypt threshold must be >= 1".to_string());
             }
-            abe_encrypt(&pos_args[0], &pos_args[1], thr as usize, &pos_args[3], &mut session.rng)
+            abe_encrypt(&pos_args[0], &pos_args[1], thr, &pos_args[3], &mut session.rng)
         })(),
         "ABE.decrypt" => (|| {
             if pos_args.len() != 2 {

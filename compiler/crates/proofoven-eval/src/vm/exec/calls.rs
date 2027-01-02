@@ -1,8 +1,8 @@
 use super::call_builtin::site_fast_ok;
 use super::VmState;
 use crate::eval::{
-    coerce_for_type_expr, is_scalar_byte_type_with_aliases, type_needs_non_byte_coercion,
-    EvalSession,
+    coerce_and_check_type, coerce_for_type_expr, is_scalar_byte_type_with_aliases,
+    type_needs_non_byte_coercion, EvalSession,
 };
 use crate::stdlib;
 use crate::value::Value;
@@ -51,7 +51,11 @@ pub(super) fn exec_call_direct<'a>(
                     if let Some(Some(lut)) = session.vm_byte_luts.get(fn_id_usize) {
                         if let Some(cached) = lut[input_b as usize] {
                             vm.tick_step()?;
-                            *vm.stack.last_mut().unwrap() = VmVal::Byte(cached);
+                            if let Some(slot) = vm.stack.last_mut() {
+                                *slot = VmVal::Byte(cached);
+                            } else {
+                                return Err("VM stack underflow".to_string());
+                            }
                             vm.pc = next_pc;
                             return Ok(cur_chunk);
                         }
@@ -64,6 +68,29 @@ pub(super) fn exec_call_direct<'a>(
         vm.tick_step()?;
         if vm.frames.len() >= MAX_CALL_DEPTH {
             return Err("call stack overflow".to_string());
+        }
+        // W7-16 / AUD-EVL-57 / DS:EXT-GW5-223: If trailing omitted parameters have defaults,
+        // delegate to `session.exec_user_fn` so defaults are evaluated identically to AST eval.
+        if argc < callee.params
+            && argc >= callee.required_params
+            && callee.param_has_default[argc..].iter().all(|&has_def| has_def)
+        {
+            let name = &cur_chunk.names[name_idx as usize];
+            let arg_start = vm.stack.len().saturating_sub(argc);
+            vm.arg_buf.clear();
+            for v in vm.stack.drain(arg_start..) {
+                vm.arg_buf.push(v.into_value());
+            }
+            vm.flush_budget(session);
+            let res = session.exec_user_fn(name, &vm.arg_buf, &[]);
+            vm.arg_buf.clear();
+            vm.reload_budget(session);
+            match res {
+                Ok(v) => vm.stack.push(VmVal::from_value(v)),
+                Err(e) => return Err(e),
+            }
+            vm.pc = next_pc;
+            return Ok(cur_chunk);
         }
         // CHK-02: Strict arity checking in VM direct call binding.
         if argc != callee.params {
@@ -93,7 +120,7 @@ pub(super) fn exec_call_direct<'a>(
             } else if callee.has_non_byte_param_coercion {
                 if let Some(ty) = callee.param_types.get(i).and_then(|t| t.as_ref()) {
                     vm.flush_budget(session);
-                    let res = coerce_for_type_expr(v.into_value(), Some(ty), session);
+                    let res = coerce_and_check_type(v.into_value(), Some(ty), session);
                     vm.reload_budget(session);
                     match res {
                         Ok(coerced) => v = VmVal::from_value(coerced),
@@ -281,7 +308,12 @@ pub(super) fn exec_call_global(
                         }
                     } else {
                         match arg.as_i128() {
-                            Ok(n) => n as usize,
+                            Ok(n) => match usize::try_from(n) {
+                                Ok(idx) => idx,
+                                Err(_) => {
+                                    return Err(format!("sbox {name} index {n} out of bounds"))
+                                }
+                            },
                             Err(e) => return Err(e),
                         }
                     };

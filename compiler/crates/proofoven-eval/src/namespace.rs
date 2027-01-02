@@ -275,6 +275,7 @@ fn infer_member_kind(val: &Value) -> NamespaceMemberKind {
             }
         }
         Value::Closure { .. } => NamespaceMemberKind::Fn,
+        Value::Struct { .. } => NamespaceMemberKind::Struct,
         Value::Map(m) => match m.get(NAMESPACE_TYPE_KEY) {
             Some(Value::Str(t)) if t == "Scheme" => NamespaceMemberKind::Scheme,
             Some(Value::Str(t)) if t == "Module" => NamespaceMemberKind::Module,

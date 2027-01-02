@@ -1,7 +1,6 @@
 use super::Compiler;
 use crate::eval::{
-    extract_nested_lhs_path, is_bits8_type_with_aliases, is_scalar_byte_type_with_aliases,
-    type_needs_non_byte_coercion, LhsStep,
+    extract_nested_lhs_path, is_bits8_type_with_aliases, is_scalar_byte_type_with_aliases, LhsStep,
 };
 use crate::value::Value;
 use crate::vm::builtin_dispatch::{extract_i64_imm, resolve_stdlib_callable};
@@ -25,11 +24,9 @@ impl<'a> Compiler<'a> {
                                 } else {
                                     self.emit(Op::ToByte);
                                 }
-                            } else if type_needs_non_byte_coercion(ty.as_ref(), self.type_aliases) {
-                                if let Some(t) = ty.clone() {
-                                    let ty_idx = self.intern_type_expr(t)?;
-                                    self.emit(Op::CoerceType(ty_idx));
-                                }
+                            } else if let Some(t) = ty.clone() {
+                                let ty_idx = self.intern_type_expr(t)?;
+                                self.emit(Op::CoerceType(ty_idx));
                             }
                             if need_val {
                                 self.emit(Op::Dup);
@@ -45,10 +42,7 @@ impl<'a> Compiler<'a> {
                 }
 
                 // Hot peephole fusion for `dst = dst xor src`, `dst = dst xor imm`, `dst = dst >> shift`
-                if !need_val
-                    && !is_scalar_byte_type_with_aliases(ty.as_ref(), self.type_aliases)
-                    && !type_needs_non_byte_coercion(ty.as_ref(), self.type_aliases)
-                {
+                if !need_val && ty.is_none() {
                     if let Pattern::Ident(dst_name) = pattern {
                         if let Some(dst_slot) = self.lookup_always_init_local(dst_name) {
                             if let Expr::Binary { op, lhs, rhs } = &value.node {
@@ -168,11 +162,9 @@ impl<'a> Compiler<'a> {
                     } else {
                         self.emit(Op::ToByte);
                     }
-                } else if type_needs_non_byte_coercion(ty.as_ref(), self.type_aliases) {
-                    if let Some(t) = ty.clone() {
-                        let ty_idx = self.intern_type_expr(t)?;
-                        self.emit(Op::CoerceType(ty_idx));
-                    }
+                } else if let Some(t) = ty.clone() {
+                    let ty_idx = self.intern_type_expr(t)?;
+                    self.emit(Op::CoerceType(ty_idx));
                 }
                 if need_val {
                     self.emit(Op::Dup);
@@ -349,7 +341,7 @@ impl<'a> Compiler<'a> {
 
                 let exit_pc = self.cur_pc()?;
                 self.patch_jump(next_pc, exit_pc);
-                let lctx = self.loop_stack.pop().unwrap();
+                let lctx = self.loop_stack.pop()?;
                 for bp in lctx.break_patches {
                     self.patch_jump(bp, exit_pc);
                 }
@@ -390,7 +382,7 @@ impl<'a> Compiler<'a> {
 
                 let exit_pc = self.cur_pc()?;
                 self.patch_jump(jf, exit_pc);
-                let lctx = self.loop_stack.pop().unwrap();
+                let lctx = self.loop_stack.pop()?;
                 for bp in lctx.break_patches {
                     self.patch_jump(bp, exit_pc);
                 }
@@ -418,11 +410,13 @@ impl<'a> Compiler<'a> {
                     break_result_slot: res_slot,
                 });
 
+                let saved_init = self.local_always_init.clone();
                 self.compile_block(body, false)?;
+                self.restore_init_after_optional(&saved_init);
                 self.emit(Op::Jump(loop_head));
 
                 let exit_pc = self.cur_pc()?;
-                let lctx = self.loop_stack.pop().unwrap();
+                let lctx = self.loop_stack.pop()?;
                 for bp in lctx.break_patches {
                     self.patch_jump(bp, exit_pc);
                 }

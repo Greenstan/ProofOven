@@ -32,23 +32,24 @@ pub(super) fn make_bound_protocol(
 }
 
 pub(super) fn is_sample_descriptor(v: &Value) -> bool {
-    matches!(
-        v,
-        Value::Map(m) if matches!(
-            m.get("__type"),
-            Some(Value::Str(t)) if matches!(
-                t.as_str(),
-                "Dist"
-                    | "ModRing"
-                    | "GFField"
-                    | "Domain"
-                    | "BitsDomain"
-                    | "ArrayDomain"
-                    | "SetDomain"
-                    | "Range"
+    matches!(v, Value::Range { .. })
+        || matches!(
+            v,
+            Value::Map(m) if matches!(
+                m.get("__type"),
+                Some(Value::Str(t)) if matches!(
+                    t.as_str(),
+                    "Dist"
+                        | "ModRing"
+                        | "GFField"
+                        | "Domain"
+                        | "BitsDomain"
+                        | "ArrayDomain"
+                        | "SetDomain"
+                        | "Range"
+                )
             )
         )
-    )
 }
 
 fn resolve_type_alias<'a>(

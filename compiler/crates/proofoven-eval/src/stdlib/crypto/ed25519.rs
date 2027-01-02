@@ -395,18 +395,3 @@ pub(super) fn ed_batch_to_affine(pts: &[EdExt]) -> Vec<(Fp25519, Fp25519)> {
     out
 }
 
-#[inline]
-pub(super) fn ed_affine_to_be_bytes(x: Fp25519, y: Fp25519) -> [u8; 32] {
-    let y_limbs = y.to_canonical_u64x4();
-    let x_limbs = x.to_canonical_u64x4();
-    let mut out = [0u8; 32];
-    out[0..8].copy_from_slice(&y_limbs[3].to_be_bytes());
-    out[8..16].copy_from_slice(&y_limbs[2].to_be_bytes());
-    out[16..24].copy_from_slice(&y_limbs[1].to_be_bytes());
-    out[24..32].copy_from_slice(&y_limbs[0].to_be_bytes());
-    if (x_limbs[0] & 1) == 1 {
-        out[0] |= 0x80;
-    }
-    out
-}
-

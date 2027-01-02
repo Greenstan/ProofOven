@@ -82,6 +82,21 @@ pub(super) fn exec_load_global(vm: &mut VmState, session: &mut EvalSession, cur_
 }
 
 #[inline]
+pub(super) fn exec_load_global_or_ident_str(vm: &mut VmState, session: &mut EvalSession, cur_chunk: &BytecodeChunk, name_idx: u32, next_pc: usize) -> Result<(), String> {
+    let name = &cur_chunk.names[name_idx as usize];
+    let key_str = match lookup_global_vmval(session, name) {
+        Some(v) => match v.into_value() {
+            Value::Str(s) => s,
+            other => other.to_display_string(),
+        },
+        None => name.clone(),
+    };
+    vm.stack.push(VmVal::Shared(Arc::new(Value::Str(key_str))));
+    vm.pc = next_pc;
+    Ok(())
+}
+
+#[inline]
 pub(super) fn exec_dup(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
     if let Some(v) = vm.stack.last().cloned() {
         vm.stack.push(v);
@@ -120,13 +135,18 @@ pub(super) fn exec_concat(vm: &mut VmState, next_pc: usize) -> Result<(), String
                         vm.stack.push(VmVal::Shared(Arc::new(Value::Bytes(out))));
                     }
                     (Value::Bytes(lb), Value::List(xs))
-                        if xs.iter().all(|x| matches!(x, Value::Byte(_))) =>
+                        if xs.iter().all(|x| {
+                            matches!(x, Value::Byte(_))
+                                || matches!(x, Value::Int(n) if (0..=255).contains(n))
+                        }) =>
                     {
                         let mut out = Vec::with_capacity(lb.len() + xs.len());
                         out.extend_from_slice(lb);
                         for x in xs {
-                            if let Value::Byte(b) = x {
-                                out.push(*b);
+                            match x {
+                                Value::Byte(b) => out.push(*b),
+                                Value::Int(n) => out.push(*n as u8),
+                                _ => {}
                             }
                         }
                         vm.stack.push(VmVal::Shared(Arc::new(Value::Bytes(out))));
@@ -279,6 +299,15 @@ pub(super) fn exec_not(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
         Ok(b) => vm.stack.push(VmVal::Bool(!b)),
         Err(e) => return Err(e),
     }
+    vm.pc = next_pc;
+    Ok(())
+}
+
+#[inline]
+pub(super) fn exec_ensure_bool(vm: &mut VmState, next_pc: usize) -> Result<(), String> {
+    let v = vm.pop_stack()?;
+    let b = v.as_bool()?;
+    vm.stack.push(VmVal::Bool(b));
     vm.pc = next_pc;
     Ok(())
 }

@@ -13,8 +13,7 @@ use rand::RngCore;
 use sha2::Digest;
 use sha2::Sha256;
 use std::collections::BTreeMap;
-use std::collections::HashMap;
-use super::ec_ops::{curve_generator, curve_identity, ec_add, ec_curve_name, ec_is_on_curve, ec_neg, ec_order_for_curve, ec_point_to_bytes, ec_points_equal, ec_scalar_mul};
+use super::ec_ops::{curve_generator, curve_identity, ec_add, ec_curve_name, ec_is_identity, ec_is_on_curve, ec_neg, ec_order_for_curve, ec_point_to_bytes, ec_points_equal, ec_scalar_mul};
 
 pub(super) fn parse_threshold_exp_threshold(args: &[Value]) -> Result<String, String> {
     match args {
@@ -150,17 +149,18 @@ pub(super) fn threshold_exp_dleq_challenge(
     g: &Value,
     pk_share: &Value,
     c1: &Value,
+    c2: &Value,
     share: &Value,
     a1: &Value,
     a2: &Value,
 ) -> Result<BigInt, String> {
     let mut h = Sha256::new();
-    h.update(b"ProofOven::ThresholdExp::ChaumPedersen::DLEQ::v1::");
+    h.update(b"ProofOven::ThresholdExp::ChaumPedersen::DLEQ::v2::");
     h.update((tag.len() as u64).to_le_bytes());
     h.update(tag.as_bytes());
     h.update((curve.len() as u64).to_le_bytes());
     h.update(curve.as_bytes());
-    for pt in [g, pk_share, c1, share, a1, a2] {
+    for pt in [g, pk_share, c1, c2, share, a1, a2] {
         let bs = ec_point_to_bytes(pt)?;
         h.update((bs.len() as u64).to_le_bytes());
         h.update(&bs);
@@ -178,7 +178,7 @@ pub(super) fn ec_bsgs_small(curve: &str, gm: &Value, m_max: u64) -> Result<Optio
         return Ok(Some(0));
     }
     let step = ((m_max as f64 + 1.0).sqrt().ceil() as u64).max(1);
-    let mut baby: HashMap<Vec<u8>, u64> = HashMap::with_capacity(step as usize + 1);
+    let mut baby: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
     let mut cur = id;
     for j in 0..step {
         baby.insert(ec_point_to_bytes(&cur)?, j);
@@ -240,8 +240,8 @@ pub(super) fn call_threshold_exp_setup(
             let curve = ec_curve_name(pk)
                 .ok_or("ThresholdExp.encrypt: pk must be an EC point")?
                 .to_string();
-            if !ec_is_on_curve(pk)? {
-                return Err("ThresholdExp.encrypt: pk is not on curve".to_string());
+            if !ec_is_on_curve(pk)? || ec_is_identity(pk) {
+                return Err("ThresholdExp.encrypt: pk must be a non-identity point on curve".to_string());
             }
             let order = ec_order_for_curve(&curve);
             let msg = threshold_exp_value_to_scalar(&pos_args[1], &order)?;
@@ -276,8 +276,8 @@ pub(super) fn call_threshold_exp_setup(
             let curve = ec_curve_name(pk)
                 .ok_or("ThresholdExp.encrypt_batch: pk must be an EC point")?
                 .to_string();
-            if !ec_is_on_curve(pk)? {
-                return Err("ThresholdExp.encrypt_batch: pk is not on curve".to_string());
+            if !ec_is_on_curve(pk)? || ec_is_identity(pk) {
+                return Err("ThresholdExp.encrypt_batch: pk must be a non-identity point on curve".to_string());
             }
             let order = ec_order_for_curve(&curve);
             let g = curve_generator(&curve);

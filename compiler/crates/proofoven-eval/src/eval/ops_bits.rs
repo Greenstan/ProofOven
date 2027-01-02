@@ -1,4 +1,4 @@
-use super::ops_arith::{coerce_gf_pair, reject_bool_arith};
+use super::ops_arith::{coerce_gf_pair, reject_bool_arith, reject_non_numeric_arith};
 use super::types::ControlFlow;
 use crate::stdlib::{
     bigint_to_be_bytes_fixed, bigint_to_value, crypto, math, set_sym_diff_values, text_bytes,
@@ -60,11 +60,61 @@ pub(crate) fn eval_unary_bitnot(v: Value) -> Result<Value, ControlFlow> {
         }),
         Value::BigInt(b) => Ok(bigint_to_value(!b)),
         Value::Bytes(bs) => Ok(Value::Bytes(bs.into_iter().map(|b| !b).collect())),
+        Value::Bits { width, bytes } => {
+            let mut out: Vec<u8> = bytes.into_iter().map(|b| !b).collect();
+            Value::mask_bits_msb(width, &mut out);
+            Ok(Value::Bits { width, bytes: out })
+        }
         other => Err(ControlFlow::Error(format!(
             "unary '~' unsupported for {}",
             other.type_name()
         ))),
     }
+}
+
+fn eval_bits_binop(
+    op_name: &str,
+    w1: usize,
+    a: &[u8],
+    b: &[u8],
+    f: fn(u8, u8) -> u8,
+) -> Result<Value, ControlFlow> {
+    if a.len() != b.len() {
+        return Err(ControlFlow::Error(format!(
+            "{op_name} byte length mismatch: {} vs {}",
+            a.len(),
+            b.len()
+        )));
+    }
+    let mut out: Vec<u8> = a.iter().zip(b.iter()).map(|(&x, &y)| f(x, y)).collect();
+    Value::mask_bits_msb(w1, &mut out);
+    Ok(Value::Bits {
+        width: w1,
+        bytes: out,
+    })
+}
+
+fn eval_bits_with_int(
+    width: usize,
+    bytes: &[u8],
+    other: &Value,
+    op_name: &str,
+    f: fn(&BigInt, &BigInt) -> BigInt,
+) -> Result<Value, ControlFlow> {
+    let av = Value::bits_to_bigint(bytes);
+    let bv = match other {
+        Value::Bits { bytes: ob, .. } => Value::bits_to_bigint(ob),
+        Value::Int(_) | Value::BigInt(_) | Value::Byte(_) => {
+            value_to_bigint(other).map_err(ControlFlow::Error)?
+        }
+        _ => {
+            return Err(ControlFlow::Error(format!(
+                "operator '{op_name}' unsupported for Bits({width}) and {}",
+                other.type_name()
+            )));
+        }
+    };
+    Value::new_bits_from_bigint(width, &f(&av, &bv)).map_err(ControlFlow::Error)
 }
 
 pub(super) fn rot_bytes_left(bs: &[u8], shift: usize) -> Vec<u8> {
@@ -93,7 +143,7 @@ pub(super) fn rot_bytes_right(bs: &[u8], shift: usize) -> Vec<u8> {
 
 #[inline(never)]
 pub(crate) fn eval_bin_clmul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
-    reject_bool_arith("clmul", lv, rv)?;
+    reject_non_numeric_arith("clmul", lv, rv)?;
     let mut x = value_to_bigint(lv).map_err(ControlFlow::Error)?;
     let mut y = value_to_bigint(rv).map_err(ControlFlow::Error)?;
     let mut res = BigInt::zero();
@@ -187,6 +237,21 @@ pub(crate) fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
                 data,
             })
         }
+        (Value::Bits { width: w1, bytes: a }, Value::Bits { width: w2, bytes: b }) => {
+            if w1 != w2 {
+                return Err(ControlFlow::Error(format!(
+                    "xor bit width mismatch: Bits({w1}) vs Bits({w2})"
+                )));
+            }
+            eval_bits_binop("xor", *w1, a, b, |x, y| x ^ y)
+        }
+        (Value::Bits { width, bytes: a }, Value::Bytes(b))
+        | (Value::Bytes(b), Value::Bits { width, bytes: a }) => {
+            eval_bits_binop("xor", *width, a, b, |x, y| x ^ y)
+        }
+        (Value::Bits { width, bytes }, other) | (other, Value::Bits { width, bytes }) => {
+            eval_bits_with_int(*width, bytes, other, "xor", |a, b| a ^ b)
+        }
         (Value::Bytes(a), Value::Bytes(b)) => text_bytes::xor_bytes_slice(a, b)
             .map(Value::Bytes)
             .map_err(ControlFlow::Error),
@@ -231,6 +296,21 @@ pub(crate) fn eval_bin_xor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 pub(crate) fn eval_bin_bitand(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     reject_bool_arith("&", lv, rv)?;
     match (lv, rv) {
+        (Value::Bits { width: w1, bytes: a }, Value::Bits { width: w2, bytes: b }) => {
+            if w1 != w2 {
+                return Err(ControlFlow::Error(format!(
+                    "& bit width mismatch: Bits({w1}) vs Bits({w2})"
+                )));
+            }
+            eval_bits_binop("&", *w1, a, b, |x, y| x & y)
+        }
+        (Value::Bits { width, bytes: a }, Value::Bytes(b))
+        | (Value::Bytes(b), Value::Bits { width, bytes: a }) => {
+            eval_bits_binop("&", *width, a, b, |x, y| x & y)
+        }
+        (Value::Bits { width, bytes }, other) | (other, Value::Bits { width, bytes }) => {
+            eval_bits_with_int(*width, bytes, other, "&", |a, b| a & b)
+        }
         (Value::Bytes(a), Value::Bytes(b)) => {
             let len = a.len().max(b.len());
             let mut out = vec![0u8; len];
@@ -270,6 +350,21 @@ pub(crate) fn eval_bin_bitand(lv: &Value, rv: &Value) -> Result<Value, ControlFl
 pub(crate) fn eval_bin_bitor(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     reject_bool_arith("|", lv, rv)?;
     match (lv, rv) {
+        (Value::Bits { width: w1, bytes: a }, Value::Bits { width: w2, bytes: b }) => {
+            if w1 != w2 {
+                return Err(ControlFlow::Error(format!(
+                    "| bit width mismatch: Bits({w1}) vs Bits({w2})"
+                )));
+            }
+            eval_bits_binop("|", *w1, a, b, |x, y| x | y)
+        }
+        (Value::Bits { width, bytes: a }, Value::Bytes(b))
+        | (Value::Bytes(b), Value::Bits { width, bytes: a }) => {
+            eval_bits_binop("|", *width, a, b, |x, y| x | y)
+        }
+        (Value::Bits { width, bytes }, other) | (other, Value::Bits { width, bytes }) => {
+            eval_bits_with_int(*width, bytes, other, "|", |a, b| a | b)
+        }
         (Value::Bytes(a), Value::Bytes(b)) => {
             let len = a.len().max(b.len());
             let mut out = vec![0u8; len];

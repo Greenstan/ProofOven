@@ -1,5 +1,5 @@
 use super::VmState;
-use crate::eval::{assign_nested_path, EvalLhsStep, EvalSession};
+use crate::eval::{assign_nested_path_checked, checked_seq_index, EvalLhsStep, EvalSession};
 use crate::stdlib::{self, dist, math};
 use crate::value::Value;
 use crate::vm::builtin_dispatch::with_value_ref;
@@ -41,11 +41,17 @@ pub(super) fn exec_index_local_get(vm: &mut VmState, slot: u32, next_pc: usize) 
     let iv = vm.pop_stack()?;
     let res = match &vm.locals[vm.local_base + slot as usize] {
         VmVal::Int(n) => match iv.as_i128() {
-            Ok(idx) => Ok(VmVal::from_i128(((*n as i128) >> (idx.max(0) as u32)) & 1)),
+            Ok(idx) if (0..128).contains(&idx) => {
+                Ok(VmVal::from_i128(((*n as i128) >> (idx as u32)) & 1))
+            }
+            Ok(idx) => Err(format!("bit index {idx} out of bounds for Int (0..128)")),
             Err(e) => Err(e),
         },
         VmVal::BigInt128(n) => match iv.as_i128() {
-            Ok(idx) => Ok(VmVal::from_i128((**n >> (idx.max(0) as u32)) & 1)),
+            Ok(idx) if (0..128).contains(&idx) => {
+                Ok(VmVal::from_i128((**n >> (idx as u32)) & 1))
+            }
+            Ok(idx) => Err(format!("bit index {idx} out of bounds for Int (0..128)")),
             Err(e) => Err(e),
         },
         VmVal::Shared(arc) => {
@@ -101,11 +107,7 @@ pub(super) fn exec_index_local_get2(vm: &mut VmState, slot: u32, next_pc: usize)
                     Ok(n) => n,
                     Err(e) => return Err(e),
                 };
-                let i1 = if idx1 < 0 {
-                    (rows.len() as i128 + idx1) as usize
-                } else {
-                    idx1 as usize
-                };
+                let i1 = checked_seq_index(rows.len(), idx1)?;
                 match rows.get(i1) {
                     Some(row) if matches!(row, Value::Map(_)) => {
                         let ival2 = iv2.into_value();
@@ -131,16 +133,8 @@ pub(super) fn exec_index_local_get2(vm: &mut VmState, slot: u32, next_pc: usize)
                     Ok(n) => n,
                     Err(e) => return Err(e),
                 };
-                let r = if idx1 < 0 {
-                    (*rows as i128 + idx1) as usize
-                } else {
-                    idx1 as usize
-                };
-                let c = if idx2 < 0 {
-                    (*cols as i128 + idx2) as usize
-                } else {
-                    idx2 as usize
-                };
+                let r = checked_seq_index(*rows, idx1)?;
+                let c = checked_seq_index(*cols, idx2)?;
                 if r >= *rows {
                     Err(format!(
                         "matrix row index {idx1} out of bounds (rows {})",
@@ -183,6 +177,14 @@ pub(super) fn exec_index_set_local(vm: &mut VmState, slot: u32, next_pc: usize) 
     let target = &mut vm.locals[vm.local_base + slot as usize];
     match target {
         VmVal::Shared(arc) => match Arc::make_mut(arc) {
+            Value::Struct { name, .. } => {
+                return Err(format!(
+                    "cannot index-assign into Struct '{name}' (use field assignment '.field = ...')"
+                ));
+            }
+            Value::Range { .. } => {
+                return Err("cannot index-assign into Range".to_string());
+            }
             Value::Map(m) => {
                 let k = match iv.into_value() {
                     Value::Str(s) => s,
@@ -195,11 +197,7 @@ pub(super) fn exec_index_set_local(vm: &mut VmState, slot: u32, next_pc: usize) 
                     Ok(n) => n,
                     Err(e) => return Err(e),
                 };
-                let i = if idx < 0 {
-                    (xs.len() as i128 + idx) as usize
-                } else {
-                    idx as usize
-                };
+                let i = checked_seq_index(xs.len(), idx)?;
                 if i < xs.len() {
                     xs[i] = val;
                 } else if i == xs.len() {
@@ -216,11 +214,7 @@ pub(super) fn exec_index_set_local(vm: &mut VmState, slot: u32, next_pc: usize) 
                     Ok(n) => n,
                     Err(e) => return Err(e),
                 };
-                let i = if idx < 0 {
-                    (bs.len() as i128 + idx) as usize
-                } else {
-                    idx as usize
-                };
+                let i = checked_seq_index(bs.len(), idx)?;
                 let byte_v = match val.as_u8() {
                     Ok(b) => b,
                     Err(e) => return Err(e),
@@ -243,11 +237,7 @@ pub(super) fn exec_index_set_local(vm: &mut VmState, slot: u32, next_pc: usize) 
                     Ok(n) => n,
                     Err(e) => return Err(e),
                 };
-                let i = if idx < 0 {
-                    (*rows as i128 + idx) as usize
-                } else {
-                    idx as usize
-                };
+                let i = checked_seq_index(*rows, idx)?;
                 if i >= *rows {
                     return Err(format!("matrix row index {idx} out of bounds"));
                 }
@@ -264,9 +254,7 @@ pub(super) fn exec_index_set_local(vm: &mut VmState, slot: u32, next_pc: usize) 
                 };
                 for (c, cell) in new_row.into_iter().enumerate() {
                     let v = match field {
-                        Some(fd) => {
-                            math::coerce_into_field_desc(fd, &cell).unwrap_or(cell)
-                        }
+                        Some(fd) => math::coerce_into_field_desc(fd, &cell)?,
                         None => cell,
                     };
                     data[i * *cols + c] = v;
@@ -292,6 +280,14 @@ pub(super) fn exec_index_set2_local(vm: &mut VmState, slot: u32, next_pc: usize)
     let target = &mut vm.locals[vm.local_base + slot as usize];
     match target {
         VmVal::Shared(arc) => match Arc::make_mut(arc) {
+            Value::Struct { name, .. } => {
+                return Err(format!(
+                    "cannot index-assign into Struct '{name}' (use field assignment '.field = ...')"
+                ));
+            }
+            Value::Range { .. } => {
+                return Err("cannot index-assign into Range".to_string());
+            }
             Value::Map(m) => {
                 let k1 = match iv1.into_value() {
                     Value::Str(s) => s,
@@ -313,11 +309,7 @@ pub(super) fn exec_index_set2_local(vm: &mut VmState, slot: u32, next_pc: usize)
                             Ok(n) => n,
                             Err(e) => return Err(e),
                         };
-                        let i2 = if idx2 < 0 {
-                            (xs.len() as i128 + idx2) as usize
-                        } else {
-                            idx2 as usize
-                        };
+                        let i2 = checked_seq_index(xs.len(), idx2)?;
                         if i2 < xs.len() {
                             xs[i2] = val;
                         } else if i2 == xs.len() {
@@ -340,11 +332,7 @@ pub(super) fn exec_index_set2_local(vm: &mut VmState, slot: u32, next_pc: usize)
                     Ok(n) => n,
                     Err(e) => return Err(e),
                 };
-                let i1 = if idx1 < 0 {
-                    (rows.len() as i128 + idx1) as usize
-                } else {
-                    idx1 as usize
-                };
+                let i1 = checked_seq_index(rows.len(), idx1)?;
                 let Some(row) = rows.get_mut(i1) else {
                     return Err(format!(
                         "list index {idx1} out of bounds (len {})",
@@ -364,11 +352,7 @@ pub(super) fn exec_index_set2_local(vm: &mut VmState, slot: u32, next_pc: usize)
                             Ok(n) => n,
                             Err(e) => return Err(e),
                         };
-                        let i2 = if idx2 < 0 {
-                            (xs.len() as i128 + idx2) as usize
-                        } else {
-                            idx2 as usize
-                        };
+                        let i2 = checked_seq_index(xs.len(), idx2)?;
                         if i2 < xs.len() {
                             xs[i2] = val;
                         } else if i2 == xs.len() {
@@ -385,11 +369,7 @@ pub(super) fn exec_index_set2_local(vm: &mut VmState, slot: u32, next_pc: usize)
                             Ok(n) => n,
                             Err(e) => return Err(e),
                         };
-                        let i2 = if idx2 < 0 {
-                            (bs.len() as i128 + idx2) as usize
-                        } else {
-                            idx2 as usize
-                        };
+                        let i2 = checked_seq_index(bs.len(), idx2)?;
                         let byte_v = match val.as_u8() {
                             Ok(bv) => bv,
                             Err(e) => return Err(e),
@@ -422,16 +402,8 @@ pub(super) fn exec_index_set2_local(vm: &mut VmState, slot: u32, next_pc: usize)
                     Ok(n) => n,
                     Err(e) => return Err(e),
                 };
-                let r = if idx1 < 0 {
-                    (*rows as i128 + idx1) as usize
-                } else {
-                    idx1 as usize
-                };
-                let c = if idx2 < 0 {
-                    (*cols as i128 + idx2) as usize
-                } else {
-                    idx2 as usize
-                };
+                let r = checked_seq_index(*rows, idx1)?;
+                let c = checked_seq_index(*cols, idx2)?;
                 if r >= *rows || c >= *cols {
                     return Err(format!(
                         "matrix index [{idx1}][{idx2}] out of bounds ({}x{})",
@@ -439,7 +411,7 @@ pub(super) fn exec_index_set2_local(vm: &mut VmState, slot: u32, next_pc: usize)
                     ));
                 }
                 let cell = match field {
-                    Some(fd) => math::coerce_into_field_desc(fd, &val).unwrap_or(val),
+                    Some(fd) => math::coerce_into_field_desc(fd, &val)?,
                     None => val,
                 };
                 data[r * *cols + c] = cell;
@@ -457,7 +429,7 @@ pub(super) fn exec_index_set2_local(vm: &mut VmState, slot: u32, next_pc: usize)
 #[inline]
 pub(super) fn exec_place_set_local(
     vm: &mut VmState,
-    session: &EvalSession,
+    session: &mut EvalSession,
     cur_chunk: &BytecodeChunk,
     slot: u32,
     plan_idx: u32,
@@ -477,15 +449,20 @@ pub(super) fn exec_place_set_local(
     }
     steps.reverse();
     let val = vm.pop_stack()?.into_value();
-    match &mut vm.locals[vm.local_base + slot as usize] {
+    vm.flush_budget(session);
+    let idx = vm.local_base + slot as usize;
+    let res = match &mut vm.locals[idx] {
         VmVal::Shared(arc) => {
-            assign_nested_path(Arc::make_mut(arc), &steps, val, &session.structs)?;
+            assign_nested_path_checked(Arc::make_mut(arc), &steps, val, session)
         }
-        VmVal::Uninit => return Err("undefined variable".to_string()),
-        other => {
-            return Err(format!("cannot assign nested place on {}", other.type_name()));
-        }
-    }
+        VmVal::Uninit => Err("undefined variable".to_string()),
+        other => Err(format!(
+            "cannot assign nested place on {}",
+            other.type_name()
+        )),
+    };
+    vm.reload_budget(session);
+    res?;
     vm.pc = next_pc;
     Ok(())
 }

@@ -10,9 +10,16 @@ fn sample_usize_below(bound: usize, rng: &mut impl RngCore) -> usize {
     if bound <= 1 {
         return 0;
     }
+    let bound_u64 = bound as u64;
+    let limit = u64::MAX - (u64::MAX % bound_u64);
     let mut b = [0u8; 8];
-    rng.fill_bytes(&mut b);
-    (u64::from_le_bytes(b) as usize) % bound
+    loop {
+        rng.fill_bytes(&mut b);
+        let x = u64::from_le_bytes(b);
+        if x < limit {
+            return (x % bound_u64) as usize;
+        }
+    }
 }
 
 /// 1-indexed binary heap node on the path to `leaf` (0-indexed in `0..num_leaves`) at `level`
@@ -69,10 +76,25 @@ pub(super) fn oram_access(
     if op != "read" && op != "write" {
         return Err(format!("PathORAM.access op must be \"read\" or \"write\", got \"{op}\""));
     }
-    let num_blocks = sm.get("num_blocks").ok_or("missing num_blocks")?.as_i128()? as usize;
-    let bucket_size = sm.get("bucket_size").ok_or("missing bucket_size")?.as_i128()? as usize;
-    let height = sm.get("height").ok_or("missing height")?.as_i128()? as usize;
-    let num_leaves = sm.get("num_leaves").ok_or("missing num_leaves")?.as_i128()? as usize;
+    let num_blocks_i = sm.get("num_blocks").ok_or("missing num_blocks")?.as_i128()?;
+    let bucket_size_i = sm.get("bucket_size").ok_or("missing bucket_size")?.as_i128()?;
+    let height_i = sm.get("height").ok_or("missing height")?.as_i128()?;
+    let num_leaves_i = sm.get("num_leaves").ok_or("missing num_leaves")?.as_i128()?;
+    if !(1..=4096).contains(&num_blocks_i)
+        || !(1..=64).contains(&bucket_size_i)
+        || !(1..=12).contains(&height_i)
+    {
+        return Err("PathORAM.access: invalid ORAM state dimensions".to_string());
+    }
+    let num_blocks = num_blocks_i as usize;
+    let bucket_size = bucket_size_i as usize;
+    let height = height_i as usize;
+    let expected_leaves = 1usize << height;
+    if num_leaves_i != expected_leaves as i128 {
+        return Err("PathORAM.access: inconsistent num_leaves in ORAM state".to_string());
+    }
+    let num_leaves = expected_leaves;
+    let expected_tree_len = (1usize << (height + 1)) - 1;
 
     if addr_i < 0 || (addr_i as usize) >= num_blocks {
         return Err(format!(
@@ -84,10 +106,17 @@ pub(super) fn oram_access(
     let Value::List(pm_vals) = sm.get("pos_map").ok_or("missing pos_map")? else {
         return Err("invalid pos_map".to_string());
     };
-    let old_leaf = pm_vals
+    if pm_vals.len() != num_blocks {
+        return Err("PathORAM.access: pos_map length mismatch".to_string());
+    }
+    let old_leaf_i = pm_vals
         .get(addr)
         .ok_or("pos_map missing addr")?
-        .as_i128()? as usize;
+        .as_i128()?;
+    if old_leaf_i < 0 || old_leaf_i >= num_leaves as i128 {
+        return Err("PathORAM.access: leaf index out of range".to_string());
+    }
+    let old_leaf = old_leaf_i as usize;
     let new_leaf = sample_usize_below(num_leaves, rng);
     let mut new_pos_map = pm_vals.clone();
     new_pos_map[addr] = Value::Int(new_leaf as i128);
@@ -95,6 +124,9 @@ pub(super) fn oram_access(
     let Value::List(tree_vals) = sm.get("tree").ok_or("missing tree")? else {
         return Err("invalid tree".to_string());
     };
+    if tree_vals.len() != expected_tree_len {
+        return Err("PathORAM.access: tree size mismatch".to_string());
+    }
     let mut new_tree = tree_vals.clone();
 
     let Value::List(stash_vals) = sm.get("stash").ok_or("missing stash")? else {
@@ -104,7 +136,11 @@ pub(super) fn oram_access(
     for entry in stash_vals {
         match entry {
             Value::Tuple(t) | Value::List(t) if t.len() == 2 => {
-                stash.push((t[0].as_i128()? as usize, t[1].clone()));
+                let b_addr_i = t[0].as_i128()?;
+                if b_addr_i < 0 || b_addr_i >= num_blocks as i128 {
+                    return Err("PathORAM.access: stash block address out of range".to_string());
+                }
+                stash.push((b_addr_i as usize, t[1].clone()));
             }
             _ => return Err("invalid stash entry".to_string()),
         }
@@ -122,9 +158,12 @@ pub(super) fn oram_access(
         for entry in entries {
             match entry {
                 Value::Tuple(mut t) | Value::List(mut t) if t.len() == 2 => {
-                    let b_val = t.pop().unwrap();
-                    let b_addr = t.pop().unwrap().as_i128()? as usize;
-                    stash.push((b_addr, b_val));
+                    let b_val = t.pop().ok_or("invalid bucket block entry")?;
+                    let b_addr_i = t.pop().ok_or("invalid bucket block entry")?.as_i128()?;
+                    if b_addr_i < 0 || b_addr_i >= num_blocks as i128 {
+                        return Err("PathORAM.access: bucket block address out of range".to_string());
+                    }
+                    stash.push((b_addr_i as usize, b_val));
                 }
                 _ => return Err("invalid bucket block entry".to_string()),
             }

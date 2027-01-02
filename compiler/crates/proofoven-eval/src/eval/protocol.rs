@@ -1,9 +1,207 @@
+use super::functionality_helpers::match_func_pattern;
 use super::session::EvalSession;
 use super::types::ControlFlow;
 use crate::stdlib::{self, crypto};
 use crate::value::{PartyView, Value};
-use proofoven_syntax::{ProtoStmt, Spanned, Stmt};
-use std::collections::BTreeMap;
+use proofoven_syntax::{Expr, Pattern, ProtoStmt, Spanned, Stmt};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_ON_HANDLER_DEPTH: usize = 32;
+
+#[derive(Clone)]
+struct ProtoOnHandler {
+    trigger: String,
+    args: Vec<Spanned<Expr>>,
+    guard: Option<Spanned<Expr>>,
+    body: Vec<Spanned<Stmt>>,
+}
+
+struct ProtoExecCtx<'a> {
+    round_arrays: &'a BTreeMap<String, Vec<Value>>,
+    active_round_arrays: BTreeSet<String>,
+    party_outputs: BTreeMap<String, Vec<Value>>,
+    party_locals: BTreeMap<String, BTreeMap<String, Value>>,
+    party_initial_inputs: BTreeMap<String, BTreeSet<String>>,
+    proto_state_vars: BTreeSet<String>,
+    loop_round_vars: BTreeSet<String>,
+    on_handlers: Vec<ProtoOnHandler>,
+    handler_depth: usize,
+}
+
+fn pattern_binds_key(pat: &Pattern, key: &str) -> bool {
+    match pat {
+        Pattern::Ident(n) => n == key,
+        Pattern::Tuple(ps) => ps.iter().any(|p| pattern_binds_key(p, key)),
+        _ => false,
+    }
+}
+
+fn expr_mentions_key(expr: &Expr, key: &str) -> bool {
+    match expr {
+        Expr::Ident(n) => n == key,
+        Expr::Unary { expr: e, .. } | Expr::Card(e) => expr_mentions_key(&e.node, key),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_mentions_key(&lhs.node, key) || expr_mentions_key(&rhs.node, key)
+        }
+        Expr::Call { callee, using, args } => {
+            expr_mentions_key(&callee.node, key)
+                || using.iter().any(|(_, v)| expr_mentions_key(&v.node, key))
+                || args.iter().any(|a| expr_mentions_key(&a.value.node, key))
+        }
+        Expr::Field { base, .. } => expr_mentions_key(&base.node, key),
+        Expr::Index { base, index } => {
+            expr_mentions_key(&base.node, key) || expr_mentions_key(&index.node, key)
+        }
+        Expr::Slice { base, start, end, .. } => {
+            expr_mentions_key(&base.node, key)
+                || start.as_ref().is_some_and(|e| expr_mentions_key(&e.node, key))
+                || end.as_ref().is_some_and(|e| expr_mentions_key(&e.node, key))
+        }
+        Expr::Range { start, end, .. } => {
+            expr_mentions_key(&start.node, key) || expr_mentions_key(&end.node, key)
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            xs.iter().any(|x| expr_mentions_key(&x.node, key))
+        }
+        Expr::Map(pairs) => pairs
+            .iter()
+            .any(|(k, v)| expr_mentions_key(&k.node, key) || expr_mentions_key(&v.node, key)),
+        Expr::ListComp { elem, var, iter, filter }
+        | Expr::SetComp { elem, var, iter, filter } => {
+            expr_mentions_key(&iter.node, key)
+                || (!pattern_binds_key(var, key)
+                    && (expr_mentions_key(&elem.node, key)
+                        || filter.as_ref().is_some_and(|f| expr_mentions_key(&f.node, key))))
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            expr_mentions_key(&cond.node, key)
+                || expr_mentions_key(&then_expr.node, key)
+                || expr_mentions_key(&else_expr.node, key)
+        }
+        _ => false,
+    }
+}
+
+fn stmt_mentions_key(stmt: &Stmt, key: &str) -> bool {
+    match stmt {
+        Stmt::Assign { value, .. } => expr_mentions_key(&value.node, key),
+        Stmt::Sample { dist, .. } => expr_mentions_key(&dist.node, key),
+        Stmt::Recv { source, .. } => expr_mentions_key(&source.node, key),
+        Stmt::For { iter, body, .. } => {
+            expr_mentions_key(&iter.node, key)
+                || body.iter().any(|s| stmt_mentions_key(&s.node, key))
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_mentions_key(&cond.node, key)
+                || body.iter().any(|s| stmt_mentions_key(&s.node, key))
+        }
+        Stmt::Loop { body } => body.iter().any(|s| stmt_mentions_key(&s.node, key)),
+        Stmt::If { cond, then_branch, else_branch } => {
+            expr_mentions_key(&cond.node, key)
+                || then_branch.iter().any(|s| stmt_mentions_key(&s.node, key))
+                || else_branch
+                    .as_ref()
+                    .is_some_and(|eb| eb.iter().any(|s| stmt_mentions_key(&s.node, key)))
+        }
+        Stmt::Match { scrutinee, arms } => {
+            expr_mentions_key(&scrutinee.node, key)
+                || arms
+                    .iter()
+                    .any(|(_, b)| b.iter().any(|s| stmt_mentions_key(&s.node, key)))
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => expr_mentions_key(&cond.node, key),
+        Stmt::Print(es) | Stmt::Log(es) => es.iter().any(|e| expr_mentions_key(&e.node, key)),
+        Stmt::Output(e) | Stmt::Deliver { msg: e, .. } | Stmt::Send { msg: e, .. }
+        | Stmt::Yield(e) | Stmt::Expr(e) | Stmt::StepRound { round: e } => {
+            expr_mentions_key(&e.node, key)
+        }
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => expr_mentions_key(&e.node, key),
+        Stmt::Leak(args) => args.iter().any(|a| expr_mentions_key(&a.value.node, key)),
+        _ => false,
+    }
+}
+
+fn proto_stmts_mention_key(stmts: &[Spanned<ProtoStmt>], key: &str) -> bool {
+    stmts.iter().any(|ps| match &ps.node {
+        ProtoStmt::State(inits) => inits.iter().any(|(_, e)| expr_mentions_key(&e.node, key)),
+        ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
+            proto_stmts_mention_key(body, key)
+        }
+        ProtoStmt::LoopRound { range, body, .. } => {
+            expr_mentions_key(&range.node, key) || proto_stmts_mention_key(body, key)
+        }
+        ProtoStmt::PartyBlock { body, .. } => body.iter().any(|s| stmt_mentions_key(&s.node, key)),
+        ProtoStmt::SendArrow { msg, .. } => expr_mentions_key(&msg.node, key),
+        ProtoStmt::OnHandler { guard, body, .. } => {
+            guard.as_ref().is_some_and(|g| expr_mentions_key(&g.node, key))
+                || body.iter().any(|s| stmt_mentions_key(&s.node, key))
+        }
+        ProtoStmt::Stmt(st) => stmt_mentions_key(st, key),
+    })
+}
+
+fn collect_proto_on_handlers(stmts: &[Spanned<ProtoStmt>], out: &mut Vec<ProtoOnHandler>) {
+    for ps in stmts {
+        match &ps.node {
+            ProtoStmt::OnHandler {
+                trigger,
+                args,
+                guard,
+                body,
+            } => out.push(ProtoOnHandler {
+                trigger: trigger.clone(),
+                args: args.clone(),
+                guard: guard.clone(),
+                body: body.clone(),
+            }),
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_proto_on_handlers(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn is_reserved_protocol_result_key(name: &str) -> bool {
+    matches!(name, "aborted" | "views" | "parties")
+}
+
+fn bind_sent_expr_into_party(
+    msg_expr: &Expr,
+    delivered: &Value,
+    to_party: &str,
+    ctx: &mut ProtoExecCtx<'_>,
+) {
+    let pinned = ctx.party_initial_inputs.get(to_party);
+    let proto_state_vars = &ctx.proto_state_vars;
+    let loop_round_vars = &ctx.loop_round_vars;
+    let round_arrays = ctx.round_arrays;
+    let dest = ctx.party_locals.entry(to_party.to_string()).or_default();
+    let can_bind = |name: &str| {
+        name != "_"
+            && !proto_state_vars.contains(name)
+            && !loop_round_vars.contains(name)
+            && !round_arrays.contains_key(name)
+            && !pinned.is_some_and(|s| s.contains(name))
+    };
+    match (msg_expr, delivered) {
+        (Expr::Ident(name), val) => {
+            if can_bind(name) {
+                dest.insert(name.clone(), val.clone());
+            }
+        }
+        (Expr::Tuple(elems), Value::Tuple(vals)) if elems.len() == vals.len() => {
+            for (e, v) in elems.iter().zip(vals.iter()) {
+                if let Expr::Ident(name) = &e.node {
+                    if can_bind(name) {
+                        dest.insert(name.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
 
 impl EvalSession {
     #[inline(never)]
@@ -57,6 +255,30 @@ impl EvalSession {
             }
             self.opts.input_overrides = saved_overrides;
             self.opts.gen_override = saved_gen;
+        }
+
+        // Validate per-party RoundUpdate/msg list arrays before mutating session frame state.
+        let mut round_arrays: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut round_array_owners: BTreeMap<String, String> = BTreeMap::new();
+        for (k, v) in &named_args {
+            if let Some((party, var)) = k.split_once('.') {
+                let alias = match (var, v) {
+                    ("RoundUpdate", Value::List(xs)) => Some(("X_r", xs)),
+                    ("msg", Value::List(xs)) => Some(("msg_r", xs)),
+                    _ => None,
+                };
+                if let Some((alias, xs)) = alias {
+                    if let Some(prev_party) = round_array_owners.get(alias) {
+                        if prev_party != party {
+                            return Err(ControlFlow::Error(format!(
+                                "conflicting '{var}' round arrays from parties '{prev_party}' and '{party}'"
+                            )));
+                        }
+                    }
+                    round_array_owners.insert(alias.to_string(), party.to_string());
+                    round_arrays.insert(alias.to_string(), xs.clone());
+                }
+            }
         }
 
         let prev_round = self.current_round;
@@ -118,8 +340,9 @@ impl EvalSession {
             }
         }
 
-        // Bind dotted party inputs (e.g., `P.sk = sk`, `S.InitSet = s_set`, `L.RoundUpdate = l_upd`)
-        let mut round_arrays: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        // Bind dotted party inputs into isolated per-party scopes (DEEP-EVAL-10 / DS:EXT-GW5-162).
+        let mut party_locals: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+        let mut party_initial_inputs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (k, v) in &named_args {
             if let Some((party, var)) = k.split_once('.') {
                 let pv = self
@@ -127,17 +350,14 @@ impl EvalSession {
                     .entry(party.to_string())
                     .or_insert_with(|| PartyView::new(party));
                 pv.inputs.insert(var.to_string(), v.to_display_string());
-                self.define_local(var.to_string(), v.clone());
-                if var == "RoundUpdate" {
-                    if let Value::List(xs) = v {
-                        round_arrays.insert("X_r".to_string(), xs.clone());
-                    }
-                }
-                if var == "msg" {
-                    if let Value::List(xs) = v {
-                        round_arrays.insert("msg_r".to_string(), xs.clone());
-                    }
-                }
+                party_locals
+                    .entry(party.to_string())
+                    .or_default()
+                    .insert(var.to_string(), v.clone());
+                party_initial_inputs
+                    .entry(party.to_string())
+                    .or_default()
+                    .insert(var.to_string());
             } else if !def.params.iter().any(|p| p.name == *k) {
                 self.define_local(k.clone(), v.clone());
             }
@@ -163,39 +383,23 @@ impl EvalSession {
             }
         }
 
-        // Legacy threshold-ElGamal fixtures declare `enc = ElGamal.ThresholdExp(...)`
-        // but omit explicit `pk`/`sk_s`/`sk_l` party inputs; derive a consistent
-        // shared key only for protocols that actually construct ThresholdExp.
-        let uses_threshold_elgamal = format!("{:?}", def.body).contains("ThresholdExp");
-        if uses_threshold_elgamal {
-            let local_has = |scopes: &[BTreeMap<String, Value>], name: &str| {
-                scopes.last().is_some_and(|frame| frame.contains_key(name))
-            };
-            if !local_has(&self.scopes, "sk_s") {
-                self.define_local("sk_s".to_string(), Value::Int(1));
-            }
-            if !local_has(&self.scopes, "sk_l") {
-                self.define_local("sk_l".to_string(), Value::Int(1));
-            }
-            if !local_has(&self.scopes, "pk") {
-                let g = self
-                    .lookup_var("g")
-                    .unwrap_or_else(|| crypto::curve_generator("Ristretto255"));
-                let sk_sum = match (self.lookup_var("sk_s"), self.lookup_var("sk_l")) {
-                    (Some(a), Some(b)) => {
-                        let va = crate::stdlib::value_to_bigint(&a).unwrap_or_else(|_| 1.into());
-                        let vb = crate::stdlib::value_to_bigint(&b).unwrap_or_else(|_| 1.into());
-                        va + vb
-                    }
-                    _ => 2.into(),
-                };
-                let pk = crypto::ec_scalar_mul(&g, &sk_sum).unwrap_or(g);
-                self.define_local("pk".to_string(), pk);
-            }
-        }
-
-        let mut party_outputs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-        let exec_res = self.exec_proto_stmts(&def.body, &round_arrays, &mut party_outputs);
+        // EV-02: Removed legacy ThresholdExp Debug-string fabrication hack; protocols
+        // must explicitly declare `sk_s`, `sk_l`, and `pk` in their state or inputs.
+        let mut on_handlers = Vec::new();
+        collect_proto_on_handlers(&def.body, &mut on_handlers);
+        let mut pctx = ProtoExecCtx {
+            round_arrays: &round_arrays,
+            active_round_arrays: BTreeSet::new(),
+            party_outputs: BTreeMap::new(),
+            party_locals,
+            party_initial_inputs,
+            proto_state_vars: BTreeSet::new(),
+            loop_round_vars: BTreeSet::new(),
+            on_handlers,
+            handler_depth: 0,
+        };
+        let exec_res = self.exec_proto_stmts(&def.body, &mut pctx);
+        let party_outputs = pctx.party_outputs;
 
         let local_views = std::mem::replace(&mut self.party_views, prev_views);
         self.channel_queues = prev_channel_queues;
@@ -222,16 +426,19 @@ impl EvalSession {
                         views_map.insert(p, Value::PartyViewVal(pv));
                     }
                     res.insert("views".to_string(), Value::Map(views_map));
+                    res.insert("parties".to_string(), Value::Map(BTreeMap::new()));
                     return Ok(Value::Map(res));
                 }
                 other => return Err(other),
             }
         }
 
-        // Build result map exposing `res.<Party>.output` AND `res.views.<Party>`
+        // AUD-PROTO-01: Keep `aborted`, `views`, and `parties` reserved so party names
+        // can never collide with metadata fields while preserving `res.<Party>` access.
         let mut res = BTreeMap::new();
         res.insert("aborted".to_string(), Value::Unit);
         let mut views_map = BTreeMap::new();
+        let mut parties_map = BTreeMap::new();
         for (party, pv) in local_views {
             let mut pmap = BTreeMap::new();
             let out_val = match party_outputs.get(&party) {
@@ -241,12 +448,16 @@ impl EvalSession {
             };
             pmap.insert("output".to_string(), out_val);
             pmap.insert("view".to_string(), Value::PartyViewVal(pv.clone()));
-            res.insert(party.clone(), Value::Map(pmap));
+            let pval = Value::Map(pmap);
+            parties_map.insert(party.clone(), pval.clone());
+            if !is_reserved_protocol_result_key(&party) {
+                res.insert(party.clone(), pval);
+            }
             views_map.insert(party, Value::PartyViewVal(pv));
         }
         res.insert("views".to_string(), Value::Map(views_map));
         for (party, outs) in &party_outputs {
-            if !res.contains_key(party) {
+            if !parties_map.contains_key(party) {
                 let mut pmap = BTreeMap::new();
                 let out_val = match outs.len() {
                     0 => Value::Unit,
@@ -254,23 +465,170 @@ impl EvalSession {
                     _ => Value::List(outs.clone()),
                 };
                 pmap.insert("output".to_string(), out_val);
-                res.insert(party.clone(), Value::Map(pmap));
+                let pval = Value::Map(pmap);
+                parties_map.insert(party.clone(), pval.clone());
+                if !is_reserved_protocol_result_key(party) {
+                    res.insert(party.clone(), pval);
+                }
             }
         }
+        res.insert("parties".to_string(), Value::Map(parties_map));
         Ok(Value::Map(res))
+    }
+
+    fn load_party_locals_into_scope(&mut self, party: &str, ctx: &ProtoExecCtx<'_>) {
+        if let Some(pl) = ctx.party_locals.get(party) {
+            for (k, v) in pl {
+                if !ctx.loop_round_vars.contains(k) && !ctx.active_round_arrays.contains(k) {
+                    self.define_local(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+
+    fn snapshot_protected_frame_vars(&self, ctx: &ProtoExecCtx<'_>) -> Vec<(String, Option<Value>)> {
+        let Some(frame) = self.scopes.last() else {
+            return Vec::new();
+        };
+        let mut snap = Vec::new();
+        for k in ctx.loop_round_vars.iter().chain(ctx.active_round_arrays.iter()) {
+            snap.push((k.clone(), frame.get(k).cloned()));
+        }
+        snap
+    }
+
+    fn restore_protected_frame_vars(&mut self, proto_idx: usize, snap: Vec<(String, Option<Value>)>) {
+        if let Some(frame) = self.scopes.get_mut(proto_idx) {
+            for (k, val) in snap {
+                match val {
+                    Some(v) => {
+                        frame.insert(k, v);
+                    }
+                    None => {
+                        frame.remove(&k);
+                    }
+                }
+            }
+        }
+    }
+
+    fn dispatch_proto_on_handlers(
+        &mut self,
+        from: &str,
+        to: &str,
+        val: &Value,
+        ctx: &mut ProtoExecCtx<'_>,
+    ) -> Result<(), ControlFlow> {
+        if ctx.on_handlers.is_empty() || ctx.handler_depth >= MAX_ON_HANDLER_DEPTH {
+            return Ok(());
+        }
+        let handlers = ctx.on_handlers.clone();
+        for h in &handlers {
+            if !matches!(h.trigger.as_str(), "msg" | "recv" | "input") {
+                continue;
+            }
+            let mut bindings = BTreeMap::new();
+            let matches_party = match h.args.first().map(|a| &a.node) {
+                Some(Expr::Ident(p)) if p == to || p == "_" => true,
+                Some(Expr::Str(p)) if p == to => true,
+                None => true,
+                _ => false,
+            };
+            if !matches_party {
+                continue;
+            }
+            if let Some(pat) = h.args.get(1) {
+                if !match_func_pattern(&pat.node, val, &mut bindings) {
+                    continue;
+                }
+            }
+            if let Some(from_pat) = h.args.get(2) {
+                match &from_pat.node {
+                    Expr::Ident(p) if p == from || p == "_" => {}
+                    Expr::Str(p) if p == from => {}
+                    _ => continue,
+                }
+            }
+            let bound_keys: BTreeSet<String> = bindings.keys().cloned().collect();
+            ctx.handler_depth += 1;
+            let prev_party = self.current_party.replace(to.to_string());
+            let proto_idx = self.scopes.len().saturating_sub(1);
+            let protected_snap = self.snapshot_protected_frame_vars(ctx);
+            self.push_scope();
+            self.load_party_locals_into_scope(to, ctx);
+            for (k, v) in bindings {
+                self.define_local(k, v);
+            }
+            let guard_ok = match &h.guard {
+                Some(g) => self.eval_expr_cf(g).and_then(|v| v.as_bool().map_err(ControlFlow::Error)),
+                None => Ok(true),
+            };
+            let run_res = match guard_ok {
+                Ok(true) => {
+                    let mut r = Ok(());
+                    for st in &h.body {
+                        match &st.node {
+                            Stmt::Output(e) => match self.eval_expr_cf(e) {
+                                Ok(v) => {
+                                    if let Some(pv) = self.party_views.get_mut(to) {
+                                        pv.outputs.push(v.to_display_string());
+                                    }
+                                    ctx.party_outputs.entry(to.to_string()).or_default().push(v.clone());
+                                    self.record_trace("output", v.to_display_string());
+                                }
+                                Err(e) => {
+                                    r = Err(e);
+                                    break;
+                                }
+                            },
+                            other => {
+                                if let Err(e) = self.eval_stmt_cf(other) {
+                                    r = Err(e);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    r
+                }
+                Ok(false) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Some(scope) = self.scopes.last() {
+                let pinned = ctx.party_initial_inputs.get(to);
+                let dst = ctx.party_locals.entry(to.to_string()).or_default();
+                for (k, v) in scope {
+                    if !ctx.proto_state_vars.contains(k)
+                        && !ctx.loop_round_vars.contains(k)
+                        && !ctx.round_arrays.contains_key(k)
+                        && !bound_keys.contains(k)
+                        && !pinned.is_some_and(|s| s.contains(k))
+                    {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            self.pop_scope();
+            self.restore_protected_frame_vars(proto_idx, protected_snap);
+            self.current_party = prev_party;
+            ctx.handler_depth -= 1;
+            run_res?;
+        }
+        Ok(())
     }
 
     fn exec_proto_stmts(
         &mut self,
         stmts: &[Spanned<ProtoStmt>],
-        round_arrays: &BTreeMap<String, Vec<Value>>,
-        party_outputs: &mut BTreeMap<String, Vec<Value>>,
+        ctx: &mut ProtoExecCtx<'_>,
     ) -> Result<(), ControlFlow> {
         for ps in stmts {
+            self.tick()?;
             match &ps.node {
                 ProtoStmt::State(inits) => {
                     for (name, expr) in inits {
                         let v = self.eval_expr_cf(expr)?;
+                        ctx.proto_state_vars.insert(name.clone());
                         self.define_local(name.clone(), v);
                     }
                 }
@@ -278,77 +636,184 @@ impl EvalSession {
                     self.current_round = *round_num;
                     self.record_trace("round", format!("round {round_num}"));
                     self.deliver_pending_attack_deliveries()?;
-                    self.exec_proto_stmts(body, round_arrays, party_outputs)?;
+                    self.exec_proto_stmts(body, ctx)?;
                 }
                 ProtoStmt::LoopRound { var, range, body } => {
                     let mut it = self.eval_iterable_lazy(range)?;
-                    // When caller passed a shorter round array (e.g., 2 RoundUpdates for delta=4), cap to actual supplied rounds
-                    let cap = round_arrays
-                        .values()
+                    // Only bind and cap by round arrays actually referenced in this loop body.
+                    let loop_aliases: Vec<String> = ctx
+                        .round_arrays
+                        .keys()
+                        .filter(|alias| proto_stmts_mention_key(body, alias))
+                        .cloned()
+                        .collect();
+                    let cap = loop_aliases
+                        .iter()
+                        .filter_map(|alias| ctx.round_arrays.get(alias))
                         .filter(|xs| !xs.is_empty())
                         .map(|xs| xs.len())
                         .min();
+                    let prev_round = self.current_round;
+                    let proto_idx = self.scopes.len().saturating_sub(1);
+                    let mut saved_frame: Vec<(String, Option<Value>)> =
+                        Vec::with_capacity(1 + loop_aliases.len());
+                    if let Some(frame) = self.scopes.get(proto_idx) {
+                        saved_frame.push((var.clone(), frame.get(var).cloned()));
+                        for alias in &loop_aliases {
+                            saved_frame.push((alias.clone(), frame.get(alias).cloned()));
+                        }
+                    }
+                    let inserted_var = ctx.loop_round_vars.insert(var.clone());
+                    let mut inserted_aliases = Vec::new();
+                    for alias in &loop_aliases {
+                        if ctx.active_round_arrays.insert(alias.clone()) {
+                            inserted_aliases.push(alias.clone());
+                        }
+                    }
                     let mut idx = 0usize;
+                    let mut loop_res = Ok(());
                     while let Some(item) = it.next_value() {
                         if cap.is_some_and(|c| idx >= c) {
                             break;
                         }
-                        self.tick()?;
+                        if let Err(e) = self.tick() {
+                            loop_res = Err(e);
+                            break;
+                        }
+                        let rnum_i = item.as_i128().unwrap_or((idx + 1) as i128);
+                        let rnum = match u64::try_from(rnum_i) {
+                            Ok(r) => r,
+                            Err(_) => {
+                                loop_res = Err(ControlFlow::Error(format!(
+                                    "protocol round number {rnum_i} is out of range (must be 0..={})",
+                                    u64::MAX
+                                )));
+                                break;
+                            }
+                        };
                         self.define_local(var.clone(), item.clone());
-                        let rnum = item.as_i128().unwrap_or((idx + 1) as i128) as u64;
                         self.current_round = rnum;
-                        for (alias, xs) in round_arrays {
-                            if let Some(elem) = xs.get(idx) {
+                        for alias in &loop_aliases {
+                            if let Some(elem) = ctx.round_arrays.get(alias).and_then(|xs| xs.get(idx)) {
                                 self.define_local(alias.clone(), elem.clone());
                             }
                         }
                         self.record_trace("round", format!("round {var}={rnum}"));
-                        self.deliver_pending_attack_deliveries()?;
-                        self.exec_proto_stmts(body, round_arrays, party_outputs)?;
+                        if let Err(e) = self.deliver_pending_attack_deliveries() {
+                            loop_res = Err(e);
+                            break;
+                        }
+                        if let Err(e) = self.exec_proto_stmts(body, ctx) {
+                            loop_res = Err(e);
+                            break;
+                        }
                         idx += 1;
                     }
+                    if inserted_var {
+                        ctx.loop_round_vars.remove(var);
+                    }
+                    for alias in inserted_aliases {
+                        ctx.active_round_arrays.remove(&alias);
+                    }
+                    self.restore_protected_frame_vars(proto_idx, saved_frame);
+                    self.current_round = prev_round;
+                    loop_res?;
                 }
                 ProtoStmt::Phase { name, body } => {
                     self.record_trace("phase", name.clone());
-                    self.exec_proto_stmts(body, round_arrays, party_outputs)?;
+                    self.exec_proto_stmts(body, ctx)?;
                 }
                 ProtoStmt::PartyBlock { party, body } => {
                     self.current_party = Some(party.clone());
                     self.party_views
                         .entry(party.clone())
                         .or_insert_with(|| PartyView::new(party));
+                    let proto_idx = self.scopes.len().saturating_sub(1);
+                    let protected_snap = self.snapshot_protected_frame_vars(ctx);
+                    self.push_scope();
+                    self.load_party_locals_into_scope(party, ctx);
+                    let mut block_res = Ok(());
                     for st in body {
                         match &st.node {
-                            Stmt::Output(e) => {
-                                let v = self.eval_expr_cf(e)?;
-                                if let Some(pv) = self.party_views.get_mut(party) {
-                                    pv.outputs.push(v.to_display_string());
+                            Stmt::Output(e) => match self.eval_expr_cf(e) {
+                                Ok(v) => {
+                                    if let Some(pv) = self.party_views.get_mut(party) {
+                                        pv.outputs.push(v.to_display_string());
+                                    }
+                                    ctx.party_outputs
+                                        .entry(party.clone())
+                                        .or_default()
+                                        .push(v.clone());
+                                    self.record_trace("output", v.to_display_string());
                                 }
-                                party_outputs.entry(party.clone()).or_default().push(v.clone());
-                                self.record_trace("output", v.to_display_string());
-                            }
+                                Err(e) => {
+                                    block_res = Err(e);
+                                    break;
+                                }
+                            },
                             other => {
-                                self.eval_stmt_cf(other)?;
+                                if let Err(e) = self.eval_stmt_cf(other) {
+                                    block_res = Err(e);
+                                    break;
+                                }
                             }
                         }
                     }
-                    // Capture state snapshot for party
+                    // Save updated party-local bindings back into this party's isolated map.
                     let snap = self.scopes.last().map(|s| {
-                        s.iter()
+                        let dst = ctx.party_locals.entry(party.clone()).or_default();
+                        for (k, v) in s {
+                            if !ctx.proto_state_vars.contains(k)
+                                && !ctx.loop_round_vars.contains(k)
+                                && !ctx.round_arrays.contains_key(k)
+                            {
+                                dst.insert(k.clone(), v.clone());
+                            }
+                        }
+                        dst.iter()
                             .filter(|(k, _)| !k.starts_with("__"))
                             .map(|(k, v)| (k.clone(), v.to_display_string()))
                             .collect::<BTreeMap<_, _>>()
                     });
+                    self.pop_scope();
+                    self.restore_protected_frame_vars(proto_idx, protected_snap);
                     if let (Some(snap), Some(pv)) = (snap, self.party_views.get_mut(party)) {
                         pv.state_snapshots.push((self.current_round, snap));
                     }
                     self.current_party = None;
+                    block_res?;
                 }
                 ProtoStmt::SendArrow { from, to, msg } => {
-                    let v = self.eval_expr_cf(msg)?;
+                    let prev_party = self.current_party.replace(from.clone());
+                    self.push_scope();
+                    self.load_party_locals_into_scope(from, ctx);
+                    let eval_res = self.eval_expr_cf(msg);
+                    self.pop_scope();
+                    self.current_party = prev_party;
+                    let v = eval_res?;
+                    let before_len = self
+                        .channel_queues
+                        .get(&(from.clone(), to.clone()))
+                        .map_or(0, |q| q.len());
                     self.intercept_and_deliver_message("msg", from, to, v)?;
+                    let delivered_val = self
+                        .channel_queues
+                        .get(&(from.clone(), to.clone()))
+                        .and_then(|q| {
+                            if q.len() > before_len {
+                                q.back().cloned()
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(dval) = delivered_val {
+                        bind_sent_expr_into_party(&msg.node, &dval, to, ctx);
+                        self.dispatch_proto_on_handlers(from, to, &dval, ctx)?;
+                    }
                 }
-                ProtoStmt::OnHandler { .. } => {}
+                ProtoStmt::OnHandler { .. } => {
+                    // Already registered up front before executing protocol body.
+                }
                 ProtoStmt::Stmt(st) => {
                     if let Stmt::Output(e) = st {
                         let v = self.eval_expr_cf(e)?;
@@ -357,7 +822,7 @@ impl EvalSession {
                                 pv.outputs.push(v.to_display_string());
                             }
                         }
-                        party_outputs
+                        ctx.party_outputs
                             .entry(
                                 self.current_party
                                     .clone()
@@ -367,6 +832,15 @@ impl EvalSession {
                             .push(v.clone());
                         self.record_trace("output", v.to_display_string());
                     } else {
+                        if let Stmt::Assign {
+                            pattern: Pattern::Ident(name),
+                            ..
+                        } = st
+                        {
+                            if self.current_party.is_none() {
+                                ctx.proto_state_vars.insert(name.clone());
+                            }
+                        }
                         self.eval_stmt_cf(st)?;
                     }
                 }

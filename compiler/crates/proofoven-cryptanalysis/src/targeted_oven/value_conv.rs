@@ -20,7 +20,7 @@ pub fn value_to_json(v: &Value) -> JsonValue {
         Value::BigInt(b) => JsonValue::String(format!("0x{:x}", b)),
         Value::Float(f) => serde_json::json!(f),
         Value::Str(s) => JsonValue::String(s.clone()),
-        Value::Bytes(bs) => {
+        Value::Bytes(bs) | Value::Bits { bytes: bs, .. } => {
             let mut s = String::from("0x");
             for b in bs {
                 s.push_str(&format!("{b:02x}"));
@@ -81,6 +81,25 @@ pub fn value_to_json(v: &Value) -> JsonValue {
             }
             JsonValue::Object(obj)
         }
+        Value::Struct { name, fields } => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("__struct".to_string(), JsonValue::String(name.clone()));
+            for (k, val) in fields {
+                obj.insert(k.clone(), value_to_json(val));
+            }
+            JsonValue::Object(obj)
+        }
+        Value::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        } => serde_json::json!({
+            "start": start.to_string(),
+            "end": end.to_string(),
+            "inclusive": inclusive,
+            "step": step.to_string(),
+        }),
         Value::PartyViewVal(_)
         | Value::Closure { .. }
         | Value::BuiltinFn(_)

@@ -1,7 +1,7 @@
 use crate::stdlib::{value_key_string, values_equal};
 use crate::value::Value;
 use rand::RngCore;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::utils::{aead_open, aead_seal, decode_typed_msg, encode_typed_msg, sha256_chunks};
@@ -292,9 +292,9 @@ pub(super) fn io_check_equiv(c0: &Value, c1: &Value, domain: &Value) -> Result<V
 /// held strictly inside the opaque obfuscated evaluator. Public keys therefore never contain
 /// `sk.prf_key`, and the evaluator only exposes the Sahai–Waters program `r -> (PRG(r), F(k, PRG(r)))`
 /// (never raw `k` or arbitrary-tag PRF evaluation).
-fn sw_pke_obf_table() -> &'static Mutex<HashMap<[u8; 32], [u8; 32]>> {
-    static TABLE: OnceLock<Mutex<HashMap<[u8; 32], [u8; 32]>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+fn sw_pke_obf_table() -> &'static Mutex<BTreeMap<[u8; 32], [u8; 32]>> {
+    static TABLE: OnceLock<Mutex<BTreeMap<[u8; 32], [u8; 32]>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 pub(crate) fn sw_pke_register_obf_program(k: &[u8; 32]) -> [u8; 32] {

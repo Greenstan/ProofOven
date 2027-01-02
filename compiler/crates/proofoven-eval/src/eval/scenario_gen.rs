@@ -91,6 +91,16 @@ impl EvalSession {
                     };
                     return Value::Int(v as i128);
                 }
+                Value::Bits { width, .. } => {
+                    let nbytes = (*width + 7) / 8;
+                    let mut buf = vec![0u8; nbytes];
+                    self.rng.fill_bytes(&mut buf);
+                    Value::mask_bits_msb(*width, &mut buf);
+                    return Value::Bits {
+                        width: *width,
+                        bytes: buf,
+                    };
+                }
                 Value::Bytes(_) => {
                     let nbytes = (w + 7) / 8;
                     let mut buf = vec![0u8; nbytes];
@@ -138,6 +148,16 @@ impl EvalSession {
             }
             Value::Bool(_) => Value::Bool(self.rng.gen_bool(0.5)),
             Value::Float(_) => Value::Float((self.rng.next_u64() as f64) / (u64::MAX as f64)),
+            Value::Bits { width, .. } => {
+                let nbytes = (*width + 7) / 8;
+                let mut out = vec![0u8; nbytes];
+                self.rng.fill_bytes(&mut out);
+                Value::mask_bits_msb(*width, &mut out);
+                Value::Bits {
+                    width: *width,
+                    bytes: out,
+                }
+            }
             Value::Bytes(bs) => {
                 let mut out = vec![0u8; bs.len()];
                 self.rng.fill_bytes(&mut out);
@@ -189,6 +209,16 @@ impl EvalSession {
             }
             Value::List(xs) => Value::List(xs.iter().map(|x| self.randomize_like(x)).collect()),
             Value::Tuple(xs) => Value::Tuple(xs.iter().map(|x| self.randomize_like(x)).collect()),
+            Value::Struct { name, fields } => {
+                let out = fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), self.randomize_like(v)))
+                    .collect();
+                Value::Struct {
+                    name: name.clone(),
+                    fields: out,
+                }
+            }
             Value::Map(m) => {
                 // User record maps: randomize payload fields while preserving internal tags.
                 if m.contains_key("__type") {

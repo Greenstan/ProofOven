@@ -114,9 +114,29 @@ pub(super) fn reject_bool_arith(op: &str, lv: &Value, rv: &Value) -> Result<(), 
     Ok(())
 }
 
+/// KI-03: Disallow implicit `Bytes`/`Bits`/`Range`/`Struct` arithmetic without explicit `int(...)`.
+#[inline]
+pub(super) fn reject_non_numeric_arith(op: &str, lv: &Value, rv: &Value) -> Result<(), ControlFlow> {
+    reject_bool_arith(op, lv, rv)?;
+    let bad = |v: &Value| {
+        matches!(
+            v,
+            Value::Bytes(_) | Value::Bits { .. } | Value::Range { .. } | Value::Struct { .. }
+        )
+    };
+    if bad(lv) || bad(rv) {
+        return Err(ControlFlow::Error(format!(
+            "operator '{op}' unsupported for {} and {} (convert explicitly with int(x) if numeric arithmetic is intended)",
+            lv.type_name(),
+            rv.type_name()
+        )));
+    }
+    Ok(())
+}
+
 #[inline(never)]
 pub(crate) fn eval_bin_add(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
-    reject_bool_arith("+", lv, rv)?;
+    reject_non_numeric_arith("+", lv, rv)?;
     if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
         return crypto::ec_add(lv, rv).map_err(ControlFlow::Error);
     }
@@ -199,7 +219,7 @@ pub(crate) fn eval_bin_add(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_sub(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
-    reject_bool_arith("-", lv, rv)?;
+    reject_non_numeric_arith("-", lv, rv)?;
     if let (Value::Set(a), Value::Set(b)) = (lv, rv) {
         return Ok(Value::Set(set_diff_values(a, b)));
     }
@@ -280,7 +300,14 @@ pub(crate) fn eval_bin_sub(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
 
 #[inline(never)]
 pub(crate) fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
-    reject_bool_arith("*", lv, rv)?;
+    let is_mat_vec_mul = matches!(
+        (lv, rv),
+        (Value::Matrix { .. }, Value::Bytes(_) | Value::Bits { .. })
+            | (Value::Bytes(_) | Value::Bits { .. }, Value::Matrix { .. })
+    );
+    if !is_mat_vec_mul {
+        reject_non_numeric_arith("*", lv, rv)?;
+    }
     if crypto::is_ec_point(lv) && crypto::is_ec_point(rv) {
         return crypto::ec_add(lv, rv).map_err(ControlFlow::Error);
     }
@@ -313,8 +340,17 @@ pub(crate) fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
                 "matrix mul shape mismatch: {r1}x{c1} * {r2}x{c2}"
             )));
         }
+        const MAX_MATRIX_CELLS: usize = 16_777_216;
+        let out_cells = r1
+            .checked_mul(*c2)
+            .ok_or_else(|| ControlFlow::Error(format!("matrix mul dimensions overflow: {r1}x{c2}")))?;
+        if out_cells > MAX_MATRIX_CELLS {
+            return Err(ControlFlow::Error(format!(
+                "matrix mul result {r1}x{c2} ({out_cells} cells) exceeds limit ({MAX_MATRIX_CELLS})"
+            )));
+        }
         let res_field = f1.clone().or_else(|| f2.clone());
-        let mut out = Vec::with_capacity(r1 * c2);
+        let mut out = Vec::with_capacity(out_cells);
         for r in 0..*r1 {
             for c in 0..*c2 {
                 if *c1 == 0 {
@@ -336,7 +372,7 @@ pub(crate) fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
             data: out,
         });
     }
-    // Matrix * Vector (List or Bytes)
+    // Matrix * Vector (List, Bytes, or Bits)
     if let Value::Matrix {
         field,
         rows,
@@ -344,10 +380,12 @@ pub(crate) fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
         data,
     } = lv
     {
-        if let Value::List(_) | Value::Bytes(_) = rv {
+        if let Value::List(_) | Value::Bytes(_) | Value::Bits { .. } = rv {
             let raw_vec: Vec<Value> = match rv {
                 Value::List(xs) => xs.clone(),
-                Value::Bytes(bs) => bs.iter().map(|b| Value::Byte(*b)).collect(),
+                Value::Bytes(bs) | Value::Bits { bytes: bs, .. } => {
+                    bs.iter().map(|b| Value::Byte(*b)).collect()
+                }
                 _ => unreachable!(),
             };
             if raw_vec.len() != *cols {
@@ -404,6 +442,12 @@ pub(crate) fn eval_bin_mul(lv: &Value, rv: &Value) -> Result<Value, ControlFlow>
         data,
     } = rv
     {
+        if matches!(lv, Value::Bytes(_) | Value::Bits { .. }) {
+            return Err(ControlFlow::Error(format!(
+                "operator '*' unsupported for {} and Matrix",
+                lv.type_name()
+            )));
+        }
         let mut out = Vec::with_capacity(data.len());
         for cell in data {
             out.push(eval_bin_mul(lv, cell)?);

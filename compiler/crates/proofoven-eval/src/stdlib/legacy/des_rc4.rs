@@ -150,14 +150,20 @@ pub fn des_block(block: [u8; 8], key: [u8; 8], decrypt: bool) -> [u8; 8] {
 
 pub fn triple_des_block(block: [u8; 8], key: &[u8], decrypt: bool) -> Result<[u8; 8], String> {
     let (k1, k2, k3): ([u8; 8], [u8; 8], [u8; 8]) = match key.len() {
-        24 => (
-            key[0..8].try_into().unwrap(),
-            key[8..16].try_into().unwrap(),
-            key[16..24].try_into().unwrap(),
-        ),
+        24 => {
+            let mut k1 = [0u8; 8];
+            let mut k2 = [0u8; 8];
+            let mut k3 = [0u8; 8];
+            k1.copy_from_slice(&key[0..8]);
+            k2.copy_from_slice(&key[8..16]);
+            k3.copy_from_slice(&key[16..24]);
+            (k1, k2, k3)
+        }
         16 => {
-            let k1: [u8; 8] = key[0..8].try_into().unwrap();
-            let k2: [u8; 8] = key[8..16].try_into().unwrap();
+            let mut k1 = [0u8; 8];
+            let mut k2 = [0u8; 8];
+            k1.copy_from_slice(&key[0..8]);
+            k2.copy_from_slice(&key[8..16]);
             (k1, k2, k1)
         }
         other => {

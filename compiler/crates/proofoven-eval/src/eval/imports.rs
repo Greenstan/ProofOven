@@ -82,8 +82,16 @@ impl EvalSession {
         for (k, v) in &defs.enums {
             self.enums.entry(k.clone()).or_insert_with(|| v.clone());
         }
+        for v in &defs.enum_nullary_variants {
+            self.enum_nullary_variants.insert(v.clone());
+        }
         for (k, v) in &defs.structs {
             self.structs.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &defs.struct_field_types {
+            self.struct_field_types
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
         }
         for (k, v) in &defs.type_aliases {
             self.type_aliases
@@ -95,6 +103,9 @@ impl EvalSession {
         }
         for (k, v) in &defs.stub_output_bytes {
             self.stub_output_bytes.entry(k.clone()).or_insert(*v);
+        }
+        for k in &defs.stub_returns_byte {
+            self.stub_returns_byte.insert(k.clone());
         }
     }
 

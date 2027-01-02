@@ -1,4 +1,7 @@
-use super::assign::{EvalLhsStep, assign_map_field, assign_nested_path};
+use super::assign::{
+    EvalLhsStep, assign_map_field, assign_nested_path_checked, assign_struct_field_checked,
+};
+use super::builtins_override::checked_seq_index;
 use super::session::EvalSession;
 use super::types::{ControlFlow, LazyIter};
 use super::value_helpers::is_enum_variant;
@@ -84,9 +87,7 @@ impl EvalSession {
     pub(super) fn eval_stmt_match(&mut self, scrutinee: &Spanned<Expr>, arms: &[(Pattern, Vec<Spanned<Stmt>>)]) -> Result<Value, ControlFlow> {
         let (arm_idx, bindings) = self.find_match_arm(scrutinee, arms)?;
         let body = &arms[arm_idx].1;
-        if bindings.is_empty() {
-            return self.eval_block_cf(body);
-        }
+        // DS:EXT-GW5-214: Always push a uniform match-arm scope regardless of bindings.
         self.push_scope();
         for (k, v) in bindings {
             self.define_local(k, v);
@@ -106,6 +107,15 @@ impl EvalSession {
 
     pub(super) fn eval_iterable_lazy(&mut self, expr: &Spanned<Expr>) -> Result<LazyIter, ControlFlow> {
         let v = self.eval_expr_cf(expr)?;
+        if let Value::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        } = v
+        {
+            return Ok(LazyIter::range_step(start, end, inclusive, step));
+        }
         if dist::is_range_value(&v) {
             let (start, end, inclusive, reversed) =
                 dist::range_bounds(&v).map_err(ControlFlow::Error)?;
@@ -195,6 +205,11 @@ impl EvalSession {
                     .lookup_var(base)
                     .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {base}")))?;
                 match &mut container {
+                    Value::Struct { name, .. } => {
+                        return Err(ControlFlow::Error(format!(
+                            "cannot index-assign into Struct '{name}' (use field assignment '.field = ...')"
+                        )));
+                    }
                     Value::Map(m) => {
                         let k = match iv {
                             Value::Str(s) => s,
@@ -204,11 +219,7 @@ impl EvalSession {
                     }
                     Value::List(xs) => {
                         let idx = iv.as_i128().map_err(ControlFlow::Error)?;
-                        let i = if idx < 0 {
-                            (xs.len() as i128 + idx) as usize
-                        } else {
-                            idx as usize
-                        };
+                        let i = checked_seq_index(xs.len(), idx).map_err(ControlFlow::Error)?;
                         if i < xs.len() {
                             xs[i] = val;
                         } else if i == xs.len() {
@@ -223,11 +234,7 @@ impl EvalSession {
                     }
                     Value::Bytes(bs) => {
                         let idx = iv.as_i128().map_err(ControlFlow::Error)?;
-                        let i = if idx < 0 {
-                            (bs.len() as i128 + idx) as usize
-                        } else {
-                            idx as usize
-                        };
+                        let i = checked_seq_index(bs.len(), idx).map_err(ControlFlow::Error)?;
                         let b = val.as_u8().map_err(ControlFlow::Error)?;
                         if i < bs.len() {
                             bs[i] = b;
@@ -244,11 +251,7 @@ impl EvalSession {
                         data,
                     } => {
                         let idx = iv.as_i128().map_err(ControlFlow::Error)?;
-                        let i = if idx < 0 {
-                            (*rows as i128 + idx) as usize
-                        } else {
-                            idx as usize
-                        };
+                        let i = checked_seq_index(*rows, idx).map_err(ControlFlow::Error)?;
                         if i >= *rows {
                             return Err(ControlFlow::Error(format!(
                                 "matrix row index {idx} out of bounds (rows {})",
@@ -271,7 +274,7 @@ impl EvalSession {
                         for (c, cell) in new_row.into_iter().enumerate() {
                             let v = match field {
                                 Some(fd) => math::coerce_into_field_desc(fd, &cell)
-                                    .unwrap_or(cell),
+                                    .map_err(ControlFlow::Error)?,
                                 None => cell,
                             };
                             data[i * *cols + c] = v;
@@ -292,6 +295,10 @@ impl EvalSession {
                     .lookup_var(base)
                     .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {base}")))?;
                 match &mut obj {
+                    Value::Struct { name, fields } => {
+                        assign_struct_field_checked(name, fields, field, val, self)
+                            .map_err(ControlFlow::Error)?;
+                    }
                     Value::Map(m) => {
                         assign_map_field(m, field, val, &self.structs)
                             .map_err(ControlFlow::Error)?;
@@ -326,7 +333,7 @@ impl EvalSession {
                 let mut root_val = self
                     .lookup_var(root)
                     .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {root}")))?;
-                assign_nested_path(&mut root_val, &eval_steps, val, &self.structs)
+                assign_nested_path_checked(&mut root_val, &eval_steps, val, self)
                     .map_err(ControlFlow::Error)?;
                 self.set_var(root.clone(), root_val);
                 Ok(())
@@ -398,6 +405,11 @@ impl EvalSession {
                             return Ok(false);
                         }
                     }
+                }
+                // DS:EXT-GW5-204: Unqualified nullary enum patterns must NOT act as
+                // catch-all variable bindings even when the scrutinee is not a Variant.
+                if self.enum_nullary_variants.contains(name) {
+                    return Ok(false);
                 }
                 if name != "_" {
                     bindings.push((name.clone(), val.clone()));

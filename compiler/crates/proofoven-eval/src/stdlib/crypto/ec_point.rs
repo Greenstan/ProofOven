@@ -7,7 +7,7 @@ use num_traits::Zero;
 use std::collections::BTreeMap;
 use super::ct_limbs::bigint_to_u64x4_mod;
 use super::curve_params::{ed25519_params, p384_params};
-use super::ed25519::{EdExt, ed_affine_to_be_bytes, ed_batch_to_affine, ed_mul_base};
+use super::ed25519::{EdExt, ed_batch_to_affine, ed_mul_base};
 use super::fp25519::{ED25519_L, Fp25519};
 use super::p384::Fp384;
 
@@ -27,8 +27,13 @@ impl EdPoint {
         let Value::Map(m) = v else {
             return Err("expected Ristretto255 EC point".to_string());
         };
-        if !matches!(m.get("curve"), Some(Value::Str(c)) if c == "Ristretto255") {
+        if !matches!(m.get("__type"), Some(Value::Str(t)) if t == "ECPoint")
+            || !matches!(m.get("curve"), Some(Value::Str(c)) if c == "Ristretto255")
+        {
             return Err("expected Ristretto255 EC point".to_string());
+        }
+        if !super::ec_ops::ec_is_on_curve(v)? {
+            return Err("Ristretto255 EC point failed curve/subgroup validation".to_string());
         }
         let x = Fp25519::from_value(m.get("x").ok_or("missing x")?)?;
         let y = Fp25519::from_value(m.get("y").ok_or("missing y")?)?;
@@ -108,10 +113,8 @@ impl EdPoint {
     }
 
     pub(crate) fn batch_to_be_bytes(pts: &[Self]) -> Vec<[u8; 32]> {
-        let raw: Vec<EdExt> = pts.iter().map(|p| p.0).collect();
-        ed_batch_to_affine(&raw)
-            .into_iter()
-            .map(|(x, y)| ed_affine_to_be_bytes(x, y))
+        pts.iter()
+            .map(|p| super::ristretto255::ristretto_encode_ext(p.0))
             .collect()
     }
 
@@ -120,8 +123,8 @@ impl EdPoint {
         let aff = ed_batch_to_affine(&raw);
         let mut vals = Vec::with_capacity(aff.len());
         let mut bytes = Vec::with_capacity(aff.len());
-        for (x, y) in aff {
-            bytes.push(ed_affine_to_be_bytes(x, y));
+        for (pt, (x, y)) in raw.iter().zip(aff) {
+            bytes.push(super::ristretto255::ristretto_encode_ext(*pt));
             vals.push(make_ristretto_point(x.to_bigint(), y.to_bigint()));
         }
         (vals, bytes)

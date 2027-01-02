@@ -1,10 +1,8 @@
-//! Callable tracing, expression inversion, and tabulation checks.
+//! Callable tracing, expression inversion, and small-domain bijection checks.
 
-use num_bigint::BigInt;
-use num_traits::Zero;
 use proofoven_syntax::*;
 
-use super::types::{Deriver, FnDecl, NotInvertible, TraceRule, TyKind};
+use super::types::{Deriver, FnDecl, NotInvertible, TraceRule};
 use super::ast_math::sp;
 use super::derive::derive_inverse_inner;
 
@@ -17,6 +15,18 @@ impl<'a> Deriver<'a> {
                 } else {
                     TraceRule::Unsupported(format!("sbox `{name}` has no table for kernel inverse"))
                 }
+            }
+            Expr::Ident(name) => {
+                if let Some(fd) = self.ctx.functions.get(name) {
+                    if let Some(wrt) = fd.params.first().map(|p| p.name.as_str()) {
+                        if let Some(Ok(table)) =
+                            self.verify_small_domain_bijection(fd, wrt, expr.span)
+                        {
+                            return TraceRule::Sbox { table };
+                        }
+                    }
+                }
+                TraceRule::Unsupported("callable map inverse not supported by derived kernel".to_string())
             }
             _ => TraceRule::Unsupported("callable map inverse not supported by derived kernel".to_string()),
         }
@@ -48,7 +58,11 @@ impl<'a> Deriver<'a> {
                         ));
                     }
                     let wrt = fd.params[0].name.clone();
-                    self.ensure_fn_invertible(&fd, &wrt, span)?;
+                    if let Some(res) = self.verify_small_domain_bijection(&fd, &wrt, span) {
+                        res?;
+                    } else {
+                        self.ensure_fn_invertible(&fd, &wrt, span)?;
+                    }
                     return Ok(sp(Expr::Unary {
                         op: UnaryOp::Inv,
                         expr: Box::new(expr.clone()),
@@ -63,16 +77,6 @@ impl<'a> Deriver<'a> {
                 "callable expression in map/comprehension has no known Tier C inverse",
                 span,
             )),
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(super) fn param_has_small_tab_domain(&self, p: &Param) -> bool {
-        match self.resolve_ty(p.ty.as_ref(), 0) {
-            TyKind::Byte => true,
-            TyKind::Bits(w) => (1..=16).contains(&w),
-            TyKind::Ring(n) => n > BigInt::zero() && n <= BigInt::from(65_536u32),
-            _ => false,
         }
     }
 

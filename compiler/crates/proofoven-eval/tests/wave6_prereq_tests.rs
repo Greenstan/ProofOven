@@ -67,7 +67,10 @@ fn bits_swap(b: Bits(64)) -> Bits(64):
             Value::Bytes(vec![0x01]),
             Value::Bytes(vec![0x01, 0x02]),
             Value::Bytes(vec![0x01, 0x02]),
-            Value::Bytes(vec![0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44]),
+            Value::Bits {
+                width: 64,
+                bytes: vec![0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44],
+            },
             Value::Bytes(vec![0x01]),
         ])
     );

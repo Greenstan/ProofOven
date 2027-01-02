@@ -1,3 +1,4 @@
+use super::builtins_override::checked_seq_index;
 use super::inverse::is_inverse_value;
 use super::ops_arith::{eval_bin_add, eval_bin_mul, eval_bin_sub};
 use super::ops_bits::{eval_bin_bitand, eval_bin_bitor, eval_bin_clmul, eval_bin_xor};
@@ -123,6 +124,14 @@ impl EvalSession {
     }
 
     pub(super) fn eval_index(&mut self, base: &Value, index: &Value) -> Result<Value, ControlFlow> {
+        if let Value::Struct { name, .. } = base {
+            return Err(ControlFlow::Error(format!(
+                "cannot index into Struct '{name}' (use field access '.field')"
+            )));
+        }
+        if matches!(base, Value::Range { .. }) {
+            return Err(ControlFlow::Error("cannot index into Range".to_string()));
+        }
         // EVL-03: Handle Value::Map BEFORE attempting integer conversion on `index`.
         if let Value::Map(m) = base {
             let k = match index {
@@ -137,33 +146,33 @@ impl EvalSession {
         let idx = index.as_i128().map_err(ControlFlow::Error)?;
         match base {
             Value::List(xs) | Value::Tuple(xs) => {
-                let i = if idx < 0 {
-                    (xs.len() as i128 + idx) as usize
-                } else {
-                    idx as usize
-                };
+                let i = checked_seq_index(xs.len(), idx).map_err(ControlFlow::Error)?;
                 xs.get(i).cloned().ok_or_else(|| {
                     ControlFlow::Error(format!("index {idx} out of bounds (len {})", xs.len()))
                 })
             }
             Value::Bytes(bs) => {
-                let i = if idx < 0 {
-                    (bs.len() as i128 + idx) as usize
-                } else {
-                    idx as usize
-                };
+                let i = checked_seq_index(bs.len(), idx).map_err(ControlFlow::Error)?;
                 bs.get(i).map(|b| Value::Byte(*b)).ok_or_else(|| {
                     ControlFlow::Error(format!("byte index {idx} out of bounds (len {})", bs.len()))
                 })
             }
+            Value::Bits { width, bytes } => {
+                let i = checked_seq_index(*width, idx).map_err(ControlFlow::Error)?;
+                if i >= *width {
+                    return Err(ControlFlow::Error(format!(
+                        "bit index {idx} out of bounds for {width}-bit value"
+                    )));
+                }
+                let bit_pos_from_lsb = (*width - 1) - i;
+                let byte_idx = bytes.len() - 1 - (bit_pos_from_lsb / 8);
+                let bit = (bytes[byte_idx] >> (bit_pos_from_lsb % 8)) & 1;
+                Ok(Value::Int(bit as i128))
+            }
             Value::Matrix {
                 rows, cols, data, ..
             } => {
-                let i = if idx < 0 {
-                    (*rows as i128 + idx) as usize
-                } else {
-                    idx as usize
-                };
+                let i = checked_seq_index(*rows, idx).map_err(ControlFlow::Error)?;
                 if i >= *rows {
                     return Err(ControlFlow::Error(format!(
                         "matrix row index {idx} out of bounds (rows {})",
@@ -174,11 +183,7 @@ impl EvalSession {
             }
             Value::Str(s) => {
                 let chars: Vec<char> = s.chars().collect();
-                let i = if idx < 0 {
-                    (chars.len() as i128 + idx) as usize
-                } else {
-                    idx as usize
-                };
+                let i = checked_seq_index(chars.len(), idx).map_err(ControlFlow::Error)?;
                 chars
                     .get(i)
                     .map(|c| Value::Str(c.to_string()))
@@ -194,8 +199,12 @@ impl EvalSession {
                     .ok_or_else(|| ControlFlow::Error(format!("map key '{k}' not found")))
             }
             Value::Int(n) => {
-                // Bit indexing on small int (e.g. `path.indices[i]` where indices is 8-bit)
-                let bit = (n >> (idx.max(0) as u32)) & 1;
+                if idx < 0 || idx >= 128 {
+                    return Err(ControlFlow::Error(format!(
+                        "bit index {idx} out of bounds for Int (0..128)"
+                    )));
+                }
+                let bit = (n >> (idx as u32)) & 1;
                 Ok(Value::Int(bit))
             }
             other => Err(ControlFlow::Error(format!(
@@ -242,6 +251,23 @@ impl EvalSession {
                     Vec::new()
                 }))
             }
+            Value::Bits { width, bytes } => {
+                if *width % 8 != 0 {
+                    return Err(ControlFlow::Error(format!(
+                        "cannot byte-slice non-byte-aligned Bits({width}); use bit-range syntax b[start : width]"
+                    )));
+                }
+                let (s, e) = bounds(bytes.len());
+                let slice = if s <= e {
+                    bytes[s..e].to_vec()
+                } else {
+                    Vec::new()
+                };
+                let w = slice.len().checked_mul(8).ok_or_else(|| {
+                    ControlFlow::Error("bit slice width overflow".to_string())
+                })?;
+                Value::new_bits(w, slice).map_err(ControlFlow::Error)
+            }
             Value::Str(str_val) => {
                 let chars: Vec<char> = str_val.chars().collect();
                 let (s, e) = bounds(chars.len());
@@ -274,6 +300,33 @@ impl EvalSession {
                 ))),
             },
             Value::Lattice(lat) => stdlib::lattice::get_field(&lat, field).map_err(ControlFlow::Error),
+            Value::Struct { name, fields } => fields
+                .get(field)
+                .cloned()
+                .ok_or_else(|| ControlFlow::Error(format!("struct '{name}' has no field '{field}'"))),
+            Value::Range {
+                start,
+                end,
+                inclusive,
+                step,
+            } => match field {
+                "len" => {
+                    let count = Value::range_len(start, end, inclusive, step);
+                    usize::try_from(count)
+                        .map(|n| Value::Int(n as i128))
+                        .map_err(|_| {
+                            ControlFlow::Error(format!(
+                                "range length {count} exceeds platform usize::MAX"
+                            ))
+                        })
+                }
+                other => Err(ControlFlow::Error(format!("unknown Range field '{other}'"))),
+            },
+            Value::Bits { width, ref bytes } => match field {
+                "len" => Ok(Value::Int(width as i128)),
+                "to_hex" => Ok(Value::Str(text_bytes::hex_encode(bytes))),
+                other => Err(ControlFlow::Error(format!("unknown Bits field '{other}'"))),
+            },
             Value::Map(m) => {
                 if let Some(v) = m.get(field) {
                     return Ok(v.clone());

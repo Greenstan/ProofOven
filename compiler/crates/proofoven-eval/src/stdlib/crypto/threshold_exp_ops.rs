@@ -5,7 +5,7 @@ use crate::stdlib::value_to_bigint;
 use crate::value::Value;
 use num_traits::Zero;
 use std::collections::BTreeMap;
-use super::ec_ops::{curve_generator, curve_identity, ec_add, ec_curve_name, ec_is_on_curve, ec_neg, ec_order_for_curve, ec_scalar_mul};
+use super::ec_ops::{curve_generator, curve_identity, ec_add, ec_curve_name, ec_is_identity, ec_is_on_curve, ec_neg, ec_order_for_curve, ec_scalar_mul};
 use super::threshold_exp::{call_threshold_exp_setup, ec_bsgs_small, threshold_exp_dleq_challenge, threshold_exp_extract_ct, threshold_exp_sample_scalar, threshold_exp_value_to_scalar};
 use super::zkp::verify_dleq_proof;
 
@@ -86,8 +86,8 @@ pub(super) fn call_threshold_exp(
                     let pk_curve = ec_curve_name(pk)
                         .ok_or("ThresholdExp.rerand_mul: pk must be an EC point")?
                         .to_string();
-                    if !ec_is_on_curve(pk)? {
-                        return Err("ThresholdExp.rerand_mul: pk is not on curve".to_string());
+                    if !ec_is_on_curve(pk)? || ec_is_identity(pk) {
+                        return Err("ThresholdExp.rerand_mul: pk must be a valid non-identity curve point".to_string());
                     }
                     let (ct_curve, c1_in, c2_in) = threshold_exp_extract_ct(&pos_args[1])?;
                     if ct_curve != pk_curve {
@@ -180,7 +180,7 @@ pub(super) fn call_threshold_exp(
                     let a1 = ec_scalar_mul(&g, &k)?;
                     let a2 = ec_scalar_mul(&c1, &k)?;
                     let c = threshold_exp_dleq_challenge(
-                        tag, &curve, &g, &pk_share, &c1, &share, &a1, &a2,
+                        tag, &curve, &g, &pk_share, &c1, &c2, &share, &a1, &a2,
                     )?;
                     let z = mod_norm(&(k + &c * &sk_s), &order);
 

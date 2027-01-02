@@ -1,8 +1,10 @@
-use super::assign::{EvalLhsStep, LhsStep, assign_nested_path, extract_nested_lhs_path};
+use super::assign::{EvalLhsStep, LhsStep, assign_nested_path_checked, extract_nested_lhs_path};
+use super::builtins_override::sample_range_or_value;
 use super::ops_cmp::{eval_eq_expr, eval_order_expr};
 use super::session::EvalSession;
+use super::type_check::coerce_and_check_type;
 use super::types::ControlFlow;
-use super::value_helpers::{coerce_for_type_expr, is_sample_descriptor};
+use super::value_helpers::is_sample_descriptor;
 use crate::stdlib::dist;
 use crate::value::{PartyView, Value};
 use proofoven_syntax::{BinOp, CallArg, Expr, Pattern, Spanned, Stmt};
@@ -94,7 +96,7 @@ impl EvalSession {
                     spec.to_display_string()
                 )));
             }
-            dist::sample_from_value(&spec, self).map_err(ControlFlow::Error)?
+            sample_range_or_value(&spec, self).map_err(ControlFlow::Error)?
         };
         if let Some(log) = self.sample_log.as_mut() {
             log.push(val.clone());
@@ -117,7 +119,7 @@ impl EvalSession {
         value: &Spanned<Expr>,
     ) -> Result<Value, ControlFlow> {
         let raw_val = self.eval_expr_cf(value)?;
-        let val = coerce_for_type_expr(raw_val, ty, self).map_err(ControlFlow::Error)?;
+        let val = coerce_and_check_type(raw_val, ty, self).map_err(ControlFlow::Error)?;
         if let Some((root_name, steps)) = extract_nested_lhs_path(pattern, value) {
             let mut eval_steps = Vec::with_capacity(steps.len());
             for step in steps {
@@ -134,7 +136,7 @@ impl EvalSession {
             let mut root_val = self
                 .lookup_var(&root_name)
                 .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {root_name}")))?;
-            assign_nested_path(&mut root_val, &eval_steps, val.clone(), &self.structs)
+            assign_nested_path_checked(&mut root_val, &eval_steps, val.clone(), self)
                 .map_err(ControlFlow::Error)?;
             self.set_var(root_name, root_val);
         } else {
@@ -429,7 +431,7 @@ impl EvalSession {
             let entry = if !leak_map.is_empty() && leak_pos.is_empty() {
                 Value::Map(leak_map)
             } else if leak_map.is_empty() && leak_pos.len() == 1 {
-                leak_pos.into_iter().next().unwrap()
+                leak_pos.into_iter().next().unwrap_or(Value::Unit)
             } else if leak_map.is_empty() {
                 Value::Tuple(leak_pos)
             } else {

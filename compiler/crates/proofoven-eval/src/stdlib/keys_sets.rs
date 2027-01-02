@@ -1,6 +1,6 @@
 use super::{crypto, text_bytes};
 use crate::value::Value;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 fn push_len_prefixed(out: &mut String, part: &str) {
     use std::fmt::Write;
@@ -30,6 +30,33 @@ fn format_key_string(v: &Value, strict_byte: bool) -> String {
         }
         Value::Str(s) => format!("s:{}:{s}", s.len()),
         Value::Bytes(bs) => format!("x:{}", text_bytes::hex_encode(bs)),
+        Value::Bits { width, bytes } => {
+            if !strict_byte && *width == bytes.len().saturating_mul(8) {
+                format!("x:{}", text_bytes::hex_encode(bytes))
+            } else {
+                format!("bits:{width}:{}", text_bytes::hex_encode(bytes))
+            }
+        }
+        Value::Struct { name, fields } => {
+            let mut out = format!("struct:{}:{name}:{{", name.len());
+            for (i, (k, val)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_len_prefixed(&mut out, k);
+                out.push('=');
+                let vk = format_key_string(val, strict_byte);
+                push_len_prefixed(&mut out, &vk);
+            }
+            out.push('}');
+            out
+        }
+        Value::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        } => format!("range:{start}:{end}:{inclusive}:{step}"),
         Value::GfElem { val, deg, poly } => format!("gf:{deg}:{poly}:{val}"),
         Value::ModInt { val, modulus } => format!("zm:{modulus}:{val}"),
         Value::Lattice(lat) => {
@@ -178,7 +205,7 @@ pub(super) fn strict_value_key_string(v: &Value) -> String {
 }
 
 pub fn set_dedup(items: Vec<Value>) -> Vec<Value> {
-    let mut seen = HashSet::with_capacity(items.len());
+    let mut seen = BTreeSet::new();
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         if seen.insert(value_key_string(&item)) {
@@ -189,8 +216,8 @@ pub fn set_dedup(items: Vec<Value>) -> Vec<Value> {
 }
 
 pub fn set_diff_values(a: &[Value], b: &[Value]) -> Vec<Value> {
-    let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
-    let mut seen = HashSet::with_capacity(a.len());
+    let b_keys: BTreeSet<String> = b.iter().map(value_key_string).collect();
+    let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for x in a {
         let k = value_key_string(x);
@@ -202,9 +229,9 @@ pub fn set_diff_values(a: &[Value], b: &[Value]) -> Vec<Value> {
 }
 
 pub fn set_sym_diff_values(a: &[Value], b: &[Value]) -> Vec<Value> {
-    let a_keys: HashSet<String> = a.iter().map(value_key_string).collect();
-    let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
-    let mut seen = HashSet::with_capacity(a.len() + b.len());
+    let a_keys: BTreeSet<String> = a.iter().map(value_key_string).collect();
+    let b_keys: BTreeSet<String> = b.iter().map(value_key_string).collect();
+    let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for x in a {
         let k = value_key_string(x);
@@ -225,13 +252,13 @@ pub fn set_is_subset(a: &[Value], b: &[Value]) -> bool {
     if a.is_empty() {
         return true;
     }
-    let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
+    let b_keys: BTreeSet<String> = b.iter().map(value_key_string).collect();
     a.iter().all(|x| b_keys.contains(&value_key_string(x)))
 }
 
 pub fn set_is_proper_subset(a: &[Value], b: &[Value]) -> bool {
-    let a_keys: HashSet<String> = a.iter().map(value_key_string).collect();
-    let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
+    let a_keys: BTreeSet<String> = a.iter().map(value_key_string).collect();
+    let b_keys: BTreeSet<String> = b.iter().map(value_key_string).collect();
     a_keys.len() < b_keys.len() && a_keys.iter().all(|k| b_keys.contains(k))
 }
 

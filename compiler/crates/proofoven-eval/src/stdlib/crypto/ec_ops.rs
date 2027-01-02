@@ -20,11 +20,12 @@ use super::bls12_381::{ED_POINT_CACHE_CAP, ED_VALID_POINT_CACHE, bigint_to_bls_f
 use super::ct_limbs::{bigint_to_u64x4_mod, bigint_to_u64x6_mod};
 use super::curve_params::{bls_order, ed25519_params, p256_order, p256_params, p384_order, p384_params, ristretto_order};
 use super::ec_point::{make_p256_point, make_p384_point, make_ristretto_point};
-use super::ed25519::{EdExt, ed_affine_to_be_bytes, ed_mul_base};
+use super::ed25519::{EdExt, ed_mul_base};
 use super::fp25519::{ED25519_L, Fp25519};
 use super::p256_curve::{P256Proj, p256_mul_base};
 use super::p256_field::{Fp256, P256_N};
 use super::p384::{Fp384, P384Proj, P384_N};
+use super::ristretto255::ristretto_encode_ext;
 
 pub fn ec_curve_name(v: &Value) -> Option<&str> {
     if let Value::Map(m) = v {
@@ -42,6 +43,35 @@ pub fn ec_order_for_curve(curve: &str) -> BigInt {
         "Ristretto255" => ristretto_order(),
         "BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT" => bls_order(),
         _ => p256_order(),
+    }
+}
+
+pub fn ec_is_identity(v: &Value) -> bool {
+    let Value::Map(m) = v else {
+        return false;
+    };
+    if !matches!(m.get("__type"), Some(Value::Str(t)) if t == "ECPoint") {
+        return false;
+    }
+    let curve = m.get("curve").and_then(|c| c.as_str().ok()).unwrap_or("");
+    match curve {
+        "P256" | "P384" => m.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false),
+        "Ristretto255" => {
+            if m.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
+                return true;
+            }
+            let (Some(xv), Some(yv)) = (m.get("x"), m.get("y")) else {
+                return false;
+            };
+            let (Ok(x), Ok(y)) = (value_to_bigint(xv), value_to_bigint(yv)) else {
+                return false;
+            };
+            x.is_zero() && y.is_one()
+        }
+        "BLS12_381_G1" => value_to_bls_g1_affine(v).map(|p| p.is_zero()).unwrap_or(false),
+        "BLS12_381_G2" => value_to_bls_g2_affine(v).map(|q| q.is_zero()).unwrap_or(false),
+        "BLS12_381_GT" => value_to_bls_gt(v).map(|gt| gt.0 == Fq12::ONE).unwrap_or(false),
+        _ => false,
     }
 }
 
@@ -112,7 +142,7 @@ pub fn ec_point_to_bytes(v: &Value) -> Result<Vec<u8>, String> {
         "Ristretto255" => {
             let x = Fp25519::from_value(m.get("x").ok_or("missing x")?)?;
             let y = Fp25519::from_value(m.get("y").ok_or("missing y")?)?;
-            Ok(ed_affine_to_be_bytes(x, y).to_vec())
+            Ok(ristretto_encode_ext(EdExt::from_affine(x, y)).to_vec())
         }
         _ => Err(format!("unknown curve {curve}")),
     }
@@ -126,14 +156,23 @@ pub fn ec_is_on_curve(v: &Value) -> Result<bool, String> {
     let Value::Map(m) = v else {
         return Ok(false);
     };
+    if !matches!(m.get("__type"), Some(Value::Str(t)) if t == "ECPoint") {
+        return Ok(false);
+    }
     let curve = m.get("curve").and_then(|v| v.as_str().ok()).unwrap_or("");
     match curve {
         "P256" => {
             if m.get("inf").and_then(|v| v.as_bool().ok()).unwrap_or(false) {
                 return Ok(true);
             }
-            let x = Fp256::from_value(m.get("x").ok_or("missing x")?)?;
-            let y = Fp256::from_value(m.get("y").ok_or("missing y")?)?;
+            let x_big = value_to_bigint(m.get("x").ok_or("missing x")?)?;
+            let y_big = value_to_bigint(m.get("y").ok_or("missing y")?)?;
+            let p = &p256_params().p;
+            if x_big.sign() == Sign::Minus || &x_big >= p || y_big.sign() == Sign::Minus || &y_big >= p {
+                return Ok(false);
+            }
+            let x = Fp256::from_bigint(&x_big);
+            let y = Fp256::from_bigint(&y_big);
             let lhs = y.sqr();
             let x3 = x.sqr().mul(x);
             let three_x = x.double().add(x);
@@ -159,8 +198,17 @@ pub fn ec_is_on_curve(v: &Value) -> Result<bool, String> {
             Ok(lhs == rhs)
         }
         "Ristretto255" => {
-            let x = Fp25519::from_value(m.get("x").ok_or("missing x")?)?;
-            let y = Fp25519::from_value(m.get("y").ok_or("missing y")?)?;
+            if m.get("inf").and_then(|v| v.as_bool().ok()).unwrap_or(false) {
+                return Ok(false);
+            }
+            let x_big = value_to_bigint(m.get("x").ok_or("missing x")?)?;
+            let y_big = value_to_bigint(m.get("y").ok_or("missing y")?)?;
+            let p = &ed25519_params().p;
+            if x_big.sign() == Sign::Minus || &x_big >= p || y_big.sign() == Sign::Minus || &y_big >= p {
+                return Ok(false);
+            }
+            let x = Fp25519::from_bigint(&x_big);
+            let y = Fp25519::from_bigint(&y_big);
             let key = (x.to_canonical_u64x4(), y.to_canonical_u64x4());
             if ED_VALID_POINT_CACHE.with(|c| c.borrow().contains(&key)) {
                 return Ok(true);
@@ -204,8 +252,8 @@ pub fn ec_neg(v: &Value) -> Result<Value, String> {
             if m.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
                 return Ok(v.clone());
             }
-            let x = value_to_bigint(m.get("x").unwrap())?;
-            let y = Fp256::from_value(m.get("y").unwrap())?;
+            let x = value_to_bigint(m.get("x").ok_or("missing x")?)?;
+            let y = Fp256::from_value(m.get("y").ok_or("missing y")?)?;
             Ok(make_p256_point(x, y.neg().to_bigint(), false))
         }
         "P384" => {
@@ -217,8 +265,8 @@ pub fn ec_neg(v: &Value) -> Result<Value, String> {
             Ok(make_p384_point(x, y.neg().to_bigint(), false))
         }
         "Ristretto255" => {
-            let x = Fp25519::from_value(m.get("x").unwrap())?;
-            let y = value_to_bigint(m.get("y").unwrap())?;
+            let x = Fp25519::from_value(m.get("x").ok_or("missing x")?)?;
+            let y = value_to_bigint(m.get("y").ok_or("missing y")?)?;
             Ok(make_ristretto_point(x.neg().to_bigint(), y))
         }
         "BLS12_381_G1" => Ok(make_bls_g1_point((-value_to_bls_g1_affine(v)?).into_group())),
@@ -243,16 +291,16 @@ pub fn ec_add(a: &Value, b: &Value) -> Result<Value, String> {
                 P256Proj::INF
             } else {
                 P256Proj::from_affine(
-                    Fp256::from_value(ma.get("x").unwrap())?,
-                    Fp256::from_value(ma.get("y").unwrap())?,
+                    Fp256::from_value(ma.get("x").ok_or("missing x")?)?,
+                    Fp256::from_value(ma.get("y").ok_or("missing y")?)?,
                 )
             };
             let pb = if mb.get("inf").and_then(|b| b.as_bool().ok()).unwrap_or(false) {
                 P256Proj::INF
             } else {
                 P256Proj::from_affine(
-                    Fp256::from_value(mb.get("x").unwrap())?,
-                    Fp256::from_value(mb.get("y").unwrap())?,
+                    Fp256::from_value(mb.get("x").ok_or("missing x")?)?,
+                    Fp256::from_value(mb.get("y").ok_or("missing y")?)?,
                 )
             };
             let sum = pa.add(pb);
@@ -286,12 +334,12 @@ pub fn ec_add(a: &Value, b: &Value) -> Result<Value, String> {
         }
         "Ristretto255" => {
             let pa = EdExt::from_affine(
-                Fp25519::from_value(ma.get("x").unwrap())?,
-                Fp25519::from_value(ma.get("y").unwrap())?,
+                Fp25519::from_value(ma.get("x").ok_or("missing x")?)?,
+                Fp25519::from_value(ma.get("y").ok_or("missing y")?)?,
             );
             let pb = EdExt::from_affine(
-                Fp25519::from_value(mb.get("x").unwrap())?,
-                Fp25519::from_value(mb.get("y").unwrap())?,
+                Fp25519::from_value(mb.get("x").ok_or("missing x")?)?,
+                Fp25519::from_value(mb.get("y").ok_or("missing y")?)?,
             );
             let (x, y) = pa.add(pb).to_affine();
             Ok(make_ristretto_point(x.to_bigint(), y.to_bigint()))
@@ -319,8 +367,8 @@ pub fn ec_scalar_mul(pt: &Value, scalar: &BigInt) -> Result<Value, String> {
             }
             let params = p256_params();
             let k = bigint_to_u64x4_mod(scalar, &params.n, &P256_N);
-            let bx = Fp256::from_value(m.get("x").unwrap())?;
-            let by = Fp256::from_value(m.get("y").unwrap())?;
+            let bx = Fp256::from_value(m.get("x").ok_or("missing x")?)?;
+            let by = Fp256::from_value(m.get("y").ok_or("missing y")?)?;
             let res = if bx == Fp256::GX && by == Fp256::GY {
                 p256_mul_base(&k)
             } else {
@@ -348,8 +396,8 @@ pub fn ec_scalar_mul(pt: &Value, scalar: &BigInt) -> Result<Value, String> {
         "Ristretto255" => {
             let params = ed25519_params();
             let k = bigint_to_u64x4_mod(scalar, &params.l, &ED25519_L);
-            let bx = Fp25519::from_value(m.get("x").unwrap())?;
-            let by = Fp25519::from_value(m.get("y").unwrap())?;
+            let bx = Fp25519::from_value(m.get("x").ok_or("missing x")?)?;
+            let by = Fp25519::from_value(m.get("y").ok_or("missing y")?)?;
             let res = if bx == Fp25519::BX && by == Fp25519::BY {
                 ed_mul_base(&k)
             } else {

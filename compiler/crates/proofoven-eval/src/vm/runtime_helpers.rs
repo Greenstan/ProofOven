@@ -1,9 +1,10 @@
 use super::builtin_dispatch::with_value_ref;
 use super::types::{VmVal, MAX_LUT_FUNCTIONS};
 use crate::eval::{
-    eval_bin_cmp, eval_bin_cmp_with_literal, EvalSession,
+    checked_seq_index, eval_bin_cmp, eval_bin_cmp_with_literal, eval_try_values_equal,
+    eval_values_equal_with_literal, try_call_builtin_override, EvalSession,
 };
-use crate::stdlib::{self, math, try_values_equal, values_equal_with_literal};
+use crate::stdlib::{self, math};
 use crate::value::Value;
 use num_bigint::BigInt;
 use proofoven_syntax::BinOp;
@@ -75,9 +76,9 @@ pub(super) fn vm_eq_fallback(lv: &VmVal, rv: &VmVal, literal: bool) -> Result<bo
     with_value_ref(lv, |l| {
         with_value_ref(rv, |r| {
             if literal {
-                values_equal_with_literal(l, r)
+                eval_values_equal_with_literal(l, r)
             } else {
-                try_values_equal(l, r)
+                eval_try_values_equal(l, r)
             }
         })
     })
@@ -103,34 +104,38 @@ pub(super) fn call_bin_fallback(
 #[inline]
 pub(super) fn val_from_index(container: &Value, idx: i128, raw_index: Option<&Value>) -> Result<VmVal, String> {
     match container {
+        Value::Struct { name, .. } => Err(format!(
+            "cannot index into Struct '{name}' (use field access '.field')"
+        )),
+        Value::Range { .. } => Err("cannot index into Range".to_string()),
         Value::List(xs) | Value::Tuple(xs) => {
-            let i = if idx < 0 {
-                (xs.len() as i128 + idx) as usize
-            } else {
-                idx as usize
-            };
+            let i = checked_seq_index(xs.len(), idx)?;
             xs.get(i)
                 .map(VmVal::from_value_ref)
                 .ok_or_else(|| format!("index {idx} out of bounds (len {})", xs.len()))
         }
         Value::Bytes(bs) => {
-            let i = if idx < 0 {
-                (bs.len() as i128 + idx) as usize
-            } else {
-                idx as usize
-            };
+            let i = checked_seq_index(bs.len(), idx)?;
             bs.get(i)
                 .map(|b| VmVal::Byte(*b))
                 .ok_or_else(|| format!("byte index {idx} out of bounds (len {})", bs.len()))
         }
+        Value::Bits { width, bytes } => {
+            let i = checked_seq_index(*width, idx)?;
+            if i >= *width {
+                return Err(format!(
+                    "bit index {idx} out of bounds for {width}-bit value"
+                ));
+            }
+            let bit_pos_from_lsb = (*width - 1) - i;
+            let byte_idx = bytes.len() - 1 - (bit_pos_from_lsb / 8);
+            let bit = (bytes[byte_idx] >> (bit_pos_from_lsb % 8)) & 1;
+            Ok(VmVal::Int(bit as i64))
+        }
         Value::Matrix {
             rows, cols, data, ..
         } => {
-            let i = if idx < 0 {
-                (*rows as i128 + idx) as usize
-            } else {
-                idx as usize
-            };
+            let i = checked_seq_index(*rows, idx)?;
             if i >= *rows {
                 return Err(format!(
                     "matrix row index {idx} out of bounds (rows {})",
@@ -143,11 +148,7 @@ pub(super) fn val_from_index(container: &Value, idx: i128, raw_index: Option<&Va
         }
         Value::Str(s) => {
             let chars: Vec<char> = s.chars().collect();
-            let i = if idx < 0 {
-                (chars.len() as i128 + idx) as usize
-            } else {
-                idx as usize
-            };
+            let i = checked_seq_index(chars.len(), idx)?;
             chars
                 .get(i)
                 .map(|c| VmVal::Shared(Arc::new(Value::Str(c.to_string()))))
@@ -163,7 +164,12 @@ pub(super) fn val_from_index(container: &Value, idx: i128, raw_index: Option<&Va
                 .map(VmVal::from_value_ref)
                 .ok_or_else(|| format!("map key '{k}' not found"))
         }
-        Value::Int(n) => Ok(VmVal::from_i128((n >> (idx.max(0) as u32)) & 1)),
+        Value::Int(n) => {
+            if idx < 0 || idx >= 128 {
+                return Err(format!("bit index {idx} out of bounds for Int (0..128)"));
+            }
+            Ok(VmVal::from_i128((n >> (idx as u32)) & 1))
+        }
         other => Err(format!("cannot index into {}", other.type_name())),
     }
 }
@@ -194,7 +200,13 @@ pub(super) fn lookup_global_in_session(session: &EvalSession, name: &str) -> Opt
     if let Some(v) = session.resolve_dynamic_mod_ring(name) {
         return Some(v);
     }
-    stdlib::lookup_stdlib(name).cloned()
+    if let Some(v) = stdlib::lookup_stdlib(name).cloned() {
+        return Some(v);
+    }
+    if name == "declassify" {
+        return Some(Value::BuiltinFn("declassify".to_string()));
+    }
+    None
 }
 
 #[inline]
@@ -210,7 +222,13 @@ pub(super) fn classify_global_callee(session: &EvalSession, name: &str) -> Optio
     if let Some(v) = session.resolve_dynamic_mod_ring(name) {
         return Some(classify_callee_ref(&v));
     }
-    stdlib::lookup_stdlib(name).map(classify_callee_ref)
+    if let Some(v) = stdlib::lookup_stdlib(name) {
+        return Some(classify_callee_ref(v));
+    }
+    if name == "declassify" {
+        return Some(BorrowedCallee::Builtin("declassify".to_string()));
+    }
+    None
 }
 
 pub(super) enum BorrowedCallee {
@@ -269,7 +287,18 @@ pub(super) fn invoke_borrowed_value(
             if let Some(fname) = s.strip_prefix("fn:") {
                 session.exec_user_fn(fname, arg_buf, &[])
             } else if !s.contains(':') {
+                if let Some(res) = try_call_builtin_override(s, arg_buf, &[], session) {
+                    return res;
+                }
                 stdlib::call_builtin_ordered(s, arg_buf, &[], session)
+            } else if let Some(oracle_name) = s.strip_prefix("RO:") {
+                let out = stdlib::call_builtin_ordered(s, arg_buf, &[], session)?;
+                if session.stub_returns_byte.contains(oracle_name) {
+                    if let Value::Bytes(bs) = out {
+                        return Ok(Value::Byte(bs.first().copied().unwrap_or(0)));
+                    }
+                }
+                Ok(out)
             } else {
                 let owned: Vec<Value> = arg_buf.drain(..).collect();
                 session.invoke_value(callee, owned, Vec::new(), Vec::new())
@@ -323,7 +352,12 @@ pub(super) fn invoke_classified_callee(
     arg_buf: &mut Vec<Value>,
 ) -> Result<Value, String> {
     match classified {
-        BorrowedCallee::Builtin(b) => stdlib::call_builtin_ordered(&b, arg_buf, &[], session),
+        BorrowedCallee::Builtin(b) => {
+            if let Some(res) = try_call_builtin_override(&b, arg_buf, &[], session) {
+                return res;
+            }
+            stdlib::call_builtin_ordered(&b, arg_buf, &[], session)
+        }
         BorrowedCallee::UserFn(f) => session.exec_user_fn(&f, arg_buf, &[]),
         BorrowedCallee::GfField { deg, poly } => {
             let arg = arg_buf
@@ -358,6 +392,33 @@ pub(super) fn eval_field_borrowed(base: &Value, field: &str) -> Option<Result<Vm
         Value::Lattice(lat) => {
             Some(stdlib::lattice::get_field(lat, field).map(VmVal::from_value))
         }
+        Value::Struct { name, fields } => Some(
+            fields
+                .get(field)
+                .map(VmVal::from_value_ref)
+                .ok_or_else(|| format!("struct '{name}' has no field '{field}'")),
+        ),
+        Value::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        } => Some(match field {
+            "len" => {
+                let count = Value::range_len(*start, *end, *inclusive, *step);
+                usize::try_from(count)
+                    .map(|n| VmVal::from_i128(n as i128))
+                    .map_err(|_| format!("range length {count} exceeds platform usize::MAX"))
+            }
+            other => Err(format!("unknown Range field '{other}'")),
+        }),
+        Value::Bits { width, bytes } => Some(match field {
+            "len" => Ok(VmVal::from_i128(*width as i128)),
+            "to_hex" => Ok(VmVal::Shared(Arc::new(Value::Str(
+                stdlib::text_bytes::hex_encode(bytes),
+            )))),
+            other => Err(format!("unknown Bits field '{other}'")),
+        }),
         Value::Map(m) => {
             if let Some(v) = m.get(field) {
                 return Some(Ok(VmVal::from_value_ref(v)));
@@ -425,7 +486,15 @@ pub(super) fn lookup_global_vmval(session: &EvalSession, name: &str) -> Option<V
     if let Some(v) = session.resolve_dynamic_mod_ring(name) {
         return Some(VmVal::from_value(v));
     }
-    lookup_stdlib_vmval(name)
+    if let Some(v) = lookup_stdlib_vmval(name) {
+        return Some(v);
+    }
+    if name == "declassify" {
+        return Some(VmVal::Shared(Arc::new(Value::BuiltinFn(
+            "declassify".to_string(),
+        ))));
+    }
+    None
 }
 
 #[inline]

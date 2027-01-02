@@ -136,7 +136,10 @@ pub(super) fn call(
                     }
                     Ok(Value::List(out))
                 }
-                _ => unreachable!(),
+                other => Err(format!(
+                    "map2d expects a 2D list or matrix, got {}",
+                    other.type_name()
+                )),
             }
         })(),
         "map_deep" => (|| {
@@ -172,10 +175,10 @@ pub(super) fn call(
             {
                 let bs: Vec<u8> = leaves
                     .into_iter()
-                    .map(|x| match x {
-                        Value::Byte(b) => b,
-                        Value::GfElem { val, .. } => val as u8,
-                        _ => unreachable!(),
+                    .filter_map(|x| match x {
+                        Value::Byte(b) => Some(b),
+                        Value::GfElem { val, .. } => Some(val as u8),
+                        _ => None,
                     })
                     .collect();
                 Ok(Value::Bytes(bs))

@@ -405,8 +405,15 @@ impl<'a> Deriver<'a> {
                 span,
             ));
         };
-        self.ensure_fn_invertible(&fn_decl, &param.name, span)?;
-        self.trace_unsupported(format!("helper call `{name}` inverse rule not in derived kernel lemma set"));
+        if let Some(res) = self.verify_small_domain_bijection(&fn_decl, &param.name, span) {
+            let table = res?;
+            self.trace.push(TraceRule::Sbox { table });
+        } else {
+            self.ensure_fn_invertible(&fn_decl, &param.name, span)?;
+            self.trace_unsupported(format!(
+                "helper call `{name}` inverse rule not in derived kernel lemma set"
+            ));
+        }
         let inv_callee = sp(Expr::Unary {
             op: UnaryOp::Inv,
             expr: Box::new(callee.clone()),

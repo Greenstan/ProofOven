@@ -1,6 +1,6 @@
 use super::VmState;
-use crate::eval::EvalSession;
-use crate::stdlib::{self, math};
+use crate::eval::{try_call_builtin_override, value_len_extended, EvalSession};
+use crate::stdlib;
 use crate::value::Value;
 use crate::vm::builtin_dispatch::{dispatch_stdlib_builtin, is_heavy_to_clone, with_value_ref};
 use crate::vm::runtime_helpers::{invoke_borrowed_value, lookup_global_in_session};
@@ -77,7 +77,7 @@ pub(super) fn exec_call_builtin_direct(
                 if let Some(slot) = site.arg_slots[0] {
                     match with_value_ref(
                         &vm.locals[vm.local_base + slot as usize],
-                        math::value_len,
+                        value_len_extended,
                     ) {
                         Ok(n) => vm.stack.push(VmVal::from_i128(n as i128)),
                         Err(e) => return Err(e),
@@ -86,7 +86,7 @@ pub(super) fn exec_call_builtin_direct(
                     let Some(top) = vm.stack.last_mut() else {
                         return Err("VM stack underflow".to_string());
                     };
-                    match with_value_ref(top, math::value_len) {
+                    match with_value_ref(top, value_len_extended) {
                         Ok(n) => *top = VmVal::from_i128(n as i128),
                         Err(e) => return Err(e),
                     }
@@ -226,8 +226,10 @@ pub(super) fn exec_call_builtin_direct(
         }
         vm.stack.truncate(stack_start);
         vm.flush_budget(session);
-        let res =
-            dispatch_stdlib_builtin(site.dispatch, site.builtin, &vm.arg_buf, session);
+        let res = match try_call_builtin_override(site.builtin, &vm.arg_buf, &[], session) {
+            Some(over) => over,
+            None => dispatch_stdlib_builtin(site.dispatch, site.builtin, &vm.arg_buf, session),
+        };
         for &(arg_i, loc_idx) in &vm.restore_locals {
             let val = std::mem::replace(&mut vm.arg_buf[arg_i], Value::Unit);
             vm.locals[loc_idx] = VmVal::Shared(Arc::new(val));

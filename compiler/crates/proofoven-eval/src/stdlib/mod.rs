@@ -20,7 +20,8 @@ mod keys_sets;
 pub use convert::{
     bigint_to_be_bytes_fixed, bigint_to_le_bytes_fixed, bigint_to_value, default_field_prime,
     is_domain, make_array_domain, make_assumption_descriptor, make_builtin_fn, make_domain,
-    make_namespace, parse_raw_bigint, value_to_bigint, value_to_bytes_compact, value_to_f64,
+    make_namespace, parse_raw_bigint, value_to_bigint, value_to_bytes_compact,
+    value_to_bytes_compact_tagged, value_to_f64,
 };
 pub use dispatch::{
     call_builtin, call_builtin_ordered, resolve_alias_canonical, warn_deprecated_alias,

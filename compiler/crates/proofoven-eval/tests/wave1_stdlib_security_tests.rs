@@ -379,7 +379,7 @@ test "STD-05: Schnorr 2-transcript rewinding extraction & HVZK simulation":
 
   // Canonical ZKProof format with explicit statement & tag
   let stmt = ("auth", 42)
-  let sh = SHA256(Utf8("auth") || to_bytes_be(42, 1))
+  let sh = SHA256(stmt)
   let q1 = {
     "__type": "ZKProof",
     "tag": "schnorr",
@@ -675,7 +675,7 @@ test "STD-20: BLS12_381.hash_to_g1 RFC 9380 compliance":
   let r = BLS12_381.order()
   let h1 = BLS12_381.hash_to_g1("hello RFC 9380")
   let h1_again = BLS12_381.hash_to_g1("hello RFC 9380")
-  let h1_explicit = BLS12_381.hash_to_g1("hello RFC 9380", "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_")
+  let h1_explicit = BLS12_381.hash_to_g1("hello RFC 9380", "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_")
   let h2 = BLS12_381.hash_to_g1("different message")
 
   assert(h1 == h1_again)
@@ -714,6 +714,6 @@ test "STD-20: BLS12_381.hash_to_g1 RFC 9380 compliance":
     // Default DST constant check
     assert_eq!(
         BLS_SIG_G1_RFC9380_DST,
-        b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_"
+        b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"
     );
 }

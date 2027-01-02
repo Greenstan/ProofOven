@@ -231,18 +231,24 @@ pub fn call(
             let pt = pos_args[1].as_bytes()?;
             match (key.len(), pt.len()) {
                 (8, 4) => {
-                    let k: [u8; 8] = key.try_into().unwrap();
-                    let p: [u8; 4] = pt.try_into().unwrap();
+                    let mut k = [0u8; 8];
+                    k.copy_from_slice(&key);
+                    let mut p = [0u8; 4];
+                    p.copy_from_slice(&pt);
                     Ok(Value::Bytes(speck_32_64_encrypt(&k, &p).to_vec()))
                 }
                 (16, 8) => {
-                    let k: [u8; 16] = key.try_into().unwrap();
-                    let p: [u8; 8] = pt.try_into().unwrap();
+                    let mut k = [0u8; 16];
+                    k.copy_from_slice(&key);
+                    let mut p = [0u8; 8];
+                    p.copy_from_slice(&pt);
                     Ok(Value::Bytes(speck_64_128_encrypt(&k, &p).to_vec()))
                 }
                 (16, 16) => {
-                    let k: [u8; 16] = key.try_into().unwrap();
-                    let p: [u8; 16] = pt.try_into().unwrap();
+                    let mut k = [0u8; 16];
+                    k.copy_from_slice(&key);
+                    let mut p = [0u8; 16];
+                    p.copy_from_slice(&pt);
                     Ok(Value::Bytes(speck_128_128_encrypt(&k, &p).to_vec()))
                 }
                 (kl, bl) => Err(format!(
@@ -258,18 +264,24 @@ pub fn call(
             let ct = pos_args[1].as_bytes()?;
             match (key.len(), ct.len()) {
                 (8, 4) => {
-                    let k: [u8; 8] = key.try_into().unwrap();
-                    let c: [u8; 4] = ct.try_into().unwrap();
+                    let mut k = [0u8; 8];
+                    k.copy_from_slice(&key);
+                    let mut c = [0u8; 4];
+                    c.copy_from_slice(&ct);
                     Ok(Value::Bytes(speck_32_64_decrypt(&k, &c).to_vec()))
                 }
                 (16, 8) => {
-                    let k: [u8; 16] = key.try_into().unwrap();
-                    let c: [u8; 8] = ct.try_into().unwrap();
+                    let mut k = [0u8; 16];
+                    k.copy_from_slice(&key);
+                    let mut c = [0u8; 8];
+                    c.copy_from_slice(&ct);
                     Ok(Value::Bytes(speck_64_128_decrypt(&k, &c).to_vec()))
                 }
                 (16, 16) => {
-                    let k: [u8; 16] = key.try_into().unwrap();
-                    let c: [u8; 16] = ct.try_into().unwrap();
+                    let mut k = [0u8; 16];
+                    k.copy_from_slice(&key);
+                    let mut c = [0u8; 16];
+                    c.copy_from_slice(&ct);
                     Ok(Value::Bytes(speck_128_128_decrypt(&k, &c).to_vec()))
                 }
                 (kl, bl) => Err(format!(
@@ -332,7 +344,8 @@ pub fn call(
             if tag_bytes.len() != 16 {
                 return Ok(Value::Unit);
             }
-            let tag: [u8; 16] = tag_bytes.try_into().unwrap();
+            let mut tag = [0u8; 16];
+            tag.copy_from_slice(&tag_bytes);
             match ascon_aead128_decrypt(&key, &nonce, &aad, &ct, &tag) {
                 Some(pt) => Ok(Value::Bytes(pt)),
                 None => Ok(Value::Unit),

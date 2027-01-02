@@ -110,6 +110,8 @@ fn run_single_scheme_auto_property(
 
     let start = Instant::now();
     let mut session = base.fork_with_seed(scheme_seed);
+    let snap = base.snapshot_trial_state();
+    let seed_bytes_hint = opts.seed_bytes_hex().map(|h| format!(" --seed-bytes {h}")).unwrap_or_default();
     session.suppress_logs = true;
 
     let mut failures = 0usize;
@@ -117,7 +119,7 @@ fn run_single_scheme_auto_property(
 
     for t in 0..trials {
         let trial_seed = scheme_seed.wrapping_add((t as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
-        session.reset_for_trial(trial_seed);
+        session.restore_trial_state(trial_seed, &snap);
 
         let mut trace_vars: Vec<(String, Value)> = Vec::new();
         let trial_res = run_scheme_trial(&mut session, scheme, kind, roles, &mut trace_vars);
@@ -126,7 +128,7 @@ fn run_single_scheme_auto_property(
             let bound = format_bound_trace(&trace_vars);
             if delta_opt.is_none() {
                 let err_msg = format!(
-                    "E_SCHEME_ROUNDTRIP_FAILED: {} round-trip check failed on trial {} (--seed 0x{trial_seed:016x}): {reason} | {bound}",
+                    "E_SCHEME_ROUNDTRIP_FAILED: {} round-trip check failed on trial {} (--seed 0x{trial_seed:016x}{seed_bytes_hint}): {reason} | {bound}",
                     scheme.qualified_name,
                     t + 1
                 );
@@ -137,7 +139,7 @@ fn run_single_scheme_auto_property(
                     passed: false,
                     inconclusive: false,
                     error: Some(err_msg),
-                    shrunk_counterexample: Some(format!("--seed 0x{trial_seed:016x} | {bound}")),
+                    shrunk_counterexample: Some(format!("--seed 0x{trial_seed:016x}{seed_bytes_hint} | {bound}")),
                     duration_ms: start.elapsed().as_secs_f64() * 1000.0,
                     prints: Vec::new(),
                     logs: Vec::new(),
@@ -166,7 +168,7 @@ fn run_single_scheme_auto_property(
                 format!("exact one-sided binomial p = {p_value:.4e} < 0.05")
             };
             let err_msg = format!(
-                "E_SCHEME_ROUNDTRIP_FAILED: {} empirical failure rate {:.4} ({failures}/{trials}) violates @correctness(delta = {:.6}) ({detail}); first failure on trial {first_t} (--seed 0x{first_seed:016x}): {first_reason} | {first_bound}",
+                "E_SCHEME_ROUNDTRIP_FAILED: {} empirical failure rate {:.4} ({failures}/{trials}) violates @correctness(delta = {:.6}) ({detail}); first failure on trial {first_t} (--seed 0x{first_seed:016x}{seed_bytes_hint}): {first_reason} | {first_bound}",
                 scheme.qualified_name, rate, delta
             );
             return SchemeAutoResult::Outcome(TestOutcome {
@@ -176,7 +178,7 @@ fn run_single_scheme_auto_property(
                 passed: false,
                 inconclusive: false,
                 error: Some(err_msg),
-                shrunk_counterexample: Some(format!("--seed 0x{first_seed:016x} | {first_bound}")),
+                shrunk_counterexample: Some(format!("--seed 0x{first_seed:016x}{seed_bytes_hint} | {first_bound}")),
                 duration_ms: start.elapsed().as_secs_f64() * 1000.0,
                 prints: Vec::new(),
                 logs: Vec::new(),
@@ -197,6 +199,7 @@ fn run_single_scheme_auto_property(
     // cryptographic scheme kinds so broken schemes (e.g., AAD-ignoring AEAD, always-true MAC/Sig,
     // key-independent SymEnc/PKE/KEM, constant Hash) fail auto-properties alongside round-trip.
     let neg_seed = scheme_seed ^ 0xA24B_AED4_963E_E407;
+    session.restore_trial_state(neg_seed, &snap);
     if let Err((fail_seed, reason, trace_vars)) = run_scheme_negative_probes(
         &mut session,
         scheme,
@@ -207,7 +210,7 @@ fn run_single_scheme_auto_property(
     ) {
         let bound = format_bound_trace(&trace_vars);
         let err_msg = format!(
-            "E_SCHEME_ROUNDTRIP_FAILED: {} negative security probe failed (--seed 0x{fail_seed:016x}): {reason} | {bound}",
+            "E_SCHEME_ROUNDTRIP_FAILED: {} negative security probe failed (--seed 0x{fail_seed:016x}{seed_bytes_hint}): {reason} | {bound}",
             scheme.qualified_name
         );
         return SchemeAutoResult::Outcome(TestOutcome {
@@ -217,7 +220,7 @@ fn run_single_scheme_auto_property(
             passed: false,
             inconclusive: false,
             error: Some(err_msg),
-            shrunk_counterexample: Some(format!("--seed 0x{fail_seed:016x} | {bound}")),
+            shrunk_counterexample: Some(format!("--seed 0x{fail_seed:016x}{seed_bytes_hint} | {bound}")),
             duration_ms: start.elapsed().as_secs_f64() * 1000.0,
             prints: Vec::new(),
             logs: Vec::new(),

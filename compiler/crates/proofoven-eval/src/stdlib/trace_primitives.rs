@@ -1,5 +1,4 @@
 use crate::eval::EvalSession;
-use crate::gpu_kernels::{mod_pow_3329, zeta_256, NTT_Q};
 use crate::stdlib::text_bytes::hex_encode;
 use crate::value::Value;
 use std::collections::BTreeMap;
@@ -484,13 +483,34 @@ fn chacha20_trace_value(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> Value
 }
 
 // ============================================================================
-// Cooley-Tukey DIT NTT (mod 3329) Traced Execution
+// FIPS 203 Negacyclic NTT (mod 3329) Traced Execution
 // ============================================================================
+
+const NTT_Q: i64 = 3329;
+const FIPS203_ZETA: i64 = 17;
 
 #[inline]
 fn norm_q(x: i64) -> i64 {
     let r = x % NTT_Q;
     if r < 0 { r + NTT_Q } else { r }
+}
+
+fn mod_pow_q(base: i64, mut exp: u64) -> i64 {
+    let mut b = norm_q(base);
+    let mut acc = 1i64;
+    while exp > 0 {
+        if (exp & 1) == 1 {
+            acc = (acc * b) % NTT_Q;
+        }
+        b = (b * b) % NTT_Q;
+        exp >>= 1;
+    }
+    acc
+}
+
+#[inline]
+fn bitrev7(x: u8) -> u32 {
+    (x.reverse_bits() >> 1) as u32
 }
 
 fn ntt_trace_value(coeffs: &[i64]) -> Result<Value, String> {
@@ -500,47 +520,83 @@ fn ntt_trace_value(coeffs: &[i64]) -> Result<Value, String> {
             "NTT_trace requires power-of-2 length in {{2, 4, 8, 16, 32, 64, 128, 256}}, got {n}"
         ));
     }
-    let omega = mod_pow_3329(zeta_256(), (256 / n) as u64);
-    let log_n = n.trailing_zeros();
 
-    let mut a = vec![0i64; n];
-    for (i, &val) in coeffs.iter().enumerate() {
-        let rev = i.reverse_bits() >> (usize::BITS - log_n);
-        a[rev] = norm_q(val);
-    }
-    let bit_reversed = Value::List(a.iter().map(|&v| Value::Int(v as i128)).collect());
-
-    let mut stages = Vec::with_capacity(log_n as usize);
-    let mut len = 2usize;
-    while len <= n {
-        let half = len / 2;
-        let wlen = mod_pow_3329(omega, (n / len) as u64);
-        let mut twiddles = Vec::with_capacity(half);
-        let mut w = 1i64;
-        for _ in 0..half {
-            twiddles.push(w);
-            w = (w * wlen) % NTT_Q;
-        }
-        for chunk in a.chunks_mut(len) {
-            for j in 0..half {
-                let u = chunk[j];
-                let v = (chunk[j + half] * twiddles[j]) % NTT_Q;
-                let sum = u + v;
-                chunk[j] = if sum >= NTT_Q { sum - NTT_Q } else { sum };
-                let diff = u - v;
-                chunk[j + half] = if diff < 0 { diff + NTT_Q } else { diff };
+    let (result_vec, bit_reversed, stages) = if n == 256 {
+        // Exact FIPS 203 Algorithm 9 (7 butterfly layers for len = 128..=2).
+        let mut f: Vec<i64> = coeffs.iter().copied().map(norm_q).collect();
+        let initial = Value::List(f.iter().map(|&v| Value::Int(v as i128)).collect());
+        let mut stages = Vec::with_capacity(7);
+        let mut i: u8 = 1;
+        let mut len: usize = 128;
+        while len >= 2 {
+            let mut start = 0usize;
+            while start < 256 {
+                let z = mod_pow_q(FIPS203_ZETA, bitrev7(i) as u64);
+                i = i.wrapping_add(1);
+                for j in start..(start + len) {
+                    let t = (z * f[j + len]) % NTT_Q;
+                    let diff = f[j] - t;
+                    f[j + len] = if diff < 0 { diff + NTT_Q } else { diff };
+                    let sum = f[j] + t;
+                    f[j] = if sum >= NTT_Q { sum - NTT_Q } else { sum };
+                }
+                start += 2 * len;
             }
+            stages.push(Value::List(
+                f.iter().map(|&v| Value::Int(v as i128)).collect(),
+            ));
+            len /= 2;
         }
-        stages.push(Value::List(
-            a.iter().map(|&v| Value::Int(v as i128)).collect(),
-        ));
-        len <<= 1;
-    }
+        (f, initial, stages)
+    } else {
+        // Exact negacyclic NTT matching stdlib/math/poly.rs::ntt_negacyclic_3329.
+        let psi = mod_pow_q(FIPS203_ZETA, (128 / n) as u64);
+        let omega = (psi * psi) % NTT_Q;
+        let log_n = n.trailing_zeros();
+
+        let mut a = vec![0i64; n];
+        let mut psi_pow = 1i64;
+        for (i, &val) in coeffs.iter().enumerate() {
+            let twisted = (norm_q(val) * psi_pow) % NTT_Q;
+            let rev = i.reverse_bits() >> (usize::BITS - log_n);
+            a[rev] = twisted;
+            psi_pow = (psi_pow * psi) % NTT_Q;
+        }
+        let bit_reversed = Value::List(a.iter().map(|&v| Value::Int(v as i128)).collect());
+
+        let mut stages = Vec::with_capacity(log_n as usize);
+        let mut len = 2usize;
+        while len <= n {
+            let half = len / 2;
+            let wlen = mod_pow_q(omega, (n / len) as u64);
+            let mut twiddles = Vec::with_capacity(half);
+            let mut w = 1i64;
+            for _ in 0..half {
+                twiddles.push(w);
+                w = (w * wlen) % NTT_Q;
+            }
+            for chunk in a.chunks_mut(len) {
+                for j in 0..half {
+                    let u = chunk[j];
+                    let v = (chunk[j + half] * twiddles[j]) % NTT_Q;
+                    let sum = u + v;
+                    chunk[j] = if sum >= NTT_Q { sum - NTT_Q } else { sum };
+                    let diff = u - v;
+                    chunk[j + half] = if diff < 0 { diff + NTT_Q } else { diff };
+                }
+            }
+            stages.push(Value::List(
+                a.iter().map(|&v| Value::Int(v as i128)).collect(),
+            ));
+            len <<= 1;
+        }
+        (a, bit_reversed, stages)
+    };
 
     let mut map = BTreeMap::new();
     map.insert(
         "result".to_string(),
-        Value::List(a.into_iter().map(|v| Value::Int(v as i128)).collect()),
+        Value::List(result_vec.into_iter().map(|v| Value::Int(v as i128)).collect()),
     );
     map.insert("bit_reversed".to_string(), bit_reversed);
     map.insert("stages".to_string(), Value::List(stages));
@@ -614,7 +670,7 @@ pub fn call(
             let mut coeffs = Vec::with_capacity(items.len());
             for item in items {
                 let n = item.as_i128()?;
-                coeffs.push((n % 3329) as i64);
+                coeffs.push(norm_q((n % (NTT_Q as i128)) as i64));
             }
             ntt_trace_value(&coeffs)
         })(),

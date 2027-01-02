@@ -29,8 +29,8 @@ macro_rules! int_cmp_op_in_place {
             $vm.stack[len - 2] = VmVal::Bool(res);
             $vm.stack.truncate(len - 1);
         } else {
-            let rv = $vm.stack.pop().unwrap();
-            let lv = $vm.stack.pop().unwrap();
+            let rv = $vm.pop_stack()?;
+            let lv = $vm.pop_stack()?;
             call_cmp_fallback(&mut $vm.stack, lv, rv, $bin_op)?;
         }
         $vm.pc = $next_pc;
@@ -55,8 +55,8 @@ macro_rules! int_cmp_op_in_place_lit {
             $vm.stack[len - 2] = VmVal::Bool(res);
             $vm.stack.truncate(len - 1);
         } else {
-            let rv = $vm.stack.pop().unwrap();
-            let lv = $vm.stack.pop().unwrap();
+            let rv = $vm.pop_stack()?;
+            let lv = $vm.pop_stack()?;
             call_cmp_literal_fallback(&mut $vm.stack, lv, rv, $bin_op)?;
         }
         $vm.pc = $next_pc;
@@ -73,7 +73,7 @@ pub(super) fn exec_bit_and_imm(vm: &mut VmState, imm: i64, next_pc: usize) -> Re
         VmVal::Int(a) => *a &= imm,
         VmVal::Byte(a) if (0..=255).contains(&imm) => *a &= imm as u8,
         _ => {
-            let lv = vm.stack.pop().unwrap();
+            let lv = vm.pop_stack()?;
             call_bin_fallback(&mut vm.stack, lv, VmVal::Int(imm), eval_bin_bitand)?;
         }
     }
@@ -90,7 +90,7 @@ pub(super) fn exec_bit_xor_imm(vm: &mut VmState, imm: i64, next_pc: usize) -> Re
         VmVal::Int(a) => *a ^= imm,
         VmVal::Byte(a) if (0..=255).contains(&imm) => *a ^= imm as u8,
         _ => {
-            let lv = vm.stack.pop().unwrap();
+            let lv = vm.pop_stack()?;
             call_bin_fallback(&mut vm.stack, lv, VmVal::Int(imm), eval_bin_xor)?;
         }
     }
@@ -107,7 +107,7 @@ pub(super) fn exec_bit_or_imm(vm: &mut VmState, imm: i64, next_pc: usize) -> Res
         VmVal::Int(a) => *a |= imm,
         VmVal::Byte(a) if (0..=255).contains(&imm) => *a |= imm as u8,
         _ => {
-            let lv = vm.stack.pop().unwrap();
+            let lv = vm.pop_stack()?;
             call_bin_fallback(&mut vm.stack, lv, VmVal::Int(imm), eval_bin_bitor)?;
         }
     }
@@ -135,7 +135,7 @@ pub(super) fn exec_shl_imm(vm: &mut VmState, shift: u8, next_pc: usize) -> Resul
             *a = if shift >= 8 { 0 } else { *a << shift };
         }
         _ => {
-            let lv = vm.stack.pop().unwrap();
+            let lv = vm.pop_stack()?;
             if let Err(msg) = call_bin_val_fallback(
                 &mut vm.stack,
                 lv,
@@ -161,7 +161,7 @@ pub(super) fn exec_shr_imm(vm: &mut VmState, shift: u8, next_pc: usize) -> Resul
             *a = if shift >= 8 { 0 } else { *a >> shift };
         }
         _ => {
-            let lv = vm.stack.pop().unwrap();
+            let lv = vm.pop_stack()?;
             if let Err(msg) = call_bin_val_fallback(
                 &mut vm.stack,
                 lv,
@@ -197,7 +197,7 @@ pub(super) fn exec_add_imm(vm: &mut VmState, imm: i64, next_pc: usize) -> Result
             };
         }
         _ => {
-            let lv = vm.stack.pop().unwrap();
+            let lv = vm.pop_stack()?;
             call_bin_fallback(&mut vm.stack, lv, VmVal::Int(imm), eval_bin_add)?;
         }
     }
@@ -226,7 +226,7 @@ pub(super) fn exec_sub_imm(vm: &mut VmState, imm: i64, next_pc: usize) -> Result
             };
         }
         _ => {
-            let lv = vm.stack.pop().unwrap();
+            let lv = vm.pop_stack()?;
             call_bin_fallback(&mut vm.stack, lv, VmVal::Int(imm), eval_bin_sub)?;
         }
     }
@@ -247,7 +247,7 @@ pub(super) fn exec_mod_imm(vm: &mut VmState, imm: i64, next_pc: usize) -> Result
             *top = VmVal::Int((av as i64).rem_euclid(m));
         }
         _ => {
-            let lv = vm.stack.pop().unwrap();
+            let lv = vm.pop_stack()?;
             call_bin_fallback(&mut vm.stack, lv, VmVal::Int(m), eval_bin_mod)?;
         }
     }

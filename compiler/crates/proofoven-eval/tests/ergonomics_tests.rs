@@ -264,7 +264,7 @@ test_all()
 fn diff_gf_default_poly_gf64_and_errors() {
     let src = r#"
 field F8 = GF(2^8)
-field F64 = GF(2^64, X^4 + X^3 + X + 1)
+field F64 = GF(2^64, X^64 + X^4 + X^3 + X + 1)
 
 fn check_gf() -> Bool:
   // Default GF(2^8) uses AES polynomial 0x11B

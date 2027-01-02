@@ -741,9 +741,9 @@ fn mega_sanity_10000_plus_randomized_differential_parity() {
     };
     let (n_vdf, phi_vdf) = (sp[0].clone(), sp[1].clone());
     for i in 0..80 {
-        let g = Value::Int((rng.next_u64() % 100_000) as i128);
+        let g = Value::Int(2 + (rng.next_u64() % 100_000) as i128);
         let t = Value::Int(if i < 5 {
-            i as i128
+            (i + 1) as i128
         } else {
             (rng.range(1, 65)) as i128
         });
@@ -786,6 +786,28 @@ fn mega_sanity_10000_plus_randomized_differential_parity() {
         );
         c_vdf += 4;
     }
+    // DEEP-EVAL-03: t == 0 and g <= 1 must reject identically in both VM and RustReference.
+    assert_eq!(
+        assert_vm_vs_ref(
+            "vdf_ver_t0",
+            "VDF.verify",
+            &[Value::Int(7), Value::Int(49), Value::Int(1), Value::Int(0), n_vdf.clone()],
+            1,
+        )
+        .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        assert_vm_vs_ref(
+            "vdf_ver_g1",
+            "VDF.verify",
+            &[Value::Int(1), Value::Int(1), Value::Int(1), Value::Int(5), n_vdf.clone()],
+            1,
+        )
+        .unwrap(),
+        Value::Bool(false)
+    );
+    c_vdf += 2;
     total_checks += c_vdf;
 
     // 14) TLP — 260 checks (65 x [lock, unlock, trapdoor_unlock, wrong-T])

@@ -9,6 +9,7 @@ fn is_pure_stdlib_call(name: &str) -> bool {
     matches!(
         name,
         "Byte"
+            | "declassify"
             | "rotl"
             | "rotr"
             | "gf_mul"
@@ -178,7 +179,7 @@ pub fn analyze_purity_and_luts(
                         gdeps.insert(name.clone());
                     }
                 }
-                Op::LoadGlobal(name_idx) => {
+                Op::LoadGlobal(name_idx) | Op::LoadGlobalOrIdentStr(name_idx) => {
                     let name = &chunk.names[*name_idx as usize];
                     if !is_pure_global_load(name, root_scope, stubs, protocols) {
                         ok = false;

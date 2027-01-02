@@ -1,7 +1,6 @@
-use crate::stdlib::dist;
 use crate::value::Value;
 use proofoven_syntax::{Expr, Param, ProtoStmt, Spanned, Stmt};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
 pub struct FnDef {
@@ -81,10 +80,13 @@ pub struct ImportedDefs {
     pub protocols: BTreeMap<String, ProtocolDef>,
     pub zk_txs: BTreeMap<String, ZkTxDef>,
     pub enums: BTreeMap<String, Vec<String>>,
+    pub enum_nullary_variants: BTreeSet<String>,
     pub structs: BTreeMap<String, Vec<String>>,
+    pub struct_field_types: BTreeMap<String, BTreeMap<String, proofoven_syntax::TypeExpr>>,
     pub type_aliases: BTreeMap<String, proofoven_syntax::TypeExpr>,
     pub stubs: BTreeMap<String, String>,
     pub stub_output_bytes: BTreeMap<String, usize>,
+    pub stub_returns_byte: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -160,44 +162,67 @@ pub(super) enum LazyIter {
         start: i128,
         end: i128,
         inclusive: bool,
-        reversed: bool,
+        step: i128,
         done: bool,
     },
 }
 
 impl LazyIter {
-    pub(crate) fn range(start: i128, end: i128, inclusive: bool, reversed: bool) -> Self {
-        if !reversed {
+    pub(crate) fn range_step(start: i128, end: i128, inclusive: bool, step: i128) -> Self {
+        if step == 0 {
+            return Self::Range {
+                cur: start,
+                start,
+                end,
+                inclusive,
+                step: 0,
+                done: true,
+            };
+        }
+        if step > 0 {
+            let nonempty = if inclusive { start <= end } else { start < end };
             Self::Range {
                 cur: start,
                 start,
                 end,
                 inclusive,
-                reversed,
-                done: false,
+                step,
+                done: !nonempty,
             }
         } else {
             let nonempty = if inclusive { start <= end } else { start < end };
-            if !nonempty {
-                Self::Range {
-                    cur: start,
-                    start,
-                    end,
-                    inclusive,
-                    reversed,
-                    done: true,
-                }
+            let init = if !nonempty {
+                start
+            } else if inclusive {
+                end
             } else {
-                Self::Range {
-                    cur: if inclusive { end } else { end - 1 },
-                    start,
-                    end,
-                    inclusive,
-                    reversed,
-                    done: false,
+                match end.checked_sub(1) {
+                    Some(v) => v,
+                    None => {
+                        return Self::Range {
+                            cur: start,
+                            start,
+                            end,
+                            inclusive,
+                            step,
+                            done: true,
+                        };
+                    }
                 }
+            };
+            Self::Range {
+                cur: init,
+                start,
+                end,
+                inclusive,
+                step,
+                done: !nonempty,
             }
         }
+    }
+
+    pub(crate) fn range(start: i128, end: i128, inclusive: bool, reversed: bool) -> Self {
+        Self::range_step(start, end, inclusive, if reversed { -1 } else { 1 })
     }
 
     pub(crate) fn range_count(&self) -> Option<u128> {
@@ -206,8 +231,9 @@ impl LazyIter {
                 start,
                 end,
                 inclusive,
+                step,
                 ..
-            } => Some(dist::range_len(*start, *end, *inclusive)),
+            } => Some(Value::range_len(*start, *end, *inclusive, *step)),
             LazyIter::Items(_) => None,
         }
     }
@@ -220,23 +246,22 @@ impl LazyIter {
                 start,
                 end,
                 inclusive,
-                reversed,
+                step,
                 done,
             } => {
-                if *done {
+                if *done || *step == 0 {
                     return None;
                 }
-                if !*reversed {
+                if *step > 0 {
                     let ok = if *inclusive { *cur <= *end } else { *cur < *end };
                     if !ok {
                         *done = true;
                         return None;
                     }
                     let val = *cur;
-                    if let Some(next) = cur.checked_add(1) {
-                        *cur = next;
-                    } else {
-                        *done = true;
+                    match cur.checked_add(*step) {
+                        Some(next) => *cur = next,
+                        None => *done = true,
                     }
                     Some(Value::Int(val))
                 } else {
@@ -245,10 +270,9 @@ impl LazyIter {
                         return None;
                     }
                     let val = *cur;
-                    if *cur == i128::MIN {
-                        *done = true;
-                    } else {
-                        *cur -= 1;
+                    match cur.checked_add(*step) {
+                        Some(next) => *cur = next,
+                        None => *done = true,
                     }
                     Some(Value::Int(val))
                 }

@@ -288,6 +288,7 @@ pub(super) fn check_hash_fixed_width(ret_ty: &CanonType, digest: &Value) -> Resu
             let expected_bytes = ((*bits as usize) + 7) / 8;
             let ok = match digest {
                 Value::Byte(_) => *bits == 8,
+                Value::Bits { width, .. } => *width == (*bits as usize),
                 Value::Bytes(bs) => bs.len() == expected_bytes,
                 Value::List(xs) => xs.len() == expected_bytes,
                 _ => false,
@@ -370,8 +371,12 @@ pub(super) fn require_callable_method<'a>(
 pub(super) fn destructure_pair(val: Value, label: &str) -> Result<(Value, Value), String> {
     match val {
         Value::Tuple(mut elems) if elems.len() == 2 => {
-            let second = elems.pop().unwrap();
-            let first = elems.pop().unwrap();
+            let second = elems
+                .pop()
+                .ok_or_else(|| format!("{label} missing second tuple element"))?;
+            let first = elems
+                .pop()
+                .ok_or_else(|| format!("{label} missing first tuple element"))?;
             Ok((first, second))
         }
         other => Err(format!(

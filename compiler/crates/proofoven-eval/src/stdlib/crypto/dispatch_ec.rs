@@ -19,12 +19,13 @@ use num_traits::Zero;
 use rand::RngCore;
 use super::bls12_381::{BlsG1Prepared, BlsG2Prepared, bls_g2_gen_prepared, bls_gt_generator, bls_hash_to_g1, bls_hash_to_g1_affine, bls_hash_to_g1_affine_with_dst, make_bls_g1_point, make_bls_g2_point, make_bls_gt_point, value_to_bls_fr, value_to_bls_g1_affine, value_to_bls_g2_affine, value_to_bls_gt};
 use super::curve_params::{bls_order, p256_order, p384_order, p384_prime, ristretto_order};
-use super::ec_ops::{curve_generator, curve_identity, ec_add, ec_curve_name, ec_is_on_curve, ec_neg, ec_order_for_curve, ec_point_to_bytes, ec_points_equal, ec_scalar_mul, is_curve_namespace};
+use super::ec_ops::{curve_generator, curve_identity, ec_add, ec_curve_name, ec_is_identity, ec_is_on_curve, ec_neg, ec_order_for_curve, ec_point_to_bytes, ec_point_to_hex, ec_points_equal, ec_scalar_mul, is_curve_namespace};
 use super::ec_point::{is_ec_point, p384_from_bytes};
+use super::ristretto255::ristretto_decode;
 use super::sigma_ipa::{sigma_prove_ipa, sigma_verify_ipa};
 use super::sigma_ristretto::sigma_pedersen_commit;
 use super::threshold_exp::{make_threshold_exp_instance, parse_threshold_exp_threshold};
-use super::zkp::{build_zkp_proof, verify_zkp_proof};
+use super::zkp::{build_zkp_proof, verify_zkp_proof_ex};
 use super::zkp_sim::{extract_zkp_call, sim_prove_zkp_call};
 
 pub(super) fn call_ec(
@@ -36,11 +37,16 @@ pub(super) fn call_ec(
         "P256.order" => Ok(bigint_to_value(p256_order())),
         "P256.generator" => Ok(curve_generator("P256")),
         "P256.identity" => Ok(curve_identity("P256")),
-        "P256.is_on_curve" => ec_is_on_curve(match pos_args.first() {
-            Some(v) => v,
-            None => return Some(Err("P256.is_on_curve expects a point".to_string())),
-        })
-        .map(Value::Bool),
+        "P256.is_on_curve" => (|| {
+            if pos_args.len() != 1 {
+                return Err("P256.is_on_curve expects 1 point argument".to_string());
+            }
+            let v = &pos_args[0];
+            if ec_curve_name(v) != Some("P256") {
+                return Ok(Value::Bool(false));
+            }
+            Ok(Value::Bool(ec_is_on_curve(v)?))
+        })(),
         "P384.order" => Ok(bigint_to_value(p384_order())),
         "P384.prime" => Ok(bigint_to_value(p384_prime())),
         "P384.generator" => Ok(curve_generator("P384")),
@@ -108,11 +114,51 @@ pub(super) fn call_ec(
         "Ristretto255.order" => Ok(bigint_to_value(ristretto_order())),
         "Ristretto255.generator" => Ok(curve_generator("Ristretto255")),
         "Ristretto255.identity" => Ok(curve_identity("Ristretto255")),
-        "Ristretto255.is_on_curve" => ec_is_on_curve(match pos_args.first() {
-            Some(v) => v,
-            None => return Some(Err("Ristretto255.is_on_curve expects a point".to_string())),
-        })
-        .map(Value::Bool),
+        "Ristretto255.is_on_curve" => (|| {
+            if pos_args.len() != 1 {
+                return Err("Ristretto255.is_on_curve expects 1 point argument".to_string());
+            }
+            let v = &pos_args[0];
+            if ec_curve_name(v) != Some("Ristretto255") {
+                return Ok(Value::Bool(false));
+            }
+            Ok(Value::Bool(ec_is_on_curve(v)?))
+        })(),
+        "Ristretto255.to_bytes" | "Ristretto255.encode" => (|| {
+            if pos_args.len() != 1 {
+                return Err(format!("{name}(P) expects 1 point argument"));
+            }
+            let v = &pos_args[0];
+            if ec_curve_name(v) != Some("Ristretto255") || !ec_is_on_curve(v)? {
+                return Err(format!("{name} expects a valid Ristretto255 point"));
+            }
+            Ok(Value::Bytes(ec_point_to_bytes(v)?))
+        })(),
+        "Ristretto255.to_hex" => (|| {
+            if pos_args.len() != 1 {
+                return Err("Ristretto255.to_hex(P) expects 1 point argument".to_string());
+            }
+            let v = &pos_args[0];
+            if ec_curve_name(v) != Some("Ristretto255") || !ec_is_on_curve(v)? {
+                return Err("Ristretto255.to_hex expects a valid Ristretto255 point".to_string());
+            }
+            Ok(Value::Str(ec_point_to_hex(v)?))
+        })(),
+        "Ristretto255.from_bytes" | "Ristretto255.decode" => (|| {
+            if pos_args.len() != 1 {
+                return Err(format!("{name}(bs) expects 1 bytes argument"));
+            }
+            let bs = pos_args[0].as_bytes()?;
+            ristretto_decode(&bs)
+        })(),
+        "Ristretto255.from_hex" => (|| {
+            if pos_args.len() != 1 {
+                return Err("Ristretto255.from_hex(hex_str) expects 1 string argument".to_string());
+            }
+            let hx = pos_args[0].as_str()?;
+            let bs = crate::stdlib::text_bytes::hex_decode(hx)?;
+            ristretto_decode(&bs)
+        })(),
         "BLS12_381.order" => Ok(bigint_to_value(bls_order())),
         "BLS12_381.g1" | "BLS12_381.generator_g1" => Ok(curve_generator("BLS12_381_G1")),
         "BLS12_381.g2" | "BLS12_381.generator_g2" => Ok(curve_generator("BLS12_381_G2")),
@@ -127,11 +173,19 @@ pub(super) fn call_ec(
             )?;
             Ok(Value::Bool(gt.0 == Fq12::ONE))
         })(),
-        "BLS12_381.is_on_curve" => ec_is_on_curve(match pos_args.first() {
-            Some(v) => v,
-            None => return Some(Err("BLS12_381.is_on_curve expects a point".to_string())),
-        })
-        .map(Value::Bool),
+        "BLS12_381.is_on_curve" => (|| {
+            if pos_args.len() != 1 {
+                return Err("BLS12_381.is_on_curve expects 1 point argument".to_string());
+            }
+            let v = &pos_args[0];
+            if !matches!(
+                ec_curve_name(v),
+                Some("BLS12_381_G1" | "BLS12_381_G2" | "BLS12_381_GT")
+            ) {
+                return Ok(Value::Bool(false));
+            }
+            Ok(Value::Bool(ec_is_on_curve(v)?))
+        })(),
         "BLS12_381.scalar_mul_g1" => (|| {
             if pos_args.len() != 2 {
                 return Err("BLS12_381.scalar_mul_g1(P, s) expects 2 args".to_string());
@@ -214,7 +268,7 @@ pub(super) fn call_ec(
                 let pt = bls_hash_to_g1_affine_with_dst(&msg, &dst)?;
                 Ok(make_bls_g1_point(pt.into_group()))
             } else {
-                Ok(make_bls_g1_point(bls_hash_to_g1(&msg)))
+                Ok(make_bls_g1_point(bls_hash_to_g1(&msg)?))
             }
         })(),
         "BLS12_381.sign" => (|| {
@@ -223,7 +277,7 @@ pub(super) fn call_ec(
             }
             let sk = value_to_bls_fr(&pos_args[0])?;
             let msg = value_to_bytes_compact(&pos_args[1])?;
-            let h_m = bls_hash_to_g1_affine(&msg);
+            let h_m = bls_hash_to_g1_affine(&msg)?;
             Ok(make_bls_g1_point(h_m.mul_bigint(sk.into_bigint())))
         })(),
         "BLS12_381.verify" => (|| {
@@ -240,7 +294,7 @@ pub(super) fn call_ec(
             let Ok(sig) = value_to_bls_g1_affine(&pos_args[2]) else {
                 return Ok(Value::Bool(false));
             };
-            let h_m = bls_hash_to_g1_affine(&msg);
+            let h_m = bls_hash_to_g1_affine(&msg)?;
             // Single final exponentiation via multi_pairing: e(-sig, G2) * e(H(m), pk) == 1_GT.
             let g1s = [BlsG1Prepared::from(-sig), BlsG1Prepared::from(h_m)];
             let g2s = [bls_g2_gen_prepared().clone(), BlsG2Prepared::from(pk)];
@@ -288,17 +342,28 @@ pub(super) fn call_ec(
             Ok(Value::Tuple(vec![pk, bigint_to_value(sk)]))
         })(),
         "ElGamal.encrypt" => (|| {
-            if pos_args.len() < 2 {
+            if pos_args.len() != 2 {
                 return Err("ElGamal.encrypt(pk, m) expects 2 args".to_string());
             }
             let pk = &pos_args[0];
             let curve = ec_curve_name(pk).ok_or("ElGamal.encrypt pk must be an EC point")?;
+            if !ec_is_on_curve(pk)? {
+                return Err("ElGamal.encrypt pk must lie on its curve".to_string());
+            }
+            if ec_is_identity(pk) {
+                return Err("ElGamal.encrypt: identity public key is rejected".to_string());
+            }
             let m = value_to_bigint(&pos_args[1])?;
             let order = ec_order_for_curve(curve);
             let nbytes = if curve == "P384" { 48 } else { 32 };
             let mut buf = vec![0u8; nbytes];
-            session.rng.fill_bytes(&mut buf);
-            let r = mod_norm(&BigInt::from_bytes_be(Sign::Plus, &buf), &order);
+            let r = loop {
+                session.rng.fill_bytes(&mut buf);
+                let cand = mod_norm(&BigInt::from_bytes_be(Sign::Plus, &buf), &order);
+                if !cand.is_zero() {
+                    break cand;
+                }
+            };
             let g = curve_generator(curve);
             let c1 = ec_scalar_mul(&g, &r)?;
             let gm = ec_scalar_mul(&g, &m)?;
@@ -307,17 +372,24 @@ pub(super) fn call_ec(
             Ok(Value::Tuple(vec![c1, c2]))
         })(),
         "ElGamal.decrypt" => (|| {
-            if pos_args.len() < 2 {
-                return Err("ElGamal.decrypt(sk, ct) expects 2 args".to_string());
+            if pos_args.len() < 2 || pos_args.len() > 3 {
+                return Err("ElGamal.decrypt(sk, ct, max_m?) expects 2 or 3 args".to_string());
             }
             let sk = value_to_bigint(&pos_args[0])?;
             let (c1, c2) = match &pos_args[1] {
                 Value::Tuple(t) | Value::List(t) if t.len() == 2 => (&t[0], &t[1]),
                 _ => return Err("ElGamal.decrypt ct must be (c1, c2)".to_string()),
             };
+            let curve = ec_curve_name(c1).ok_or("ElGamal.decrypt c1 must be an EC point")?;
+            if ec_curve_name(c2) != Some(curve) || !ec_is_on_curve(c1)? || !ec_is_on_curve(c2)? {
+                return Err("ElGamal.decrypt ciphertext points must be valid on the same curve".to_string());
+            }
+            let order = ec_order_for_curve(curve);
+            if mod_norm(&sk, &order).is_zero() {
+                return Err("ElGamal.decrypt: zero secret key is rejected".to_string());
+            }
             let shared = ec_scalar_mul(c1, &sk)?;
             let gm = ec_add(c2, &ec_neg(&shared)?)?;
-            let curve = ec_curve_name(c1).unwrap_or("Ristretto255");
             let g = curve_generator(curve);
             let max_m = pos_args.get(2).and_then(|v| v.as_i128().ok()).unwrap_or(256);
             let mut cur = curve_identity(curve);
@@ -346,37 +418,37 @@ pub(super) fn call_ec(
         "ZKP.prove" | "SigmaBullets.prove" => (|| {
             if pos_args.len() == 2 {
                 build_zkp_proof("sigma", &pos_args[0], &pos_args[1])
+            } else if pos_args.len() == 3 {
+                let tag = match &pos_args[0] {
+                    Value::Str(s) => s.clone(),
+                    other => other.to_display_string(),
+                };
+                build_zkp_proof(&tag, &pos_args[1], &pos_args[2])
             } else {
-                let tag = pos_args
-                    .first()
-                    .map(|v| match v {
-                        Value::Str(s) => s.clone(),
-                        other => other.to_display_string(),
-                    })
-                    .unwrap_or_default();
-                let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
-                let wit = pos_args.get(2).cloned().unwrap_or(Value::Unit);
-                build_zkp_proof(&tag, &stmt, &wit)
+                Err(format!("{name} expects 2 or 3 arguments"))
             }
         })(),
         "ZKP.verify" | "SigmaBullets.verify" => (|| {
             if pos_args.len() == 2 {
-                Ok(Value::Bool(verify_zkp_proof(
+                Ok(Value::Bool(verify_zkp_proof_ex(
                     "sigma",
+                    false,
                     &pos_args[0],
                     &pos_args[1],
                 )?))
+            } else if pos_args.len() == 3 {
+                let tag = match &pos_args[0] {
+                    Value::Str(s) => s.clone(),
+                    other => other.to_display_string(),
+                };
+                Ok(Value::Bool(verify_zkp_proof_ex(
+                    &tag,
+                    true,
+                    &pos_args[1],
+                    &pos_args[2],
+                )?))
             } else {
-                let tag = pos_args
-                    .first()
-                    .map(|v| match v {
-                        Value::Str(s) => s.clone(),
-                        other => other.to_display_string(),
-                    })
-                    .unwrap_or_default();
-                let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
-                let proof = pos_args.get(2).cloned().unwrap_or(Value::Unit);
-                Ok(Value::Bool(verify_zkp_proof(&tag, &stmt, &proof)?))
+                Err(format!("{name} expects 2 or 3 arguments"))
             }
         })(),
         "ZKP.extract" => extract_zkp_call(pos_args),

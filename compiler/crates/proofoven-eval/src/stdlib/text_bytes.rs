@@ -1,7 +1,7 @@
 use crate::eval::EvalSession;
 use crate::stdlib::{
     bigint_to_be_bytes_fixed, bigint_to_le_bytes_fixed, bigint_to_value, make_builtin_fn,
-    make_namespace, value_to_bigint, value_to_bytes_compact,
+    make_namespace, value_to_bigint, value_to_bytes_compact_tagged,
 };
 use crate::value::{EvalOptions, Value};
 use num_bigint::{BigInt, Sign};
@@ -131,7 +131,7 @@ fn resolve_and_check_io_path(
         let d = Path::new(dir_str);
         let dir_path = if d.is_absolute() {
             d.to_path_buf()
-        } else if let Some(base) = &opts.base_dir {
+        } else if let Some(base) = opts.manifest_dir.as_deref().or(opts.base_dir.as_deref()) {
             Path::new(base).join(d)
         } else {
             d.to_path_buf()
@@ -317,31 +317,50 @@ pub fn call(
 ) -> Option<Result<Value, String>> {
     let res = match name {
         "Alpha26.encode" => (|| {
-            let s = pos_args.first().ok_or("Alpha26.encode expects string")?.as_str()?;
+            if pos_args.len() != 1 {
+                return Err(format!("Alpha26.encode expects 1 argument, got {}", pos_args.len()));
+            }
+            let s = pos_args[0].as_str()?;
             alpha26_encode(s, false)
         })(),
         "Alpha26.lossy" => (|| {
-            let s = pos_args.first().ok_or("Alpha26.lossy expects string")?.as_str()?;
+            if pos_args.len() != 1 {
+                return Err(format!("Alpha26.lossy expects 1 argument, got {}", pos_args.len()));
+            }
+            let s = pos_args[0].as_str()?;
             alpha26_encode(s, true)
         })(),
         "Alpha26.decode" => (|| {
-            let v = pos_args.first().ok_or("Alpha26.decode expects list")?;
-            alpha26_decode(v)
+            if pos_args.len() != 1 {
+                return Err(format!("Alpha26.decode expects 1 argument, got {}", pos_args.len()));
+            }
+            alpha26_decode(&pos_args[0])
         })(),
         "Hex.decode" => (|| {
-            let s = pos_args.first().ok_or("Hex expects string")?.as_str()?;
+            if pos_args.len() != 1 {
+                return Err(format!("Hex.decode expects 1 argument, got {}", pos_args.len()));
+            }
+            let s = pos_args[0].as_str()?;
             Ok(Value::Bytes(hex_decode(s)?))
         })(),
         "Hex.encode" => (|| {
-            let v = pos_args.first().ok_or("Hex.encode expects bytes")?;
-            Ok(Value::Str(hex_encode(&v.as_bytes()?)))
+            if pos_args.len() != 1 {
+                return Err(format!("Hex.encode expects 1 argument, got {}", pos_args.len()));
+            }
+            Ok(Value::Str(hex_encode(&pos_args[0].as_bytes()?)))
         })(),
         "Utf8.encode" => (|| {
-            let s = pos_args.first().ok_or("Utf8.encode expects string")?.as_str()?;
+            if pos_args.len() != 1 {
+                return Err(format!("Utf8.encode expects 1 argument, got {}", pos_args.len()));
+            }
+            let s = pos_args[0].as_str()?;
             Ok(Value::Bytes(s.as_bytes().to_vec()))
         })(),
         "Utf8.decode" => (|| {
-            let bs = pos_args.first().ok_or("Utf8.decode expects bytes")?.as_bytes()?;
+            if pos_args.len() != 1 {
+                return Err(format!("Utf8.decode expects 1 argument, got {}", pos_args.len()));
+            }
+            let bs = pos_args[0].as_bytes()?;
             let s = String::from_utf8(bs).map_err(|e| format!("Utf8.decode error: {e}"))?;
             Ok(Value::Str(s))
         })(),
@@ -433,11 +452,11 @@ pub fn call(
             }
         })(),
         "to_bytes_be" => (|| {
-            let x = value_to_bigint(pos_args.first().ok_or("to_bytes_be expects (x, len)")?)?;
-            let len = checked_byte_len(
-                pos_args.get(1).ok_or("to_bytes_be expects len")?,
-                "to_bytes_be",
-            )?;
+            if pos_args.len() != 2 {
+                return Err(format!("to_bytes_be(x, len) expects 2 arguments, got {}", pos_args.len()));
+            }
+            let x = value_to_bigint(&pos_args[0])?;
+            let len = checked_byte_len(&pos_args[1], "to_bytes_be")?;
             if x.sign() == Sign::Minus {
                 return Err(format!(
                     "to_bytes_be: value must be non-negative, got {x}"
@@ -451,11 +470,11 @@ pub fn call(
             Ok(Value::Bytes(bigint_to_be_bytes_fixed(&x, len)))
         })(),
         "to_bytes_le" => (|| {
-            let x = value_to_bigint(pos_args.first().ok_or("to_bytes_le expects (x, len)")?)?;
-            let len = checked_byte_len(
-                pos_args.get(1).ok_or("to_bytes_le expects len")?,
-                "to_bytes_le",
-            )?;
+            if pos_args.len() != 2 {
+                return Err(format!("to_bytes_le(x, len) expects 2 arguments, got {}", pos_args.len()));
+            }
+            let x = value_to_bigint(&pos_args[0])?;
+            let len = checked_byte_len(&pos_args[1], "to_bytes_le")?;
             if x.sign() == Sign::Minus {
                 return Err(format!(
                     "to_bytes_le: value must be non-negative, got {x}"
@@ -469,15 +488,24 @@ pub fn call(
             Ok(Value::Bytes(bigint_to_le_bytes_fixed(&x, len)))
         })(),
         "from_bytes_be" => (|| {
-            let bs = pos_args.first().ok_or("from_bytes_be expects bytes")?.as_bytes()?;
+            if pos_args.len() != 1 {
+                return Err(format!("from_bytes_be expects 1 argument, got {}", pos_args.len()));
+            }
+            let bs = pos_args[0].as_bytes()?;
             Ok(bigint_to_value(BigInt::from_bytes_be(Sign::Plus, &bs)))
         })(),
         "from_bytes_le" => (|| {
-            let bs = pos_args.first().ok_or("from_bytes_le expects bytes")?.as_bytes()?;
+            if pos_args.len() != 1 {
+                return Err(format!("from_bytes_le expects 1 argument, got {}", pos_args.len()));
+            }
+            let bs = pos_args[0].as_bytes()?;
             Ok(bigint_to_value(BigInt::from_bytes_le(Sign::Plus, &bs)))
         })(),
         "to_bits" => (|| {
-            let bs = pos_args.first().ok_or("to_bits expects bytes")?.as_bytes()?;
+            if pos_args.len() != 1 {
+                return Err(format!("to_bits expects 1 argument, got {}", pos_args.len()));
+            }
+            let bs = pos_args[0].as_bytes()?;
             let total_bits = bs
                 .len()
                 .checked_mul(8)
@@ -496,8 +524,11 @@ pub fn call(
             Ok(Value::List(bits))
         })(),
         "from_bits" => (|| {
-            let xs = match pos_args.first() {
-                Some(Value::List(xs)) => xs,
+            if pos_args.len() != 1 {
+                return Err(format!("from_bits expects 1 argument, got {}", pos_args.len()));
+            }
+            let xs = match &pos_args[0] {
+                Value::List(xs) => xs,
                 _ => return Err("from_bits expects list of bits".to_string()),
             };
             let mut out = Vec::new();
@@ -538,11 +569,11 @@ pub fn call(
             }
         })(),
         "pad_pkcs7" => (|| {
-            let mut bs = pos_args.first().ok_or("pad_pkcs7 expects (bs, blk)")?.as_bytes()?;
-            let blk = checked_size(
-                pos_args.get(1).ok_or("pad_pkcs7 expects block size")?,
-                "pad_pkcs7 block size",
-            )?;
+            if pos_args.len() != 2 {
+                return Err(format!("pad_pkcs7(bs, blk) expects 2 arguments, got {}", pos_args.len()));
+            }
+            let mut bs = pos_args[0].as_bytes()?;
+            let blk = checked_size(&pos_args[1], "pad_pkcs7 block size")?;
             if blk == 0 || blk > 255 {
                 return Err("pad_pkcs7 block size must be 1..=255".to_string());
             }
@@ -551,11 +582,14 @@ pub fn call(
             Ok(Value::Bytes(bs))
         })(),
         "unpad_pkcs7" => (|| {
-            let bs = pos_args.first().ok_or("unpad_pkcs7 expects bytes")?.as_bytes()?;
-            if bs.is_empty() {
-                return Err("unpad_pkcs7: empty input".to_string());
+            if pos_args.len() != 1 {
+                return Err(format!("unpad_pkcs7 expects 1 argument, got {}", pos_args.len()));
             }
-            let pad = *bs.last().unwrap() as usize;
+            let bs = pos_args[0].as_bytes()?;
+            let Some(&last_byte) = bs.last() else {
+                return Err("unpad_pkcs7: empty input".to_string());
+            };
+            let pad = last_byte as usize;
             if pad == 0 || pad > bs.len() {
                 return Err("unpad_pkcs7: invalid padding length".to_string());
             }
@@ -565,10 +599,11 @@ pub fn call(
             Ok(Value::Bytes(bs[..bs.len() - pad].to_vec()))
         })(),
         "pad_10star" => (|| {
-            let mut bs = pos_args.first().ok_or("pad_10star expects (bs, blk)")?.as_bytes()?;
-            let blk = checked_pad_block_size(
-                pos_args.get(1).ok_or("pad_10star expects block size")?,
-            )?;
+            if pos_args.len() != 2 {
+                return Err(format!("pad_10star(bs, blk) expects 2 arguments, got {}", pos_args.len()));
+            }
+            let mut bs = pos_args[0].as_bytes()?;
+            let blk = checked_pad_block_size(&pos_args[1])?;
             let with_marker = bs
                 .len()
                 .checked_add(1)
@@ -584,14 +619,17 @@ pub fn call(
             Ok(Value::Bytes(bs))
         })(),
         "transcript_encode" => (|| {
-            let items = match pos_args.first() {
-                Some(Value::List(xs) | Value::Tuple(xs)) => xs,
+            if pos_args.len() != 1 {
+                return Err(format!("transcript_encode expects 1 argument, got {}", pos_args.len()));
+            }
+            let items = match &pos_args[0] {
+                Value::List(xs) | Value::Tuple(xs) => xs,
                 _ => return Err("transcript_encode expects a list/tuple of items".to_string()),
             };
             let mut out = Vec::new();
             out.extend_from_slice(&(items.len() as u64).to_be_bytes());
             for item in items {
-                let encoded = value_to_bytes_compact(item)?;
+                let encoded = value_to_bytes_compact_tagged(item)?;
                 out.extend_from_slice(&(encoded.len() as u64).to_be_bytes());
                 out.extend_from_slice(&encoded);
             }

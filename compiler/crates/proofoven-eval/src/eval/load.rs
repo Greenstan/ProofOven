@@ -8,23 +8,70 @@ use proofoven_syntax::{Expr, SourceFile, Spanned, Stmt, TopDecl};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl EvalSession {
-    pub(super) fn extract_stub_output_bytes(&mut self, ty: Option<&proofoven_syntax::TypeExpr>) -> Option<usize> {
+    fn resolve_stub_ret_type<'a>(
+        &'a self,
+        ty: Option<&'a proofoven_syntax::TypeExpr>,
+    ) -> Option<proofoven_syntax::TypeExpr> {
         use proofoven_syntax::TypeExpr;
         let t = ty?;
-        let ret = match t {
+        let mut cur = match t {
             TypeExpr::Fn { ret, .. } => ret.as_ref(),
             other => other,
         };
-        if let TypeExpr::Bits(Some(expr)) = ret {
-            if let Ok(v) = self.eval_expr_cf(expr) {
-                if let Ok(bits) = v.as_i128() {
-                    if bits > 0 {
-                        return Some(((bits as usize) + 7) / 8);
+        for _ in 0..16 {
+            if let TypeExpr::Named { path, args } = cur {
+                if args.is_empty() && path.len() == 1 {
+                    if let Some(target) = self.type_aliases.get(&path[0]) {
+                        cur = target;
+                        continue;
                     }
                 }
             }
+            break;
         }
-        None
+        Some(cur.clone())
+    }
+
+    pub(super) fn extract_stub_returns_byte(
+        &mut self,
+        ty: Option<&proofoven_syntax::TypeExpr>,
+    ) -> bool {
+        use proofoven_syntax::TypeExpr;
+        let Some(ret) = self.resolve_stub_ret_type(ty) else {
+            return false;
+        };
+        matches!(
+            ret,
+            TypeExpr::Named { path, args }
+                if args.is_empty() && path.last().map(|s| s.as_str()) == Some("Byte")
+        )
+    }
+
+    pub(super) fn extract_stub_output_bytes(
+        &mut self,
+        ty: Option<&proofoven_syntax::TypeExpr>,
+    ) -> Option<usize> {
+        use proofoven_syntax::TypeExpr;
+        let ret = self.resolve_stub_ret_type(ty)?;
+        match ret {
+            TypeExpr::Named { path, args }
+                if args.is_empty() && path.last().map(|s| s.as_str()) == Some("Byte") =>
+            {
+                Some(1)
+            }
+            TypeExpr::Bits(Some(expr)) => {
+                if let Ok(v) = self.eval_expr_cf(&expr) {
+                    if let Ok(bits) = v.as_i128() {
+                        if bits > 0 {
+                            let bu = usize::try_from(bits).ok()?;
+                            return crate::value::Value::checked_bits_byte_len(bu).ok();
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn eval_decl_sequence_in_ctx(

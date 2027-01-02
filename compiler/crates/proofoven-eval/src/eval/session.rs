@@ -41,11 +41,14 @@ pub struct EvalSession {
     pub tests: Vec<TestDef>,
     pub benches: Vec<BenchDef>,
     pub enums: BTreeMap<String, Vec<String>>,
+    pub enum_nullary_variants: BTreeSet<String>,
     pub structs: BTreeMap<String, Vec<String>>,
+    pub struct_field_types: BTreeMap<String, BTreeMap<String, proofoven_syntax::TypeExpr>>,
     pub type_aliases: BTreeMap<String, proofoven_syntax::TypeExpr>,
     pub modules: BTreeMap<String, BTreeMap<String, Value>>,
     pub stubs: BTreeMap<String, String>,
     pub stub_output_bytes: BTreeMap<String, usize>,
+    pub stub_returns_byte: BTreeSet<String>,
     pub using_stack: Vec<BTreeMap<String, Value>>,
     pub ro_tables: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
     pub rng: ChaCha20Rng,
@@ -87,6 +90,18 @@ pub struct EvalSession {
     pub vm_lut_count: usize,
     pub vm_lut_watched_globals: BTreeSet<String>,
     pub(super) vm_dirty: bool,
+}
+
+/// Snapshot of mutable session state captured prior to running isolated property trials.
+#[derive(Clone)]
+pub struct TrialSnapshot {
+    root_scope: BTreeMap<String, Value>,
+    using_stack: Vec<BTreeMap<String, Value>>,
+    ro_tables: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    func_instances: BTreeMap<u64, FunctionalityInstance>,
+    default_func_instances: BTreeMap<String, u64>,
+    next_func_instance_id: u64,
+    vm_chunks: std::sync::Arc<Vec<Option<std::sync::Arc<crate::vm::BytecodeChunk>>>>,
 }
 
 fn splitmix_seed_word(mut x: u64) -> u64 {
@@ -155,11 +170,14 @@ impl EvalSession {
             tests: Vec::new(),
             benches: Vec::new(),
             enums: BTreeMap::new(),
+            enum_nullary_variants: BTreeSet::new(),
             structs: BTreeMap::new(),
+            struct_field_types: BTreeMap::new(),
             type_aliases: BTreeMap::new(),
             modules: BTreeMap::new(),
             stubs: BTreeMap::new(),
             stub_output_bytes: BTreeMap::new(),
+            stub_returns_byte: BTreeSet::new(),
             using_stack: Vec::new(),
             ro_tables: BTreeMap::new(),
             rng,
@@ -223,11 +241,32 @@ impl EvalSession {
         }
         let fn_ids = &self.vm_fn_ids;
         let type_aliases = &self.type_aliases;
+        let mut fn_params: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut ambiguous_disp: BTreeSet<String> = BTreeSet::new();
+        for (name, def) in &self.fns {
+            let pnames: Vec<String> = def.params.iter().map(|p| p.name.clone()).collect();
+            fn_params.insert(name.clone(), pnames.clone());
+            let disp = proofoven_ir::names::display_from_any_internal(name);
+            if disp != *name && !ambiguous_disp.contains(&disp) {
+                if fn_params.contains_key(&disp) {
+                    fn_params.remove(&disp);
+                    ambiguous_disp.insert(disp);
+                } else {
+                    fn_params.insert(disp, pnames);
+                }
+            }
+        }
         for (name, &id) in fn_ids {
             if chunks[id].is_none() {
                 if let Some(def) = self.fns.get(name) {
-                    chunks[id] = crate::vm::try_compile_fn(name, def, fn_ids, type_aliases)
-                        .map(std::sync::Arc::new);
+                    chunks[id] = crate::vm::try_compile_fn_with_params(
+                        name,
+                        def,
+                        fn_ids,
+                        type_aliases,
+                        &fn_params,
+                    )
+                    .map(std::sync::Arc::new);
                 }
             }
         }
@@ -270,11 +309,14 @@ impl EvalSession {
         cloned.tests = self.tests.clone();
         cloned.benches = self.benches.clone();
         cloned.enums = self.enums.clone();
+        cloned.enum_nullary_variants = self.enum_nullary_variants.clone();
         cloned.structs = self.structs.clone();
+        cloned.struct_field_types = self.struct_field_types.clone();
         cloned.type_aliases = self.type_aliases.clone();
         cloned.modules = self.modules.clone();
         cloned.stubs = self.stubs.clone();
         cloned.stub_output_bytes = self.stub_output_bytes.clone();
+        cloned.stub_returns_byte = self.stub_returns_byte.clone();
         cloned.active_imports = self.active_imports.clone();
         cloned.loaded_imports = self.loaded_imports.clone();
         cloned.import_stack = self.import_stack.clone();
@@ -328,6 +370,35 @@ impl EvalSession {
         self.sample_log = None;
         self.sample_replay = None;
         self.inverse_tables.clear();
+    }
+
+    /// Snapshot mutable session state before a sequence of property/auto-property trials
+    /// so mutations to root-scope globals, RO tables, or functionality instances never leak
+    /// across trials (AUD-EVL-30, DS:EXT-GW5-150).
+    pub fn snapshot_trial_state(&self) -> TrialSnapshot {
+        TrialSnapshot {
+            root_scope: self.scopes.first().cloned().unwrap_or_default(),
+            using_stack: self.using_stack.clone(),
+            ro_tables: self.ro_tables.clone(),
+            func_instances: self.func_instances.clone(),
+            default_func_instances: self.default_func_instances.clone(),
+            next_func_instance_id: self.next_func_instance_id,
+            vm_chunks: std::sync::Arc::clone(&self.vm_chunks),
+        }
+    }
+
+    /// Restore mutable session state from a [`TrialSnapshot`] and reset per-trial counters.
+    pub fn restore_trial_state(&mut self, seed: u64, snap: &TrialSnapshot) {
+        self.scopes.clear();
+        self.scopes.push(snap.root_scope.clone());
+        self.using_stack = snap.using_stack.clone();
+        self.ro_tables = snap.ro_tables.clone();
+        self.func_instances = snap.func_instances.clone();
+        self.default_func_instances = snap.default_func_instances.clone();
+        self.next_func_instance_id = snap.next_func_instance_id;
+        self.vm_chunks = std::sync::Arc::clone(&snap.vm_chunks);
+        self.invalidate_vm_luts();
+        self.reset_for_trial(seed);
     }
 
     #[inline]

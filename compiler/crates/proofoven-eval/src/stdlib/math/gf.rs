@@ -85,7 +85,7 @@ pub fn gf_poly_is_irreducible(deg: u8, low: u64) -> bool {
     let mut powers: Vec<u128> = Vec::with_capacity(n as usize + 1);
     powers.push(xpoly);
     for _ in 1..=n {
-        let prev = *powers.last().unwrap();
+        let prev = powers[powers.len() - 1];
         powers.push(gf_poly_mul_mod_u128(prev, prev, m));
     }
     if powers[n as usize] != xpoly {
@@ -116,6 +116,27 @@ pub fn gf_poly_is_irreducible(deg: u8, low: u64) -> bool {
     true
 }
 
+/// Validate that `full_poly` has exact degree `deg` (leading bit `1 << deg`, no higher bits,
+/// constant bit `1` for `deg > 1`) and is irreducible over `GF(2)`.
+pub fn gf_poly_is_irreducible_full(deg: u8, full_poly: u128) -> Result<bool, String> {
+    if deg == 0 || deg > 64 {
+        return Err(format!("GF(2^n) supports 1 <= n <= 64, got n = {deg}"));
+    }
+    let top = 1u128 << deg;
+    let limit = top << 1;
+    if (full_poly & top) == 0 || full_poly >= limit {
+        let actual_deg = gf_poly_deg_u128(full_poly);
+        return Err(format!(
+            "GF(2^{deg}) polynomial 0x{full_poly:x} has degree {actual_deg}, expected degree {deg} (top bit 0x{top:x} must be present and no higher bits allowed)"
+        ));
+    }
+    let low = (full_poly - top) as u64;
+    if deg > 1 && (low & 1) == 0 {
+        return Ok(false);
+    }
+    Ok(gf_poly_is_irreducible(deg, low))
+}
+
 pub fn gf_mask(deg: u8) -> u64 {
     if deg >= 64 {
         u64::MAX
@@ -127,6 +148,9 @@ pub fn gf_mask(deg: u8) -> u64 {
 }
 
 pub fn gf_mul_poly(mut a: u64, mut b: u64, deg: u8, poly: u64) -> u64 {
+    if deg == 0 || deg > 64 {
+        return 0;
+    }
     let mask = gf_mask(deg);
     let hi_bit: u64 = 1u64 << (deg - 1);
     let red: u64 = poly & mask;
@@ -148,6 +172,9 @@ pub fn gf_mul_poly(mut a: u64, mut b: u64, deg: u8, poly: u64) -> u64 {
 }
 
 pub fn gf_inv_poly(a: u64, deg: u8, poly: u64) -> Result<u64, String> {
+    if deg == 0 || deg > 64 {
+        return Err(format!("GF(2^n) supports 1 <= n <= 64, got n = {deg}"));
+    }
     let mask = gf_mask(deg);
     let a = a & mask;
     if a == 0 {
@@ -185,6 +212,9 @@ pub fn gf_inv_poly(a: u64, deg: u8, poly: u64) -> Result<u64, String> {
 }
 
 pub fn gf_pow_poly(base: u64, exp: &BigInt, deg: u8, poly: u64) -> Result<u64, String> {
+    if deg == 0 || deg > 64 {
+        return Err(format!("GF(2^n) supports 1 <= n <= 64, got n = {deg}"));
+    }
     let mask = gf_mask(deg);
     let b = base & mask;
     if exp.is_negative() {
@@ -218,6 +248,9 @@ pub fn gf_pow_poly(base: u64, exp: &BigInt, deg: u8, poly: u64) -> Result<u64, S
 }
 
 pub fn gf_rotl(val: u64, deg: u8, shift: i128) -> u64 {
+    if deg == 0 || deg > 64 {
+        return val;
+    }
     let mask = gf_mask(deg);
     let v = val & mask;
     let s = shift.rem_euclid(deg as i128) as u32;
@@ -232,6 +265,9 @@ pub fn gf_rotl(val: u64, deg: u8, shift: i128) -> u64 {
 }
 
 pub fn gf_rotr(val: u64, deg: u8, shift: i128) -> u64 {
+    if deg == 0 || deg > 64 {
+        return val;
+    }
     let mask = gf_mask(deg);
     let v = val & mask;
     let s = shift.rem_euclid(deg as i128) as u32;
@@ -267,8 +303,12 @@ pub fn make_mod_ring(modulus: BigInt) -> Value {
 pub fn extract_gf_desc(v: &Value) -> Option<(u8, u64)> {
     if let Value::Map(m) = v {
         if matches!(m.get("__type"), Some(Value::Str(t)) if t == "GFField") {
-            let deg = m.get("deg")?.as_i128().ok()? as u8;
-            let poly = m.get("poly")?.as_i128().ok()? as u64;
+            let deg_i = m.get("deg")?.as_i128().ok()?;
+            if !(1..=64).contains(&deg_i) {
+                return None;
+            }
+            let deg = deg_i as u8;
+            let poly = u64::try_from(m.get("poly")?.as_i128().ok()?).ok()?;
             return Some((deg, poly));
         }
     }
@@ -286,9 +326,19 @@ pub fn extract_mod_ring_desc(v: &Value) -> Option<BigInt> {
 }
 
 pub fn coerce_to_gf(v: &Value, deg: u8, poly: u64) -> Result<Value, String> {
+    if deg == 0 || deg > 64 {
+        return Err(format!("GF(2^n) supports 1 <= n <= 64, got n = {deg}"));
+    }
     let mask = gf_mask(deg);
     let val = match v {
-        Value::GfElem { val, .. } => *val & mask,
+        Value::GfElem { val, deg: d1, poly: p1 } => {
+            if *d1 != deg || *p1 != poly {
+                return Err(format!(
+                    "cannot coerce GF(2^{d1}, 0x{p1:x}) element into GF(2^{deg}, 0x{poly:x})"
+                ));
+            }
+            *val & mask
+        }
         Value::Byte(b) => (*b as u64) & mask,
         Value::Int(n) => (*n as u64) & mask,
         Value::BigInt(b) => {

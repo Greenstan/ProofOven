@@ -1,9 +1,11 @@
+use crate::stdlib::bigint_to_le_bytes_fixed;
 use crate::stdlib::bigint_to_value;
 use crate::stdlib::math::mod_inv_big;
 use crate::stdlib::math::mod_norm;
 use crate::stdlib::value_to_bigint;
 use crate::value::Value;
 use num_bigint::BigInt;
+use num_bigint::Sign;
 use num_traits::One;
 use num_traits::Zero;
 use std::collections::BTreeMap;
@@ -34,9 +36,9 @@ fn inner_product_mod(a: &[BigInt], b: &[BigInt], l: &BigInt) -> BigInt {
 /// SHA-256 Fiat-Shamir challenges `u_i` down to `(a_final, b_final)`.
 pub fn sigma_prove_ipa(a_in: &[BigInt], b_in: &[BigInt]) -> Result<Value, String> {
     let n = a_in.len();
-    if n == 0 || n != b_in.len() || !n.is_power_of_two() {
+    if n == 0 || n > 4096 || n != b_in.len() || !n.is_power_of_two() {
         return Err(format!(
-            "SigmaBullets.prove_ipa requires equal non-empty power-of-two vectors (got {} and {})",
+            "SigmaBullets.prove_ipa requires equal non-empty power-of-two vectors of length <= 4096 (got {} and {})",
             a_in.len(),
             b_in.len()
         ));
@@ -48,6 +50,7 @@ pub fn sigma_prove_ipa(a_in: &[BigInt], b_in: &[BigInt]) -> Result<Value, String
     let u_gen = sigma_ipa_u();
 
     let ip = inner_product_mod(&a, &b, &l);
+    let ip_bytes = bigint_to_le_bytes_fixed(&ip, 32);
     let mut p_cur = ed_msm(&a, &g_vec)
         .add(ed_msm(&b, &h_vec))
         .add(ed_mul_bigint(u_gen, &ip));
@@ -80,7 +83,7 @@ pub fn sigma_prove_ipa(a_in: &[BigInt], b_in: &[BigInt]) -> Result<Value, String
 
         let mut u = hash_to_ristretto_scalar(
             b"ProofOven::SigmaBullets::IPA::round",
-            &[&round.to_le_bytes(), &p_bytes, &l_bytes, &r_bytes],
+            &[&round.to_le_bytes(), &ip_bytes, &p_bytes, &l_bytes, &r_bytes],
         );
         if u.is_zero() {
             u = BigInt::one();
@@ -141,10 +144,13 @@ pub fn sigma_verify_ipa(proof: &Value, expected_commit: Option<&[u8]>) -> Result
     let Ok(n_i128) = m.get("n").ok_or(()).and_then(|v| v.as_i128().map_err(|_| ())) else {
         return Ok(false);
     };
-    if n_i128 <= 0 || !(n_i128 as usize).is_power_of_two() || n_i128 > 4096 {
+    if n_i128 <= 0 || n_i128 > 4096 {
         return Ok(false);
     }
     let n = n_i128 as usize;
+    if !n.is_power_of_two() {
+        return Ok(false);
+    }
     let rounds = n.trailing_zeros() as usize;
 
     let Ok(commit_bytes) = m
@@ -178,6 +184,25 @@ pub fn sigma_verify_ipa(proof: &Value, expected_commit: Option<&[u8]>) -> Result
     };
 
     let l = ristretto_order();
+    let Ok(ip_val) = m
+        .get("inner_product")
+        .ok_or(())
+        .and_then(|v| value_to_bigint(v).map_err(|_| ()))
+    else {
+        return Ok(false);
+    };
+    if ip_val.sign() == Sign::Minus || ip_val >= l {
+        return Ok(false);
+    }
+    if a_final.sign() == Sign::Minus
+        || a_final >= l
+        || b_final.sign() == Sign::Minus
+        || b_final >= l
+    {
+        return Ok(false);
+    }
+    let ip_bytes = bigint_to_le_bytes_fixed(&ip_val, 32);
+
     let (mut g_vec, mut h_vec) = sigma_ipa_generators(n);
     let u_gen = sigma_ipa_u();
 
@@ -198,7 +223,7 @@ pub fn sigma_verify_ipa(proof: &Value, expected_commit: Option<&[u8]>) -> Result
         let p_bytes = ed_encode_point(p_cur);
         let mut u = hash_to_ristretto_scalar(
             b"ProofOven::SigmaBullets::IPA::round",
-            &[&(round as u32).to_le_bytes(), &p_bytes, &l_bytes, &r_bytes],
+            &[&(round as u32).to_le_bytes(), &ip_bytes, &p_bytes, &l_bytes, &r_bytes],
         );
         if u.is_zero() {
             u = BigInt::one();

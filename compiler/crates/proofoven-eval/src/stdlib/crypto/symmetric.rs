@@ -85,7 +85,8 @@ impl GhashTable {
     pub(super) fn update(&self, acc: &mut u128, data: &[u8]) {
         let mut chunks = data.chunks_exact(16);
         for chunk in &mut chunks {
-            let blk: [u8; 16] = chunk.try_into().unwrap();
+            let mut blk = [0u8; 16];
+            blk.copy_from_slice(chunk);
             *acc = self.mul(*acc ^ u128::from_be_bytes(blk));
         }
         let rem = chunks.remainder();
@@ -212,8 +213,16 @@ struct Poly1305State {
 impl Poly1305State {
     #[inline]
     fn new(otk: &[u8; 32]) -> Self {
-        let t0 = u64::from_le_bytes(otk[0..8].try_into().unwrap()) & 0x0fff_fffc_0fff_ffff;
-        let t1 = u64::from_le_bytes(otk[8..16].try_into().unwrap()) & 0x0fff_fffc_0fff_fffc;
+        let mut b0 = [0u8; 8];
+        let mut b1 = [0u8; 8];
+        let mut p0 = [0u8; 8];
+        let mut p1 = [0u8; 8];
+        b0.copy_from_slice(&otk[0..8]);
+        b1.copy_from_slice(&otk[8..16]);
+        p0.copy_from_slice(&otk[16..24]);
+        p1.copy_from_slice(&otk[24..32]);
+        let t0 = u64::from_le_bytes(b0) & 0x0fff_fffc_0fff_ffff;
+        let t1 = u64::from_le_bytes(b1) & 0x0fff_fffc_0fff_fffc;
         let r0 = t0 & 0x0fff_ffff_ffff;
         let r1 = ((t0 >> 44) | (t1 << 20)) & 0x0fff_ffff_ffff;
         let r2 = (t1 >> 24) & 0x03ff_ffff_ffff;
@@ -226,15 +235,19 @@ impl Poly1305State {
             h0: 0,
             h1: 0,
             h2: 0,
-            pad0: u64::from_le_bytes(otk[16..24].try_into().unwrap()),
-            pad1: u64::from_le_bytes(otk[24..32].try_into().unwrap()),
+            pad0: u64::from_le_bytes(p0),
+            pad1: u64::from_le_bytes(p1),
         }
     }
 
     #[inline(always)]
     fn block_16(&mut self, blk: &[u8; 16]) {
-        let t0 = u64::from_le_bytes(blk[0..8].try_into().unwrap());
-        let t1 = u64::from_le_bytes(blk[8..16].try_into().unwrap());
+        let mut b0 = [0u8; 8];
+        let mut b1 = [0u8; 8];
+        b0.copy_from_slice(&blk[0..8]);
+        b1.copy_from_slice(&blk[8..16]);
+        let t0 = u64::from_le_bytes(b0);
+        let t1 = u64::from_le_bytes(b1);
 
         let h0 = self.h0 + (t0 & 0x0fff_ffff_ffff);
         let h1 = self.h1 + (((t0 >> 44) | (t1 << 20)) & 0x0fff_ffff_ffff);
@@ -274,7 +287,8 @@ impl Poly1305State {
     fn update_padded_16(&mut self, data: &[u8]) {
         let mut chunks = data.chunks_exact(16);
         for chunk in &mut chunks {
-            let blk: [u8; 16] = chunk.try_into().unwrap();
+            let mut blk = [0u8; 16];
+            blk.copy_from_slice(chunk);
             self.block_16(&blk);
         }
         let rem = chunks.remainder();

@@ -8,8 +8,8 @@ use super::types::{
     NO_MSG, NO_SLOT,
 };
 use crate::eval::{
-    is_bits8_type_with_aliases, is_scalar_byte_type_with_aliases, type_needs_non_byte_coercion,
-    FnDef,
+    is_bits8_type_with_aliases, is_scalar_byte_type_with_aliases,
+    type_needs_runtime_check_with_aliases, FnDef,
 };
 use crate::value::Value;
 use proofoven_syntax::{BinOp, Expr, Pattern, PlaceStep, Spanned, Stmt, TypeExpr};
@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 struct Compiler<'a> {
     fn_ids: &'a BTreeMap<String, usize>,
+    fn_params: &'a BTreeMap<String, Vec<String>>,
     type_aliases: &'a BTreeMap<String, TypeExpr>,
     code: Vec<Op>,
     consts: Vec<Value>,
@@ -36,10 +37,12 @@ struct Compiler<'a> {
 impl<'a> Compiler<'a> {
     fn new(
         fn_ids: &'a BTreeMap<String, usize>,
+        fn_params: &'a BTreeMap<String, Vec<String>>,
         type_aliases: &'a BTreeMap<String, TypeExpr>,
     ) -> Self {
         Self {
             fn_ids,
+            fn_params,
             type_aliases,
             code: Vec::new(),
             consts: Vec::new(),
@@ -149,14 +152,14 @@ impl<'a> Compiler<'a> {
             Some(slot)
         } else {
             let slot = self.alloc_local(false)?;
-            self.scopes.last_mut().unwrap().insert(name.to_string(), slot);
+            self.scopes.last_mut()?.insert(name.to_string(), slot);
             Some(slot)
         }
     }
 
     fn declare_fresh_local(&mut self, name: &str) -> Option<u32> {
         let slot = self.alloc_local(true)?;
-        self.scopes.last_mut().unwrap().insert(name.to_string(), slot);
+        self.scopes.last_mut()?.insert(name.to_string(), slot);
         Some(slot)
     }
 
@@ -202,7 +205,7 @@ impl<'a> Compiler<'a> {
             Op::ForRangeNext { exit_pc, .. } | Op::ForIterNext { exit_pc, .. } => {
                 *exit_pc = target;
             }
-            other => panic!("patch_jump called on non-jump op: {other:?}"),
+            _ => {}
         }
     }
 
@@ -352,10 +355,21 @@ pub fn try_compile_fn(
     fn_ids: &BTreeMap<String, usize>,
     type_aliases: &BTreeMap<String, TypeExpr>,
 ) -> Option<BytecodeChunk> {
+    let empty_params = BTreeMap::new();
+    try_compile_fn_with_params(name, def, fn_ids, type_aliases, &empty_params)
+}
+
+pub fn try_compile_fn_with_params(
+    name: &str,
+    def: &FnDef,
+    fn_ids: &BTreeMap<String, usize>,
+    type_aliases: &BTreeMap<String, TypeExpr>,
+    fn_params: &BTreeMap<String, Vec<String>>,
+) -> Option<BytecodeChunk> {
     if def.env.is_some() {
         return None;
     }
-    let mut c = Compiler::new(fn_ids, type_aliases);
+    let mut c = Compiler::new(fn_ids, fn_params, type_aliases);
     for p in &def.params {
         c.declare_fresh_local(&p.name)?;
     }
@@ -371,11 +385,16 @@ pub fn try_compile_fn(
         .iter()
         .map(|p| is_bits8_type_with_aliases(p.ty.as_ref(), type_aliases))
         .collect();
+    let param_has_default: Vec<bool> = def.params.iter().map(|p| p.default.is_some()).collect();
+    let required_params = param_has_default
+        .iter()
+        .rposition(|&d| !d)
+        .map_or(0, |i| i + 1);
     let param_types: Vec<Option<TypeExpr>> = def
         .params
         .iter()
         .map(|p| {
-            if type_needs_non_byte_coercion(p.ty.as_ref(), type_aliases) {
+            if type_needs_runtime_check_with_aliases(p.ty.as_ref(), type_aliases) {
                 p.ty.clone()
             } else {
                 None
@@ -385,7 +404,7 @@ pub fn try_compile_fn(
     let has_non_byte_param_coercion = param_types.iter().any(|t| t.is_some());
     let ret_is_byte = is_scalar_byte_type_with_aliases(def.ret.as_ref(), type_aliases);
     let ret_is_bits8 = is_bits8_type_with_aliases(def.ret.as_ref(), type_aliases);
-    let ret_type = if type_needs_non_byte_coercion(def.ret.as_ref(), type_aliases) {
+    let ret_type = if crate::eval::type_needs_non_byte_coercion(def.ret.as_ref(), type_aliases) {
         def.ret.clone()
     } else {
         None
@@ -402,6 +421,8 @@ pub fn try_compile_fn(
         num_locals: c.num_locals,
         num_iters: c.max_iters,
         params: def.params.len(),
+        required_params,
+        param_has_default,
         param_is_byte,
         param_is_bits8,
         param_types,

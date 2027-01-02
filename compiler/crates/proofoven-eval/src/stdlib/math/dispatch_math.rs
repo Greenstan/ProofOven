@@ -1,9 +1,12 @@
 use super::gf::{gf_mul_u8, gf_poly_is_irreducible, make_gf_field, make_mod_ring};
 use super::number_theory::{
     crt_big, egcd_big, find_generator_big, is_prime_big, is_primitive_root_big, mod_inv_big,
-    mod_pow_big, require_positive_modulus, totient_big,
+    mod_pow_big, require_positive_modulus, totient_big_budget,
 };
-use super::poly::{lagrange_interp_at, lagrange_interp_coeffs, parse_points_arg, poly_eval_mod};
+use super::poly::{
+    intt_negacyclic_3329, intt_negacyclic_mod, lagrange_interp_at, lagrange_interp_coeffs,
+    ntt_negacyclic_3329, ntt_negacyclic_mod, parse_points_arg, poly_eval_mod, FIPS203_Q,
+};
 use crate::eval::EvalSession;
 use crate::stdlib::{bigint_to_value, default_field_prime, value_to_bigint, value_to_f64};
 use crate::value::Value;
@@ -116,7 +119,10 @@ pub(super) fn call(
                 return Err("totient(n) expects 1 argument".to_string());
             }
             let n = value_to_bigint(&pos_args[0])?;
-            Ok(bigint_to_value(totient_big(&n)?))
+            Ok(bigint_to_value(totient_big_budget(
+                &n,
+                session.opts.max_steps,
+            )?))
         })(),
         "is_primitive_root" => (|| {
             if pos_args.len() != 2 {
@@ -145,7 +151,7 @@ pub(super) fn call(
             let deg_u64 = order.bits() - 1;
             if deg_u64 == 0 || deg_u64 > 64 {
                 return Err(format!(
-                    "GF(2^n) supports 1 <= n <= 64, got n = {deg_u64}"
+                    "GF(2^n) supports 1 <= n <= 64 (Value::GfElem is u64-backed), got n = {deg_u64}"
                 ));
             }
             let deg = deg_u64 as u8;
@@ -156,19 +162,20 @@ pub(super) fn call(
                 }
                 let top = BigInt::from(1u8) << (deg as usize);
                 let limit = &top << 1usize;
-                if p_big >= limit {
+                if p_big >= limit || (&p_big & &top) == BigInt::zero() {
                     let actual_deg = p_big.bits().saturating_sub(1);
                     return Err(format!(
-                        "GF(2^{deg}) polynomial 0x{p_big:x} has degree {actual_deg}, expected degree {deg} (top bit 0x{} must be present and no higher bits allowed)",
-                        top
+                        "GF(2^{deg}) polynomial 0x{p_big:x} has degree {actual_deg}, expected degree {deg} (top bit 0x{top:x} must be present and no higher bits allowed)"
                     ));
                 }
-                let low_big = if (&p_big & &top) != BigInt::zero() {
-                    &p_big - &top
-                } else {
-                    p_big.clone()
-                };
+                let low_big = &p_big - &top;
                 let low = low_big.to_u64().unwrap_or(0);
+                if deg > 1 && (low & 1) == 0 {
+                    return Err(format!(
+                        "GF(2^{deg}) polynomial 0x{:x} is reducible over GF(2) (constant bit must be 1)",
+                        (1u128 << deg) | (low as u128)
+                    ));
+                }
                 if !gf_poly_is_irreducible(deg, low) {
                     return Err(format!(
                         "GF(2^{deg}) polynomial 0x{:x} is reducible over GF(2)",
@@ -202,7 +209,10 @@ pub(super) fn call(
         "abs" => (|| {
             let v = pos_args.first().ok_or("abs expects 1 argument")?;
             match v {
-                Value::Int(n) => Ok(Value::Int(n.abs())),
+                Value::Int(n) => match n.checked_abs() {
+                    Some(a) => Ok(Value::Int(a)),
+                    None => Ok(bigint_to_value(-BigInt::from(*n))),
+                },
                 Value::BigInt(b) => Ok(bigint_to_value(b.abs())),
                 Value::Float(x) => Ok(Value::Float(x.abs())),
                 other => Err(format!("abs unsupported for {}", other.type_name())),
@@ -311,9 +321,10 @@ pub(super) fn call(
             }
         })(),
         "ntt" | "intt" => (|| {
-            let coeffs_val = pos_args
-                .first()
-                .ok_or_else(|| format!("{name}(coeffs) expects a list of integers"))?;
+            if pos_args.is_empty() || pos_args.len() > 2 {
+                return Err(format!("{name}(coeffs, mod?) expects 1 or 2 arguments"));
+            }
+            let coeffs_val = &pos_args[0];
             let items = match coeffs_val {
                 Value::List(xs) | Value::Tuple(xs) => xs,
                 other => {
@@ -323,21 +334,40 @@ pub(super) fn call(
                     ));
                 }
             };
-            let mut coeffs = Vec::with_capacity(items.len());
-            for item in items {
-                let n = item.as_i128()?;
-                coeffs.push((n % 3329) as i64);
-            }
             let device = named_args
                 .iter()
                 .find(|(k, _)| k == "device")
                 .and_then(|(_, v)| v.as_str().ok())
                 .unwrap_or(session.opts.device.as_str())
                 .to_string();
-            let (out, warning) = if name == "ntt" {
-                crate::gpu_kernels::ntt_3329_with_device(&coeffs, &device)?
+            let _ = crate::gpu_kernels::DeviceMode::parse(&device)?;
+            let warning = crate::gpu_kernels::device_fallback_warning(&device);
+            let out_vals: Vec<Value> = if let Some(q_arg) = pos_args.get(1) {
+                let q = value_to_bigint(q_arg)?;
+                let mut coeffs = Vec::with_capacity(items.len());
+                for item in items {
+                    coeffs.push(value_to_bigint(item)?);
+                }
+                let out = if name == "ntt" {
+                    ntt_negacyclic_mod(&coeffs, &q)?
+                } else {
+                    intt_negacyclic_mod(&coeffs, &q)?
+                };
+                out.into_iter().map(bigint_to_value).collect()
             } else {
-                crate::gpu_kernels::intt_3329_with_device(&coeffs, &device)?
+                let q_big = BigInt::from(FIPS203_Q);
+                let mut coeffs = Vec::with_capacity(items.len());
+                for item in items {
+                    let b = value_to_bigint(item)?;
+                    let r = super::number_theory::mod_norm(&b, &q_big);
+                    coeffs.push(r.to_i64().unwrap_or(0));
+                }
+                let out = if name == "ntt" {
+                    ntt_negacyclic_3329(&coeffs)?
+                } else {
+                    intt_negacyclic_3329(&coeffs)?
+                };
+                out.into_iter().map(|v| Value::Int(v as i128)).collect()
             };
             if let Some(w) = warning {
                 if !session.warnings.contains(&w) {
@@ -345,9 +375,7 @@ pub(super) fn call(
                 }
                 session.logs.push(w);
             }
-            Ok(Value::List(
-                out.into_iter().map(|v| Value::Int(v as i128)).collect(),
-            ))
+            Ok(Value::List(out_vals))
         })(),
         "merkle_root" => (|| {
             let leaves_val = pos_args
@@ -364,7 +392,7 @@ pub(super) fn call(
             };
             let mut leaves = Vec::with_capacity(items.len());
             for item in items {
-                leaves.push(crate::stdlib::value_to_bytes_compact(item)?);
+                leaves.push(crate::stdlib::value_to_bytes_compact_tagged(item)?);
             }
             let device = named_args
                 .iter()

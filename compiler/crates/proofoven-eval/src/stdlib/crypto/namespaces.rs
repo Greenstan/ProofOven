@@ -217,6 +217,12 @@ pub fn ristretto255_namespace() -> Value {
             ("generator", make_builtin_fn("Ristretto255.generator")),
             ("is_on_curve", make_builtin_fn("Ristretto255.is_on_curve")),
             ("identity", make_builtin_fn("Ristretto255.identity")),
+            ("to_bytes", make_builtin_fn("Ristretto255.to_bytes")),
+            ("from_bytes", make_builtin_fn("Ristretto255.from_bytes")),
+            ("encode", make_builtin_fn("Ristretto255.encode")),
+            ("decode", make_builtin_fn("Ristretto255.decode")),
+            ("to_hex", make_builtin_fn("Ristretto255.to_hex")),
+            ("from_hex", make_builtin_fn("Ristretto255.from_hex")),
         ],
     )
 }

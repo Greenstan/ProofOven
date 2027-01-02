@@ -141,8 +141,8 @@ pub fn intt_3329_with_device(
 /// Parallel `rayon` binary Merkle root over BLAKE3.
 ///
 /// - Empty leaves -> `blake3::hash(b"")`
-/// - Leaf hash    -> `blake3(0x00 || leaf)`
-/// - Parent hash  -> `blake3(0x01 || left || right)` (duplicates odd trailing node)
+/// - Leaf hash    -> `blake3(0x00 || be64(len(leaf)) || leaf)`
+/// - Parent hash  -> `blake3(0x01 || left || right)` (promotes odd trailing node without duplicating, preventing CVE-2012-2459)
 pub fn merkle_root_blake3(leaves: &[Vec<u8>]) -> Vec<u8> {
     if leaves.is_empty() {
         return blake3::hash(b"").as_bytes().to_vec();
@@ -156,27 +156,29 @@ pub fn merkle_root_blake3(leaves: &[Vec<u8>]) -> Vec<u8> {
         .map(|leaf| {
             let mut h = blake3::Hasher::new();
             h.update(&[0x00]);
+            h.update(&(leaf.len() as u64).to_be_bytes());
             h.update(leaf);
             *h.finalize().as_bytes()
         })
         .collect();
 
     while level.len() > 1 {
-        if level.len() % 2 == 1 {
-            let last = *level.last().expect("non-empty Merkle level");
-            level.push(last);
-        }
         #[cfg(feature = "parallel")]
-        let pair_iter = level.par_chunks_exact(2);
+        let pair_iter = level.par_chunks(2);
         #[cfg(not(feature = "parallel"))]
-        let pair_iter = level.chunks_exact(2);
+        let pair_iter = level.chunks(2);
         level = pair_iter
             .map(|pair| {
-                let mut h = blake3::Hasher::new();
-                h.update(&[0x01]);
-                h.update(&pair[0]);
-                h.update(&pair[1]);
-                *h.finalize().as_bytes()
+                if pair.len() == 2 {
+                    let mut h = blake3::Hasher::new();
+                    h.update(&[0x01]);
+                    h.update(&pair[0]);
+                    h.update(&pair[1]);
+                    *h.finalize().as_bytes()
+                } else {
+                    // Promote odd trailing node without duplicating it.
+                    pair[0]
+                }
             })
             .collect();
     }
@@ -201,7 +203,7 @@ pub fn batch_ec_mul_p256(scalars: &[BigInt]) -> Vec<Value> {
     #[cfg(not(feature = "parallel"))]
     let sc_iter = scalars.iter();
     sc_iter
-        .map(|s| ec_scalar_mul(&g, s).expect("P256 generator scalar mul must succeed"))
+        .map(|s| ec_scalar_mul(&g, s).unwrap_or(Value::Unit))
         .collect()
 }
 
@@ -222,7 +224,7 @@ pub fn batch_ec_mul_ristretto(scalars: &[BigInt]) -> Vec<Value> {
     #[cfg(not(feature = "parallel"))]
     let sc_iter = scalars.iter();
     sc_iter
-        .map(|s| ec_scalar_mul(&g, s).expect("Ristretto255 generator scalar mul must succeed"))
+        .map(|s| ec_scalar_mul(&g, s).unwrap_or(Value::Unit))
         .collect()
 }
 

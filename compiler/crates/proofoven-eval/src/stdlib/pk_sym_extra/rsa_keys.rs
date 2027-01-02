@@ -275,7 +275,7 @@ pub(super) fn extract_rsa_pk(val: &Value, fn_name: &str) -> Result<RsaPublicKey,
         m.get("e")
             .ok_or_else(|| format!("{fn_name}: pk missing field 'e'"))?,
     )?;
-    if n <= BigInt::one() || e <= BigInt::one() || e >= n {
+    if n <= BigInt::one() || n.is_even() || e < BigInt::from(3u32) || e.is_even() || e >= n {
         return Err(format!("{fn_name}: invalid RSA public key (n, e)"));
     }
     let n_bits = n.bits() as usize;
@@ -304,7 +304,7 @@ pub(super) fn extract_rsa_sk(val: &Value, fn_name: &str) -> Result<RsaSecretKey,
         m.get("d")
             .ok_or_else(|| format!("{fn_name}: sk missing field 'd'"))?,
     )?;
-    if n <= BigInt::one() || d <= BigInt::zero() {
+    if n <= BigInt::one() || n.is_even() || d <= BigInt::zero() || d >= n {
         return Err(format!("{fn_name}: invalid RSA secret key (n, d)"));
     }
     let n_bits = n.bits() as usize;

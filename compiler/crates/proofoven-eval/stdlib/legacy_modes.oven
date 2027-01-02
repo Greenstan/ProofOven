@@ -61,10 +61,10 @@ fn triple_des_apply(b: Bytes, k: Bytes, is_decrypt: Bool) -> Bytes:
   return __l0_des_block(b2, k3, false)
 
 scheme TripleDES is BlockCipher:
-  fn encrypt(pt: Byte[8], key: Byte[24]) -> Bytes:
+  fn encrypt(pt: Byte[8], key: Bytes) -> Bytes:
     return triple_des_apply(pt, key, false)
 
-  fn decrypt(ct: Byte[8], key: Byte[24]) -> Bytes:
+  fn decrypt(ct: Byte[8], key: Bytes) -> Bytes:
     return triple_des_apply(ct, key, true)
 
 // Compatibility aliases: old free functions delegate to the scheme methods.
@@ -95,10 +95,10 @@ fn aes_block_apply(d: Bytes, k: Bytes, is_decrypt: Bool) -> Bytes:
   return out
 
 scheme AES_ECB is BlockCipher:
-  fn encrypt(pt: Byte[16], key: Byte[16]) -> Bytes:
+  fn encrypt(pt: Bytes, key: Byte[16]) -> Bytes:
     return aes_block_apply(pt, key, false)
 
-  fn decrypt(ct: Byte[16], key: Byte[16]) -> Bytes:
+  fn decrypt(ct: Bytes, key: Byte[16]) -> Bytes:
     return aes_block_apply(ct, key, true)
 
 // Compatibility aliases: old free functions delegate to the scheme methods.

@@ -7,7 +7,7 @@ use crate::stdlib::{
 use crate::value::Value;
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive};
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 fn shift_rotate_count(rv: &Value, op: &str) -> Result<BigInt, ControlFlow> {
     let b = value_to_bigint(rv).map_err(ControlFlow::Error)?;
@@ -45,6 +45,14 @@ pub(crate) fn eval_bin_shl(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
         Value::Byte(a) => {
             let s = bounded_shift_count(&cb, 8, "<<")?;
             Ok(Value::Byte(if s >= 8 { 0 } else { a << s }))
+        }
+        Value::Bits { width, bytes } => {
+            let s = bounded_shift_count(&cb, width, "<<")?;
+            if s >= width {
+                return Value::new_bits(width, vec![0u8; bytes.len()]).map_err(ControlFlow::Error);
+            }
+            let v = Value::bits_to_bigint(&bytes) << s;
+            Value::new_bits_from_bigint(width, &v).map_err(ControlFlow::Error)
         }
         Value::GfElem { val, deg, poly } => {
             let s = bounded_shift_count(&cb, deg as usize, "<<")?;
@@ -89,6 +97,14 @@ pub(crate) fn eval_bin_shr(lv: Value, rv: Value) -> Result<Value, ControlFlow> {
             let s = bounded_shift_count(&cb, 8, ">>")?;
             Ok(Value::Byte(if s >= 8 { 0 } else { a >> s }))
         }
+        Value::Bits { width, bytes } => {
+            let s = bounded_shift_count(&cb, width, ">>")?;
+            if s >= width {
+                return Value::new_bits(width, vec![0u8; bytes.len()]).map_err(ControlFlow::Error);
+            }
+            let v = Value::bits_to_bigint(&bytes) >> s;
+            Value::new_bits_from_bigint(width, &v).map_err(ControlFlow::Error)
+        }
         Value::GfElem { val, deg, poly } => {
             let s = bounded_shift_count(&cb, deg as usize, ">>")?;
             let r = if s >= deg as usize {
@@ -131,6 +147,23 @@ pub(crate) fn eval_bin_rotl(lv: Value, rv: Value) -> Result<Value, ControlFlow> 
             let s = bounded_shift_count(&cb, 8, "<<<")?;
             Ok(Value::Byte(a.rotate_left((s % 8) as u32)))
         }
+        Value::Bits { width, bytes } => {
+            let s = bounded_shift_count(&cb, width, "<<<")?;
+            if width == 0 {
+                return Ok(Value::Bits {
+                    width: 0,
+                    bytes: Vec::new(),
+                });
+            }
+            let rot = s % width;
+            if rot == 0 {
+                return Value::new_bits(width, bytes).map_err(ControlFlow::Error);
+            }
+            let v = Value::bits_to_bigint(&bytes);
+            let mask = (BigInt::from(1u8) << width) - BigInt::from(1u8);
+            let out = ((&v << rot) | (&v >> (width - rot))) & mask;
+            Value::new_bits_from_bigint(width, &out).map_err(ControlFlow::Error)
+        }
         Value::GfElem { val, deg, poly } => {
             let s = bounded_shift_count(&cb, deg as usize, "<<<")?;
             Ok(Value::GfElem {
@@ -160,6 +193,23 @@ pub(crate) fn eval_bin_rotr(lv: Value, rv: Value) -> Result<Value, ControlFlow> 
             let s = bounded_shift_count(&cb, 8, ">>>")?;
             Ok(Value::Byte(a.rotate_right((s % 8) as u32)))
         }
+        Value::Bits { width, bytes } => {
+            let s = bounded_shift_count(&cb, width, ">>>")?;
+            if width == 0 {
+                return Ok(Value::Bits {
+                    width: 0,
+                    bytes: Vec::new(),
+                });
+            }
+            let rot = s % width;
+            if rot == 0 {
+                return Value::new_bits(width, bytes).map_err(ControlFlow::Error);
+            }
+            let v = Value::bits_to_bigint(&bytes);
+            let mask = (BigInt::from(1u8) << width) - BigInt::from(1u8);
+            let out = ((&v >> rot) | (&v << (width - rot))) & mask;
+            Value::new_bits_from_bigint(width, &out).map_err(ControlFlow::Error)
+        }
         Value::GfElem { val, deg, poly } => {
             let s = bounded_shift_count(&cb, deg as usize, ">>>")?;
             Ok(Value::GfElem {
@@ -181,6 +231,32 @@ pub(crate) fn eval_bin_rotr(lv: Value, rv: Value) -> Result<Value, ControlFlow> 
     }
 }
 
+fn try_flatten_byte_list(xs: &[Value]) -> Result<Option<Vec<u8>>, ControlFlow> {
+    if xs.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    if !xs
+        .iter()
+        .all(|x| matches!(x, Value::Byte(_) | Value::Int(_) | Value::BigInt(_)))
+    {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(xs.len());
+    for x in xs {
+        match x {
+            Value::Byte(b) => out.push(*b),
+            Value::Int(n) if (0..=255).contains(n) => out.push(*n as u8),
+            other => {
+                return Err(ControlFlow::Error(format!(
+                    "byte list element {} is out of range (expected 0..=255)",
+                    other.to_display_string()
+                )));
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
 #[inline(never)]
 pub(crate) fn eval_bin_concat(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match (lv, rv) {
@@ -190,6 +266,60 @@ pub(crate) fn eval_bin_concat(lv: &Value, rv: &Value) -> Result<Value, ControlFl
             Ok(Value::List(out))
         }
         (Value::Str(a), Value::Str(b)) => Ok(Value::Str(format!("{a}{b}"))),
+        (Value::Bits { width: w1, bytes: b1 }, Value::Bits { width: w2, bytes: b2 }) => {
+            let total = w1
+                .checked_add(*w2)
+                .ok_or_else(|| ControlFlow::Error("Bits concat width overflow".to_string()))?;
+            let _ = Value::checked_bits_byte_len(total).map_err(ControlFlow::Error)?;
+            if *w1 % 8 == 0 && *w2 % 8 == 0 {
+                let mut out = b1.clone();
+                out.extend_from_slice(b2);
+                Value::new_bits(total, out).map_err(ControlFlow::Error)
+            } else {
+                let hi = Value::bits_to_bigint(b1) << *w2;
+                let lo = Value::bits_to_bigint(b2);
+                Value::new_bits_from_bigint(total, &(hi | lo)).map_err(ControlFlow::Error)
+            }
+        }
+        (Value::Bytes(b1) | Value::Bits { bytes: b1, .. }, Value::List(xs)) => {
+            if let Some(b2) = try_flatten_byte_list(xs)? {
+                let mut out = Vec::with_capacity(b1.len() + b2.len());
+                out.extend_from_slice(b1);
+                out.extend_from_slice(&b2);
+                return Ok(Value::Bytes(out));
+            }
+            let mut out = b1.clone();
+            out.extend_from_slice(&value_to_bytes_compact(rv).map_err(ControlFlow::Error)?);
+            Ok(Value::Bytes(out))
+        }
+        (Value::List(xs), Value::Bytes(b2) | Value::Bits { bytes: b2, .. }) => {
+            if let Some(b1) = try_flatten_byte_list(xs)? {
+                let mut out = Vec::with_capacity(b1.len() + b2.len());
+                out.extend_from_slice(&b1);
+                out.extend_from_slice(b2);
+                return Ok(Value::Bytes(out));
+            }
+            let mut out = value_to_bytes_compact(lv).map_err(ControlFlow::Error)?;
+            out.extend_from_slice(b2);
+            Ok(Value::Bytes(out))
+        }
+        (Value::Bits { bytes: b1, .. }, rv_other) => {
+            let mut out = b1.clone();
+            let rhs_bytes = match rv_other.as_bytes_slice() {
+                Some(bs) => bs.to_vec(),
+                None => value_to_bytes_compact(rv_other).map_err(ControlFlow::Error)?,
+            };
+            out.extend_from_slice(&rhs_bytes);
+            Ok(Value::Bytes(out))
+        }
+        (lv_other, Value::Bits { bytes: b2, .. }) => {
+            let mut out = match lv_other.as_bytes_slice() {
+                Some(bs) => bs.to_vec(),
+                None => value_to_bytes_compact(lv_other).map_err(ControlFlow::Error)?,
+            };
+            out.extend_from_slice(b2);
+            Ok(Value::Bytes(out))
+        }
         _ => {
             let mut out = value_to_bytes_compact(lv).map_err(ControlFlow::Error)?;
             out.extend_from_slice(&value_to_bytes_compact(rv).map_err(ControlFlow::Error)?);
@@ -204,8 +334,8 @@ pub(crate) fn eval_bin_inter(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
         return Err(ControlFlow::Error("inter expects sets/lists".to_string()));
     };
     let both_lists = matches!(lv, Value::List(_)) && matches!(rv, Value::List(_));
-    let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
-    let mut seen = HashSet::with_capacity(a.len().min(b_keys.len()));
+    let b_keys: BTreeSet<String> = b.iter().map(value_key_string).collect();
+    let mut seen = BTreeSet::new();
     let mut out = Vec::with_capacity(a.len().min(b_keys.len()));
     for x in a {
         let k = value_key_string(x);
@@ -222,7 +352,7 @@ pub(crate) fn eval_bin_union(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
         return Err(ControlFlow::Error("union expects sets/lists".to_string()));
     };
     let both_lists = matches!(lv, Value::List(_)) && matches!(rv, Value::List(_));
-    let mut seen = HashSet::with_capacity(a.len() + b.len());
+    let mut seen = BTreeSet::new();
     let mut out = Vec::with_capacity(a.len() + b.len());
     for x in a.iter().chain(b.iter()) {
         if seen.insert(value_key_string(x)) {
@@ -235,6 +365,47 @@ pub(crate) fn eval_bin_union(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
 #[inline(never)]
 pub(crate) fn eval_bin_in(lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
     match rv {
+        Value::Struct { name, .. } => Err(ControlFlow::Error(format!(
+            "'in' unsupported for Struct '{name}'"
+        ))),
+        Value::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        } => {
+            let x = lv.as_i128().map_err(ControlFlow::Error)?;
+            if *step == 0 {
+                return Ok(Value::Bool(false));
+            }
+            let in_bounds = if *inclusive {
+                x >= *start && x <= *end
+            } else {
+                x >= *start && x < *end
+            };
+            if !in_bounds {
+                return Ok(Value::Bool(false));
+            }
+            let mag = step.unsigned_abs();
+            if mag == 1 {
+                return Ok(Value::Bool(true));
+            }
+            if *step > 0 {
+                let offset = (x as u128).wrapping_sub(*start as u128);
+                Ok(Value::Bool(offset % mag == 0))
+            } else {
+                let top = if *inclusive {
+                    *end
+                } else {
+                    match end.checked_sub(1) {
+                        Some(v) => v,
+                        None => return Ok(Value::Bool(false)),
+                    }
+                };
+                let offset = (top as u128).wrapping_sub(x as u128);
+                Ok(Value::Bool(offset % mag == 0))
+            }
+        }
         Value::Set(xs) | Value::List(xs) | Value::Tuple(xs) => {
             Ok(Value::Bool(xs.iter().any(|x| values_equal(lv, x))))
         }

@@ -1,7 +1,8 @@
 use crate::eval::EvalSession;
 use crate::stdlib::crypto;
-use crate::stdlib::{bigint_to_value, value_to_bigint};
+use crate::stdlib::{bigint_to_value, value_to_bigint, value_to_bytes_compact_tagged};
 use crate::value::Value;
+use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
 use super::dispatch::find_named;
@@ -68,6 +69,18 @@ pub(super) fn call(
                 .get("num_leaves")
                 .ok_or("missing num_leaves")?
                 .as_i128()?;
+            if !(1..=4096).contains(&num_blocks)
+                || !(1..=64).contains(&bucket_size)
+                || !(1..=12).contains(&height_i)
+            {
+                return Err("PathORAM.access: invalid ORAM state dimensions".to_string());
+            }
+            let height = height_i as usize;
+            let expected_leaves = 1usize << height;
+            if num_leaves != expected_leaves as i128 {
+                return Err("PathORAM.access: inconsistent num_leaves in ORAM state".to_string());
+            }
+            let expected_tree_len = (1usize << (height + 1)) - 1;
             let addr = pos_args[2].as_i128()?;
             if addr < 0 || addr >= num_blocks {
                 return Err("PathORAM.access addr out of bounds".to_string());
@@ -75,18 +88,26 @@ pub(super) fn call(
             let Value::List(pm_vec) = sm.get("pos_map").ok_or("missing pos_map")? else {
                 return Err("invalid pos_map".to_string());
             };
+            if pm_vec.len() != num_blocks as usize {
+                return Err("PathORAM.access: pos_map length mismatch".to_string());
+            }
             let old_leaf = pm_vec
                 .get(addr as usize)
                 .ok_or("invalid pos_map")?
                 .as_i128()?;
+            if old_leaf < 0 || old_leaf >= num_leaves {
+                return Err("PathORAM.access: leaf index out of range".to_string());
+            }
             let Value::List(tree_vec) = sm.get("tree").ok_or("missing tree")? else {
                 return Err("invalid tree".to_string());
             };
+            if tree_vec.len() != expected_tree_len {
+                return Err("PathORAM.access: tree size mismatch".to_string());
+            }
             let Value::List(stash_vec) = sm.get("stash").ok_or("missing stash")? else {
                 return Err("invalid stash".to_string());
             };
-            let height = usize::try_from(height_i).map_err(|_| "invalid height".to_string())?;
-            let base_leaf = 1usize << height;
+            let base_leaf = expected_leaves;
             let old_leaf_node = base_leaf + (old_leaf as usize);
             // Validate & collect only the (height + 1) buckets along P(old_leaf)
             let mut path_buckets = Vec::with_capacity(height + 1);
@@ -147,19 +168,24 @@ pub(super) fn call(
             let Value::Tuple(mut parts) = res else {
                 return Err("oram_access_path internal error".to_string());
             };
-            let stash_len = parts.pop().unwrap();
-            let leaf_path = parts.pop().unwrap();
-            let read_val = parts.pop().unwrap();
-            let new_stash = parts.pop().unwrap();
-            let Value::List(tree_updates) = parts.pop().unwrap() else {
+            let stash_len = parts.pop().ok_or("oram_access_path missing stash_len")?;
+            let leaf_path = parts.pop().ok_or("oram_access_path missing leaf_path")?;
+            let read_val = parts.pop().ok_or("oram_access_path missing read_val")?;
+            let new_stash = parts.pop().ok_or("oram_access_path missing new_stash")?;
+            let Value::List(tree_updates) = parts.pop().ok_or("oram_access_path missing tree_updates")? else {
                 return Err("oram_access_path invalid tree_updates".to_string());
             };
-            let new_pos_map = parts.pop().unwrap();
+            let new_pos_map = parts.pop().ok_or("oram_access_path missing new_pos_map")?;
             let mut new_tree = tree_vec.clone();
             for u in tree_updates {
                 if let Value::Tuple(mut pair) = u {
-                    let placed = pair.pop().unwrap();
-                    let idx = pair.pop().unwrap().as_i128()? as usize;
+                    let placed = pair.pop().ok_or("oram_access_path invalid tree update")?;
+                    let idx_i = pair.pop().ok_or("oram_access_path invalid tree update")?.as_i128()?;
+                    let idx = usize::try_from(idx_i)
+                        .map_err(|_| "oram_access_path tree update index out of bounds".to_string())?;
+                    if idx >= new_tree.len() {
+                        return Err("oram_access_path tree update index out of bounds".to_string());
+                    }
                     new_tree[idx] = placed;
                 }
             }
@@ -192,18 +218,23 @@ pub(super) fn call(
                     pos_args[0].clone(),
                     pos_args[1].clone(),
                 )
+            } else if pos_args.len() == 3 {
+                let tag = match &pos_args[0] {
+                    Value::Str(s) => s.clone(),
+                    other => other.to_display_string(),
+                };
+                (Value::Str(tag), pos_args[1].clone(), pos_args[2].clone())
             } else {
-                let tag = pos_args
-                    .first()
-                    .map(|v| match v {
-                        Value::Str(s) => s.clone(),
-                        other => other.to_display_string(),
-                    })
-                    .unwrap_or_default();
-                let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
-                let wit = pos_args.get(2).cloned().unwrap_or(Value::Unit);
-                (Value::Str(tag), stmt, wit)
+                return Err(format!("{canonical_name} expects 2 or 3 arguments"));
             };
+            let tag_str = tag.as_str().unwrap_or("");
+            if crypto::is_ec_point(&stmt)
+                || crypto::check_false_string_stmt(&stmt)
+                || (tag_str == "dlog" && matches!(&wit, Value::Str(s) if s.is_empty()))
+            {
+                return crypto::call("ZKP.prove", pos_args, named_args, session)
+                    .unwrap_or_else(|| Err("ZKP.prove unavailable".to_string()));
+            }
             invoke_self_hosted_fn(MOD_ZK_HELPERS, "sigma_prove", vec![tag, stmt, wit], session)
         })(),
         "ZKP.verify" | "SigmaBullets.verify" => (|| {
@@ -213,26 +244,39 @@ pub(super) fn call(
                     pos_args[0].clone(),
                     pos_args[1].clone(),
                 )
+            } else if pos_args.len() == 3 {
+                let tag = match &pos_args[0] {
+                    Value::Str(s) => s.clone(),
+                    other => other.to_display_string(),
+                };
+                (Value::Str(tag), pos_args[1].clone(), pos_args[2].clone())
             } else {
-                let tag = pos_args
-                    .first()
-                    .map(|v| match v {
-                        Value::Str(s) => s.clone(),
-                        other => other.to_display_string(),
-                    })
-                    .unwrap_or_default();
-                let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
-                let proof = pos_args.get(2).cloned().unwrap_or(Value::Unit);
-                (Value::Str(tag), stmt, proof)
+                return Err(format!("{canonical_name} expects 2 or 3 arguments"));
             };
-            // STD-06: Chaum-Pedersen DLEQ proofs emitted by `ThresholdExp.partial_dec_with_proof`
-            // are verified directly by Layer-0 `crypto::call("ZKP.verify", ...)`.
-            if matches!(
-                &proof,
-                Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "DLEQProof")
-            ) {
-                return crate::stdlib::crypto::call("ZKP.verify", pos_args, named_args, session)
+            if crypto::check_false_string_stmt(&stmt) {
+                return Ok(Value::Bool(false));
+            }
+            // Route DLEQ proofs and EC-point DLOG statements through hardened Layer-0 verifier.
+            if crypto::is_ec_point(&stmt)
+                || matches!(
+                    &proof,
+                    Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "DLEQProof")
+                )
+            {
+                return crypto::call("ZKP.verify", pos_args, named_args, session)
                     .unwrap_or(Ok(Value::Bool(false)));
+            }
+            // Reject identity Ristretto255 public_key (RFC 8032 LE encoding of (0, 1) is 0x01 || 0*31).
+            if let Value::Map(m) = &proof {
+                if let Some(pk_val) = m.get("public_key") {
+                    if let Ok(pk_bs) = pk_val.as_bytes() {
+                        let mut id_le = [0u8; 32];
+                        id_le[0] = 1;
+                        if pk_bs.as_slice() == id_le.as_slice() {
+                            return Ok(Value::Bool(false));
+                        }
+                    }
+                }
             }
             invoke_self_hosted_fn(
                 MOD_ZK_HELPERS,
@@ -256,45 +300,19 @@ pub(super) fn call(
             let (Value::List(a_vals), Value::List(b_vals)) = (&pos_args[0], &pos_args[1]) else {
                 return Err("SigmaBullets.prove_ipa expects list arguments".to_string());
             };
-            let mut a_norm = Vec::with_capacity(a_vals.len());
-            for v in a_vals {
-                a_norm.push(bigint_to_value(value_to_bigint(v)?));
-            }
-            let mut b_norm = Vec::with_capacity(b_vals.len());
-            for v in b_vals {
-                b_norm.push(bigint_to_value(value_to_bigint(v)?));
-            }
-            invoke_self_hosted_fn(
-                MOD_ZK_HELPERS,
-                "sigma_prove_ipa",
-                vec![Value::List(a_norm), Value::List(b_norm)],
-                session,
-            )
+            let a_vec: Result<Vec<BigInt>, String> = a_vals.iter().map(value_to_bigint).collect();
+            let b_vec: Result<Vec<BigInt>, String> = b_vals.iter().map(value_to_bigint).collect();
+            crypto::sigma_prove_ipa(&a_vec?, &b_vec?)
         })(),
         "SigmaBullets.verify_ipa" => (|| {
             if pos_args.len() == 1 {
-                invoke_self_hosted_fn(
-                    MOD_ZK_HELPERS,
-                    "sigma_verify_ipa",
-                    vec![
-                        pos_args[0].clone(),
-                        Value::Bool(false),
-                        Value::Bytes(Vec::new()),
-                    ],
-                    session,
-                )
+                Ok(Value::Bool(crypto::sigma_verify_ipa(&pos_args[0], None)?))
             } else if pos_args.len() == 2 {
                 let commit_bytes = pos_args[0].as_bytes()?;
-                invoke_self_hosted_fn(
-                    MOD_ZK_HELPERS,
-                    "sigma_verify_ipa",
-                    vec![
-                        pos_args[1].clone(),
-                        Value::Bool(true),
-                        Value::Bytes(commit_bytes),
-                    ],
-                    session,
-                )
+                Ok(Value::Bool(crypto::sigma_verify_ipa(
+                    &pos_args[1],
+                    Some(&commit_bytes),
+                )?))
             } else {
                 Err("SigmaBullets.verify_ipa(proof) expects 1 or 2 args".to_string())
             }
@@ -303,12 +321,15 @@ pub(super) fn call(
             let leaves_val = pos_args
                 .first()
                 .ok_or("merkle_root(leaves) expects a list of leaves")?;
-            if !matches!(leaves_val, Value::List(_) | Value::Tuple(_)) {
-                return Err(format!(
-                    "merkle_root expects a list of leaves, got {}",
-                    leaves_val.type_name()
-                ));
-            }
+            let items = match leaves_val {
+                Value::List(xs) | Value::Tuple(xs) => xs,
+                other => {
+                    return Err(format!(
+                        "merkle_root expects a list of leaves, got {}",
+                        other.type_name()
+                    ));
+                }
+            };
             let device = find_named(named_args, "device")
                 .and_then(|v| v.as_str().ok())
                 .unwrap_or(session.opts.device.as_str())
@@ -319,12 +340,38 @@ pub(super) fn call(
                 }
                 session.logs.push(w);
             }
-            invoke_self_hosted_fn(
-                MOD_ZK_HELPERS,
-                "merkle_root_eval",
-                vec![leaves_val.clone()],
-                session,
-            )
+            if items.is_empty() {
+                return Ok(Value::Bytes(blake3::hash(b"").as_bytes().to_vec()));
+            }
+            // Domain-separated BLAKE3 Merkle tree promoting odd trailing node (prevents CVE-2012-2459).
+            let mut level: Vec<[u8; 32]> = Vec::with_capacity(items.len());
+            for item in items {
+                let enc = value_to_bytes_compact_tagged(item)?;
+                let mut h = blake3::Hasher::new();
+                h.update(&[0x00]);
+                h.update(&(enc.len() as u64).to_be_bytes());
+                h.update(&enc);
+                level.push(*h.finalize().as_bytes());
+            }
+            while level.len() > 1 {
+                let mut next_level = Vec::with_capacity(level.len().div_ceil(2));
+                let mut i = 0usize;
+                while i < level.len() {
+                    if i + 1 < level.len() {
+                        let mut h = blake3::Hasher::new();
+                        h.update(&[0x01]);
+                        h.update(&level[i]);
+                        h.update(&level[i + 1]);
+                        next_level.push(*h.finalize().as_bytes());
+                    } else {
+                        // Promote odd trailing node without duplicating it.
+                        next_level.push(level[i]);
+                    }
+                    i += 2;
+                }
+                level = next_level;
+            }
+            Ok(Value::Bytes(level[0].to_vec()))
         })(),
         "goldreich_levin_bit" => (|| {
             if pos_args.len() != 2 {

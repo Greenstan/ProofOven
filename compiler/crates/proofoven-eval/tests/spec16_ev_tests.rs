@@ -101,12 +101,18 @@ scenario "shape_sc" for ShapeEcho() [seed = 0x1234]:
         other => panic!("expected Int, got {other:?}"),
     }
     match &parts[1] {
-        Value::Bytes(bs) => assert_eq!(bs.len(), 4, "Bits(32) width preserved"),
-        other => panic!("expected Bytes(4), got {other:?}"),
+        Value::Bits { width, bytes } => {
+            assert_eq!(*width, 32, "Bits(32) width preserved");
+            assert_eq!(bytes.len(), 4, "Bits(32) byte length preserved");
+        }
+        other => panic!("expected Bits(32), got {other:?}"),
     }
     match &parts[2] {
-        Value::Int(n) => assert!((0..=255).contains(n), "Bits(8) width preserved: {n}"),
-        other => panic!("expected Int 0..=255, got {other:?}"),
+        Value::Bits { width, bytes } => {
+            assert_eq!(*width, 8, "Bits(8) width preserved");
+            assert_eq!(bytes.len(), 1, "Bits(8) byte length preserved");
+        }
+        other => panic!("expected Bits(8), got {other:?}"),
     }
     match &parts[3] {
         Value::List(xs) => assert_eq!(xs.len(), 3),

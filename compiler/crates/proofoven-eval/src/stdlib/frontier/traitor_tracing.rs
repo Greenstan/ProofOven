@@ -1,4 +1,4 @@
-use crate::stdlib::crypto::{ec_is_on_curve, ec_point_to_bytes, hmac_sha256_bytes, EdPoint};
+use crate::stdlib::crypto::{ec_curve_name, ec_is_identity, ec_is_on_curve, ec_point_to_bytes, hmac_sha256_bytes, EdPoint};
 use crate::stdlib::{bigint_to_value, value_to_bigint, values_equal};
 use crate::value::Value;
 use rand::RngCore;
@@ -40,10 +40,11 @@ pub(super) fn tt_keygen(msk: &Value, idx: usize) -> Result<Value, String> {
     let Value::Map(m) = msk else {
         return Err("TraitorTracing.keygen expects msk map".to_string());
     };
-    let n = m
-        .get("n")
-        .ok_or("TraitorTracing msk missing n")?
-        .as_i128()? as usize;
+    let n = usize::try_from(m.get("n").ok_or("TraitorTracing msk missing n")?.as_i128()?)
+        .map_err(|_| "TraitorTracing.keygen: invalid n".to_string())?;
+    if n == 0 || n > 64 {
+        return Err("TraitorTracing.keygen: n must be in 1..=64".to_string());
+    }
     if idx < 1 || idx > n {
         return Err(format!("TraitorTracing.keygen idx must be in 1..={n}, got {idx}"));
     }
@@ -53,12 +54,18 @@ pub(super) fn tt_keygen(msk: &Value, idx: usize) -> Result<Value, String> {
     let Value::List(pks) = m.get("user_pks").ok_or("TraitorTracing msk missing user_pks")? else {
         return Err("invalid user_pks in msk".to_string());
     };
+    let sk_val = sks
+        .get(idx - 1)
+        .ok_or("TraitorTracing.keygen: user_sks index out of bounds")?;
+    let pk_val = pks
+        .get(idx - 1)
+        .ok_or("TraitorTracing.keygen: user_pks index out of bounds")?;
     let mut sk_map = BTreeMap::new();
     sk_map.insert("__type".to_string(), Value::Str("TraitorTracingSK".to_string()));
     sk_map.insert("idx".to_string(), Value::Int(idx as i128));
     sk_map.insert("n".to_string(), Value::Int(n as i128));
-    sk_map.insert("sk".to_string(), sks[idx - 1].clone());
-    sk_map.insert("pk".to_string(), pks[idx - 1].clone());
+    sk_map.insert("sk".to_string(), sk_val.clone());
+    sk_map.insert("pk".to_string(), pk_val.clone());
     Ok(Value::Map(sk_map))
 }
 
@@ -71,10 +78,11 @@ pub(super) fn tt_encrypt_index_inner(
     let Value::Map(m) = pk else {
         return Err("TraitorTracing.encrypt_index expects pk map".to_string());
     };
-    let n = m
-        .get("n")
-        .ok_or("TraitorTracing pk missing n")?
-        .as_i128()? as usize;
+    let n = usize::try_from(m.get("n").ok_or("TraitorTracing pk missing n")?.as_i128()?)
+        .map_err(|_| "TraitorTracing.encrypt_index: invalid n".to_string())?;
+    if n == 0 || n > 64 {
+        return Err("TraitorTracing.encrypt_index: n must be in 1..=64".to_string());
+    }
     if cutoff_i < 1 || cutoff_i > n + 1 {
         return Err(format!(
             "TraitorTracing.encrypt_index cutoff_i must be in 1..={}, got {cutoff_i}",
@@ -104,7 +112,16 @@ pub(super) fn tt_encrypt_index_inner(
         r_list.push(r_j);
     }
     for j in cutoff_i..=n {
-        let pk_pt = EdPoint::from_value(&user_pks[j - 1])?;
+        let pk_val = user_pks
+            .get(j - 1)
+            .ok_or("TraitorTracing.encrypt_index: user_pks index out of bounds")?;
+        if ec_curve_name(pk_val) != Some("Ristretto255")
+            || !ec_is_on_curve(pk_val)?
+            || ec_is_identity(pk_val)
+        {
+            return Err("TraitorTracing.encrypt_index: user public key must be valid non-identity Ristretto255 point".to_string());
+        }
+        let pk_pt = EdPoint::from_value(pk_val)?;
         all_pts.push(pk_pt.mul_scalar(&r_list[j - 1]));
     }
     // Normalize all c1_j and shared_j in a single Montgomery batch inversion.
@@ -164,22 +181,32 @@ pub(super) fn tt_decrypt_inner(sk: &Value, ct: &Value) -> Result<Value, String> 
     let Value::Map(cm) = ct else {
         return Err("TraitorTracing.decrypt expects ct map".to_string());
     };
-    let idx = sm.get("idx").ok_or("sk missing idx")?.as_i128()? as usize;
+    let Ok(idx) = usize::try_from(sm.get("idx").ok_or("sk missing idx")?.as_i128()?) else {
+        return Ok(Value::Unit);
+    };
     let x_idx = value_to_bigint(sm.get("sk").ok_or("sk missing scalar")?)?;
-    let n = cm.get("n").ok_or("ct missing n")?.as_i128()? as usize;
-    if idx < 1 || idx > n {
+    let Ok(n) = usize::try_from(cm.get("n").ok_or("ct missing n")?.as_i128()?) else {
+        return Ok(Value::Unit);
+    };
+    if n == 0 || n > 64 || idx < 1 || idx > n {
         return Ok(Value::Unit);
     }
     let Value::List(slots) = cm.get("slots").ok_or("ct missing slots")? else {
         return Ok(Value::Unit);
     };
+    if slots.len() != n {
+        return Ok(Value::Unit);
+    }
     let Some(Value::Map(slot)) = slots.get(idx - 1) else {
         return Ok(Value::Unit);
     };
     let Some(c1_j) = slot.get("c1") else {
         return Ok(Value::Unit);
     };
-    if !ec_is_on_curve(c1_j).unwrap_or(false) {
+    if ec_curve_name(c1_j) != Some("Ristretto255")
+        || !ec_is_on_curve(c1_j).unwrap_or(false)
+        || ec_is_identity(c1_j)
+    {
         return Ok(Value::Unit);
     }
     let Ok(wrapped) = slot.get("wrapped").ok_or("").and_then(|v| v.as_bytes().map_err(|_| "")) else {
@@ -245,9 +272,11 @@ pub(super) fn tt_trace_keys(
     let Value::Map(mm) = msk else {
         return Err("TraitorTracing.trace_keys expects msk map".to_string());
     };
-    let n = pm.get("n").ok_or("pk missing n")?.as_i128()? as usize;
-    let msk_n = mm.get("n").ok_or("msk missing n")?.as_i128()? as usize;
-    if n != msk_n || n == 0 {
+    let n = usize::try_from(pm.get("n").ok_or("pk missing n")?.as_i128()?)
+        .map_err(|_| "TraitorTracing.trace_keys: invalid n".to_string())?;
+    let msk_n = usize::try_from(mm.get("n").ok_or("msk missing n")?.as_i128()?)
+        .map_err(|_| "TraitorTracing.trace_keys: invalid msk n".to_string())?;
+    if n != msk_n || n == 0 || n > 64 {
         return Err("TraitorTracing.trace_keys: pk and msk user count mismatch".to_string());
     }
 

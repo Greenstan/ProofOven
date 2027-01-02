@@ -165,38 +165,75 @@ pub(super) fn exec_for_iter_init(vm: &mut VmState, iter_slot: u16, next_pc: usiz
         }
         other => {
             let val = other.into_value();
-            if dist::is_range_value(&val) {
-                let (start, end, inclusive, reversed) =
-                    match dist::range_bounds(&val) {
-                        Ok(b) => b,
-                        Err(e) => return Err(e),
-                    };
-                if reversed {
-                    let nonempty =
-                        if inclusive { start <= end } else { start < end };
-                    IterState::RangeValue {
-                        cur: if !nonempty {
-                            start
-                        } else if inclusive {
-                            end
-                        } else {
-                            end - 1
-                        },
-                        start,
-                        end,
-                        inclusive,
-                        reversed: true,
-                        done: !nonempty,
-                    }
-                } else {
+            if let Value::Range {
+                start,
+                end,
+                inclusive,
+                step,
+            } = val
+            {
+                if step == 0 {
                     IterState::RangeValue {
                         cur: start,
                         start,
                         end,
                         inclusive,
-                        reversed: false,
-                        done: false,
+                        step: 0,
+                        done: true,
                     }
+                } else if step < 0 {
+                    let nonempty = if inclusive { start <= end } else { start < end };
+                    let init = if !nonempty {
+                        start
+                    } else if inclusive {
+                        end
+                    } else {
+                        match end.checked_sub(1) {
+                            Some(v) => v,
+                            None => start,
+                        }
+                    };
+                    IterState::RangeValue {
+                        cur: init,
+                        start,
+                        end,
+                        inclusive,
+                        step,
+                        done: !nonempty || (!inclusive && end == i128::MIN),
+                    }
+                } else {
+                    let nonempty = if inclusive { start <= end } else { start < end };
+                    IterState::RangeValue {
+                        cur: start,
+                        start,
+                        end,
+                        inclusive,
+                        step,
+                        done: !nonempty,
+                    }
+                }
+            } else if dist::is_range_value(&val) {
+                let (start, end, inclusive, reversed) =
+                    match dist::range_bounds(&val) {
+                        Ok(b) => b,
+                        Err(e) => return Err(e),
+                    };
+                let step = if reversed { -1 } else { 1 };
+                let nonempty = if inclusive { start <= end } else { start < end };
+                let init = if !reversed || !nonempty {
+                    start
+                } else if inclusive {
+                    end
+                } else {
+                    end - 1
+                };
+                IterState::RangeValue {
+                    cur: init,
+                    start,
+                    end,
+                    inclusive,
+                    step,
+                    done: !nonempty,
                 }
             } else {
             let items = match val {
@@ -268,22 +305,21 @@ pub(super) fn exec_for_iter_next(vm: &mut VmState, iter_slot: u16, var_slot: u32
             start,
             end,
             inclusive,
-            reversed,
+            step,
             done,
         } => {
-            if *done {
+            if *done || *step == 0 {
                 None
-            } else if !*reversed {
+            } else if *step > 0 {
                 let ok = if *inclusive { *cur <= *end } else { *cur < *end };
                 if !ok {
                     *done = true;
                     None
                 } else {
                     let val = *cur;
-                    if let Some(next) = cur.checked_add(1) {
-                        *cur = next;
-                    } else {
-                        *done = true;
+                    match cur.checked_add(*step) {
+                        Some(next) => *cur = next,
+                        None => *done = true,
                     }
                     Some(VmVal::from_i128(val))
                 }
@@ -292,10 +328,9 @@ pub(super) fn exec_for_iter_next(vm: &mut VmState, iter_slot: u16, var_slot: u32
                 None
             } else {
                 let val = *cur;
-                if *cur == i128::MIN {
-                    *done = true;
-                } else {
-                    *cur -= 1;
+                match cur.checked_add(*step) {
+                    Some(next) => *cur = next,
+                    None => *done = true,
                 }
                 Some(VmVal::from_i128(val))
             }
@@ -372,9 +407,8 @@ pub(super) fn exec_make_range(vm: &mut VmState, inclusive: bool, next_pc: usize)
         Ok(n) => n,
         Err(e) => return Err(e),
     };
-    vm.stack.push(VmVal::Shared(Arc::new(dist::make_range_value(
-        s, e, inclusive,
-    ))));
+    let range_val = Value::new_range(s, e, inclusive, 1)?;
+    vm.stack.push(VmVal::Shared(Arc::new(range_val)));
     vm.pc = next_pc;
     Ok(())
 }
@@ -404,15 +438,15 @@ pub(super) fn exec_list_new_range_cap(vm: &mut VmState, slot: u32, iter_slot: u1
             start,
             end,
             inclusive,
-            reversed,
+            step,
             done,
         } => {
-            if *done {
+            if *done || *step == 0 {
                 0
-            } else if *reversed {
-                dist::range_len(*start, *cur, true)
+            } else if *step < 0 {
+                Value::range_len(*start, *cur, true, *step)
             } else {
-                dist::range_len(*cur, *end, *inclusive)
+                Value::range_len(*cur, *end, *inclusive, *step)
             }
         }
         _ => 0,

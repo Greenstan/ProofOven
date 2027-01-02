@@ -14,8 +14,37 @@ use num_bigint::BigInt;
 use num_bigint::Sign;
 use num_integer::Integer;
 use num_traits::One;
+use num_traits::Signed;
 use num_traits::Zero;
 use rand::RngCore;
+use std::collections::BTreeSet;
+
+/// Unbiased uniform rejection sampling in `[0, bound)`.
+pub(crate) fn sample_uniform_below<R: RngCore>(rng: &mut R, bound: &BigInt) -> Result<BigInt, String> {
+    if *bound <= BigInt::zero() {
+        return Err("sample_uniform_below requires positive bound".to_string());
+    }
+    if *bound == BigInt::one() {
+        return Ok(BigInt::zero());
+    }
+    let bits = bound.bits() as usize;
+    let byte_len = bits.div_ceil(8);
+    let top_bits = bits % 8;
+    let top_mask = if top_bits == 0 {
+        0xFFu8
+    } else {
+        (1u8 << top_bits) - 1
+    };
+    let mut buf = vec![0u8; byte_len];
+    loop {
+        rng.fill_bytes(&mut buf);
+        buf[0] &= top_mask;
+        let cand = BigInt::from_bytes_be(Sign::Plus, &buf);
+        if cand < *bound {
+            return Ok(cand);
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Prime Sampling & Goldreich-Levin Hard-Core Predicate Helpers
@@ -110,26 +139,37 @@ pub(super) fn call_pk(
 ) -> Option<Result<Value, String>> {
     let res = match name {
         "Shamir.split" => (|| {
-            if pos_args.len() < 3 {
+            if pos_args.len() < 3 || pos_args.len() > 4 {
                 return Err("Shamir.split(secret, t, n, p?) expects 3 or 4 args".to_string());
             }
             let secret = value_to_bigint(&pos_args[0])?;
-            let t = pos_args[1].as_i128()? as usize;
-            let n = pos_args[2].as_i128()? as usize;
-            if t == 0 || t > n {
+            let t_i = pos_args[1].as_i128()?;
+            let n_i = pos_args[2].as_i128()?;
+            if t_i <= 0 || n_i < t_i {
                 return Err("Shamir.split requires 1 <= t <= n".to_string());
+            }
+            let t = usize::try_from(t_i).map_err(|_| "Shamir.split t out of range".to_string())?;
+            let n = usize::try_from(n_i).map_err(|_| "Shamir.split n out of range".to_string())?;
+            if n > 10_000 {
+                return Err("Shamir.split requires n <= 10000".to_string());
             }
             let p = pos_args
                 .get(3)
                 .map(value_to_bigint)
                 .transpose()?
                 .unwrap_or_else(default_field_prime);
+            if p <= BigInt::from(2u32) || !is_prime_big(&p) {
+                return Err("Shamir.split requires prime modulus p > 2".to_string());
+            }
+            if BigInt::from(n) >= p {
+                return Err(format!(
+                    "Shamir.split requires n < p (got n={n}, p={p})"
+                ));
+            }
             let mut coeffs = Vec::with_capacity(t);
             coeffs.push(mod_norm(&secret, &p));
             for _ in 1..t {
-                let mut buf = [0u8; 32];
-                session.rng.fill_bytes(&mut buf);
-                coeffs.push(mod_norm(&BigInt::from_bytes_be(Sign::Plus, &buf), &p));
+                coeffs.push(sample_uniform_below(&mut session.rng, &p)?);
             }
             let mut shares = Vec::with_capacity(n);
             for i in 1..=n {
@@ -140,23 +180,37 @@ pub(super) fn call_pk(
             Ok(Value::List(shares))
         })(),
         "Shamir.reconstruct" => (|| {
-            if pos_args.is_empty() {
+            if pos_args.is_empty() || pos_args.len() > 2 {
                 return Err("Shamir.reconstruct(shares, p?) expects 1 or 2 args".to_string());
             }
             let xs = match &pos_args[0] {
                 Value::List(xs) => xs,
                 _ => return Err("Shamir.reconstruct shares must be a list".to_string()),
             };
+            if xs.is_empty() {
+                return Err("Shamir.reconstruct requires at least one share".to_string());
+            }
             let p = pos_args
                 .get(1)
                 .map(value_to_bigint)
                 .transpose()?
                 .unwrap_or_else(default_field_prime);
+            if p <= BigInt::from(2u32) || !is_prime_big(&p) {
+                return Err("Shamir.reconstruct requires prime modulus p > 2".to_string());
+            }
             let mut pts = Vec::with_capacity(xs.len());
+            let mut seen_x = BTreeSet::new();
             for item in xs {
                 match item {
                     Value::Tuple(t) | Value::List(t) if t.len() == 2 => {
-                        pts.push((value_to_bigint(&t[0])?, value_to_bigint(&t[1])?));
+                        let x = mod_norm(&value_to_bigint(&t[0])?, &p);
+                        if x.is_zero() {
+                            return Err("Shamir.reconstruct: share x-coordinate cannot be 0 mod p".to_string());
+                        }
+                        if !seen_x.insert(x.clone()) {
+                            return Err("Shamir.reconstruct: duplicate share x-coordinate".to_string());
+                        }
+                        pts.push((x, value_to_bigint(&t[1])?));
                     }
                     other => return Err(format!("invalid share: {other}")),
                 }
@@ -221,13 +275,28 @@ pub(super) fn call_pk(
             };
             let four = BigInt::from(4);
             let three = BigInt::from(3);
+            if p <= BigInt::from(2u32) || q <= BigInt::from(2u32) || p == q {
+                return Err("Rabin.invert requires distinct Blum primes p, q > 2".to_string());
+            }
+            if !is_prime_big(&p) || !is_prime_big(&q) {
+                return Err("Rabin.invert requires prime p and q".to_string());
+            }
             if mod_norm(&p, &four) != three || mod_norm(&q, &four) != three {
                 return Err("Rabin.invert requires Blum primes p == q == 3 (mod 4)".to_string());
+            }
+            let n = &p * &q;
+            if y.is_negative() || y >= n {
+                return Err("Rabin.invert: y must satisfy 0 <= y < p * q".to_string());
             }
             let exp_p = (&p + BigInt::one()) >> 2;
             let exp_q = (&q + BigInt::one()) >> 2;
             let rp = mod_pow_big(&y, &exp_p, &p)?;
             let rq = mod_pow_big(&y, &exp_q, &q)?;
+            if mod_norm(&(&rp * &rp), &p) != mod_norm(&y, &p)
+                || mod_norm(&(&rq * &rq), &q) != mod_norm(&y, &q)
+            {
+                return Err("Rabin.invert: input y is not a quadratic residue modulo p * q".to_string());
+            }
             let root = crt_big(&[(rp, p), (rq, q)])?;
             Ok(bigint_to_value(root))
         })(),
@@ -273,6 +342,12 @@ pub(super) fn call_pk(
                 }
                 _ => return Err("GoldwasserMicali.encrypt pk must be (n, x)".to_string()),
             };
+            if n < BigInt::from(15u32) || n.is_even() {
+                return Err("GoldwasserMicali.encrypt requires odd composite modulus n >= 15".to_string());
+            }
+            if x <= BigInt::one() || x >= n || !x.gcd(&n).is_one() {
+                return Err("GoldwasserMicali.encrypt requires 1 < x < n with gcd(x, n) == 1".to_string());
+            }
             let bit = match &pos_args[1] {
                 Value::Bool(b) => if *b { 1u8 } else { 0u8 },
                 other => {
@@ -297,6 +372,12 @@ pub(super) fn call_pk(
                 _ => return Err("GoldwasserMicali.decrypt sk must be (p, q)".to_string()),
             };
             let ct = value_to_bigint(&pos_args[1])?;
+            if p <= BigInt::from(2u32) || !is_prime_big(&p) {
+                return Err("GoldwasserMicali.decrypt requires prime p > 2".to_string());
+            }
+            if ct <= BigInt::zero() || !ct.gcd(&p).is_one() {
+                return Err("GoldwasserMicali.decrypt requires ciphertext coprime to p".to_string());
+            }
             let ep = (&p - BigInt::one()) >> 1;
             let legendre = mod_pow_big(&ct, &ep, &p)?;
             Ok(Value::Int(if legendre.is_one() { 0 } else { 1 }))
@@ -345,8 +426,14 @@ pub(super) fn call_pk(
                 }
                 _ => return Err("Paillier.encrypt pk must be (n, g)".to_string()),
             };
-            let m = mod_norm(&value_to_bigint(&pos_args[1])?, &n);
+            if n < BigInt::from(15u32) || n.is_even() {
+                return Err("Paillier.encrypt requires odd composite modulus n >= 15".to_string());
+            }
             let n2 = &n * &n;
+            if g <= BigInt::one() || g >= n2 || !g.gcd(&n2).is_one() {
+                return Err("Paillier.encrypt requires 1 < g < n^2 with gcd(g, n^2) == 1".to_string());
+            }
+            let m = mod_norm(&value_to_bigint(&pos_args[1])?, &n);
             let r = sample_coprime(&mut session.rng, &n);
             let gm = mod_pow_big(&g, &m, &n2)?;
             let rn = mod_pow_big(&r, &n, &n2)?;
@@ -366,7 +453,13 @@ pub(super) fn call_pk(
                 _ => return Err("Paillier.decrypt sk must be (n, lambda, mu)".to_string()),
             };
             let ct = value_to_bigint(&pos_args[1])?;
+            if n < BigInt::from(15u32) || n.is_even() || lambda <= BigInt::zero() || mu <= BigInt::zero() || !mu.gcd(&n).is_one() {
+                return Err("Paillier.decrypt requires valid (n, lambda, mu)".to_string());
+            }
             let n2 = &n * &n;
+            if ct <= BigInt::zero() || ct >= n2 || !ct.gcd(&n2).is_one() {
+                return Err("Paillier.decrypt requires ciphertext in (0, n^2) coprime to n^2".to_string());
+            }
             let u = mod_pow_big(&ct, &lambda, &n2)?;
             let l = (u - BigInt::one()) / &n;
             let m = mod_norm(&(l * mu), &n);

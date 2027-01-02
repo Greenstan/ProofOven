@@ -1241,7 +1241,25 @@ fn test_phase8_parity_frontier_modes() {
     for (idx, &(g_val, t_val)) in [
         (0i128, 1i128),
         (2, 0),
-        (3, 1),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            assert_3way_call(
+                &format!("vdf_eval_bad_{idx}"),
+                "VDF.eval",
+                &[Value::Int(g_val), Value::Int(t_val), n.clone()],
+                1,
+            )
+            .is_err(),
+            "VDF.eval({g_val}, {t_val}, N) must fail identically in all 3 modes"
+        );
+        checks += 1;
+    }
+
+    for (idx, &(g_val, t_val)) in [
+        (3i128, 1i128),
         (7, 15),
         (42, 64),
         (12345, 250),
@@ -1273,7 +1291,8 @@ fn test_phase8_parity_frontier_modes() {
             1,
         )
         .unwrap();
-        assert_eq!(ok, Value::Bool(true));
+        let expected_ok = g_val > 1 && t_val > 0;
+        assert_eq!(ok, Value::Bool(expected_ok));
         // Tampered proof & negative proof rejected identically
         let bad = assert_3way_call(
             &format!("vdf_ver_neg_{idx}"),

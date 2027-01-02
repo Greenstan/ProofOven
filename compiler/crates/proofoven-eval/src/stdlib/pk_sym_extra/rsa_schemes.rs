@@ -89,7 +89,7 @@ pub(super) fn rsa_oaep_decrypt_core(
         return None;
     }
     let c = BigInt::from_bytes_be(Sign::Plus, ct);
-    if c >= sk.n {
+    if c <= BigInt::from(0u32) || c >= sk.n {
         return None;
     }
     let m = sk.modpow_d(&c);
@@ -210,7 +210,7 @@ pub(super) fn rsa_pss_verify_core(
         return false;
     }
     let s = BigInt::from_bytes_be(Sign::Plus, sig);
-    if s >= pk.n {
+    if s <= BigInt::from(0u32) || s >= pk.n {
         return false;
     }
     let m = s.modpow(&pk.e, &pk.n);

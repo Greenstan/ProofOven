@@ -1,11 +1,11 @@
-use crate::stdlib::crypto::{ristretto_order, EdPoint};
+use crate::stdlib::crypto::{ec_is_identity, ec_is_on_curve, ristretto_order, EdPoint};
 use crate::stdlib::math::mod_norm;
 use crate::stdlib::{bigint_to_value, value_to_bigint};
 use crate::value::Value;
 use num_bigint::BigInt;
 use num_traits::Zero;
 use rand::RngCore;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use super::utils::sample_ristretto_scalar_nonzero;
@@ -18,7 +18,7 @@ const IPFE_BSGS_BOUND: i64 = 100_000;
 const IPFE_BSGS_STEP: i64 = 448; // 448^2 = 200,704 > 2 * 100,000 + 1
 
 struct BsgsTable {
-    baby: HashMap<[u8; 32], i64>,
+    baby: BTreeMap<[u8; 32], i64>,
     shift_pos: EdPoint, // +BOUND * G
     giant_neg: EdPoint, // -STEP * G
 }
@@ -35,7 +35,7 @@ fn ipfe_bsgs_table() -> &'static BsgsTable {
         }
         // Single Montgomery batch inversion for all 448 baby-step points.
         let encoded = EdPoint::batch_to_be_bytes(&pts);
-        let mut baby = HashMap::with_capacity(IPFE_BSGS_STEP as usize);
+        let mut baby = BTreeMap::new();
         for (j, arr) in encoded.into_iter().enumerate() {
             baby.insert(arr, j as i64);
         }
@@ -161,6 +161,12 @@ pub(super) fn ipfe_encrypt(pk: &Value, x_vec: &Value, rng: &mut impl RngCore) ->
     let Value::List(h_vals) = pm.get("h").ok_or("pk missing h")? else {
         return Err("invalid h vector in pk".to_string());
     };
+    if dim == 0 || h_vals.len() != dim {
+        return Err(format!(
+            "IPFE.encrypt pk.h length mismatch: expected {dim}, got {}",
+            h_vals.len()
+        ));
+    }
     let x = parse_int_vec(x_vec, dim, "IPFE.encrypt x_vec")?;
 
     let r = sample_ristretto_scalar_nonzero(rng);
@@ -168,6 +174,9 @@ pub(super) fn ipfe_encrypt(pk: &Value, x_vec: &Value, rng: &mut impl RngCore) ->
     let mut pts = Vec::with_capacity(dim + 1);
     pts.push(EdPoint::mul_base(&r));
     for i in 0..dim {
+        if !ec_is_on_curve(&h_vals[i])? || ec_is_identity(&h_vals[i]) {
+            return Err("IPFE.encrypt: pk.h entries must be valid non-identity Ristretto255 points".to_string());
+        }
         let h_i = EdPoint::from_value(&h_vals[i])?;
         let rh_i = h_i.mul_scalar(&r);
         let gx_i = g_pt.mul_public_scalar(&x[i]);
@@ -200,6 +209,9 @@ pub(super) fn ipfe_decrypt(sk_y: &Value, ct: &Value) -> Result<Value, String> {
     let y = parse_int_vec(sm.get("y").ok_or("sk_y missing y")?, dim, "sk_y.y")?;
     let sk_scalar = value_to_bigint(sm.get("sk_y").ok_or("sk_y missing sk_y")?)?;
     let ct0 = cm.get("ct0").ok_or("ct missing ct0")?;
+    if !ec_is_on_curve(ct0)? || ec_is_identity(ct0) {
+        return Err("IPFE.decrypt: ct0 must be a valid non-identity Ristretto255 point".to_string());
+    }
     let Value::List(cts) = cm.get("cts").ok_or("ct missing cts")? else {
         return Err("ct missing cts list".to_string());
     };
@@ -211,6 +223,9 @@ pub(super) fn ipfe_decrypt(sk_y: &Value, ct: &Value) -> Result<Value, String> {
     let mut num = EdPoint::ID;
     for i in 0..dim {
         if !y[i].is_zero() {
+            if !ec_is_on_curve(&cts[i])? {
+                return Err("IPFE.decrypt: ciphertext point is not on Ristretto255".to_string());
+            }
             let ct_pt = EdPoint::from_value(&cts[i])?;
             num = num.add(ct_pt.mul_public_scalar(&y[i]));
         }

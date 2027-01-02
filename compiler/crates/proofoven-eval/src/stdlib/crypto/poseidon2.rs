@@ -3,7 +3,6 @@ use crate::stdlib::value_to_bigint;
 use crate::stdlib::value_to_bytes_compact;
 use crate::value::Value;
 use num_bigint::BigInt;
-use num_bigint::Sign;
 use std::sync::OnceLock;
 
 // ---------------------------------------------------------------------------
@@ -83,7 +82,9 @@ fn poseidon2_rc() -> &'static Poseidon2RoundConstants {
             h.update(&idx.to_le_bytes());
             idx += 1;
             let out = h.finalize();
-            let raw = u64::from_le_bytes(out.as_bytes()[0..8].try_into().unwrap());
+            let mut raw_buf = [0u8; 8];
+            raw_buf.copy_from_slice(&out.as_bytes()[0..8]);
+            let raw = u64::from_le_bytes(raw_buf);
             raw % POSEIDON2_GOLDILOCKS_P
         };
         let mut ext_pre = [[0u64; POSEIDON2_T]; POSEIDON2_RF_HALF];
@@ -276,10 +277,30 @@ pub(super) fn poseidon2_sponge_hash(inputs: &[u64]) -> u64 {
     state[0]
 }
 
+fn push_bytes_framed(tag: u64, bs: &[u8], out: &mut Vec<u64>) {
+    out.push(tag);
+    out.push((bs.len() as u64) % POSEIDON2_GOLDILOCKS_P);
+    for chunk in bs.chunks(7) {
+        let mut acc = 0u64;
+        for &b in chunk {
+            acc = (acc << 8) | (b as u64);
+        }
+        out.push(acc % POSEIDON2_GOLDILOCKS_P);
+    }
+}
+
 fn value_to_goldilocks_elems(v: &Value, out: &mut Vec<u64>) -> Result<(), String> {
+    const TAG_INT: u64 = 1;
+    const TAG_BYTES: u64 = 2;
+    const TAG_STR: u64 = 3;
+    const TAG_BYTE: u64 = 4;
+    const TAG_SEQ: u64 = 6;
+    const TAG_OTHER: u64 = 7;
     let p_big = BigInt::from(POSEIDON2_GOLDILOCKS_P);
     match v {
         Value::List(xs) | Value::Tuple(xs) => {
+            out.push(TAG_SEQ);
+            out.push((xs.len() as u64) % POSEIDON2_GOLDILOCKS_P);
             for x in xs {
                 value_to_goldilocks_elems(x, out)?;
             }
@@ -287,50 +308,49 @@ fn value_to_goldilocks_elems(v: &Value, out: &mut Vec<u64>) -> Result<(), String
         }
         Value::Int(n) => {
             let m = mod_norm(&BigInt::from(*n), &p_big);
+            out.push(TAG_INT);
             out.push(m.magnitude().iter_u64_digits().next().unwrap_or(0));
             Ok(())
         }
         Value::Byte(b) => {
+            out.push(TAG_BYTE);
             out.push(*b as u64);
             Ok(())
         }
         Value::BigInt(b) | Value::ModInt { val: b, .. } => {
             let m = mod_norm(b, &p_big);
+            out.push(TAG_INT);
             out.push(m.magnitude().iter_u64_digits().next().unwrap_or(0));
             Ok(())
         }
         Value::Bytes(bs) => {
-            for chunk in bs.chunks(7) {
-                let mut acc = 0u64;
-                for &b in chunk {
-                    acc = (acc << 8) | (b as u64);
-                }
-                out.push(acc % POSEIDON2_GOLDILOCKS_P);
-            }
+            push_bytes_framed(TAG_BYTES, bs, out);
             Ok(())
         }
         Value::Str(s) => {
-            for chunk in s.as_bytes().chunks(7) {
-                let mut acc = 0u64;
-                for &b in chunk {
-                    acc = (acc << 8) | (b as u64);
-                }
-                out.push(acc % POSEIDON2_GOLDILOCKS_P);
-            }
+            push_bytes_framed(TAG_STR, s.as_bytes(), out);
             Ok(())
         }
         other => {
             let bs = value_to_bytes_compact(other)?;
-            let m = mod_norm(&BigInt::from_bytes_be(Sign::Plus, &bs), &p_big);
-            out.push(m.magnitude().iter_u64_digits().next().unwrap_or(0));
+            push_bytes_framed(TAG_OTHER, &bs, out);
             Ok(())
         }
     }
 }
 
 pub(super) fn poseidon2_parse_inputs(args: &[Value]) -> Result<Vec<u64>, String> {
+    let items: &[Value] = if args.len() == 1 {
+        if let Value::List(xs) = &args[0] {
+            xs.as_slice()
+        } else {
+            args
+        }
+    } else {
+        args
+    };
     let mut elems = Vec::new();
-    for a in args {
+    for a in items {
         value_to_goldilocks_elems(a, &mut elems)?;
     }
     Ok(elems)

@@ -63,7 +63,13 @@ impl EvalSession {
         if let Some(v) = self.resolve_dynamic_mod_ring(name) {
             return Some(v);
         }
-        stdlib::lookup_stdlib(name).cloned()
+        if let Some(v) = stdlib::lookup_stdlib(name).cloned() {
+            return Some(v);
+        }
+        if name == "declassify" {
+            return Some(Value::BuiltinFn("declassify".to_string()));
+        }
+        None
     }
 
     pub fn set_var(&mut self, name: String, value: Value) {

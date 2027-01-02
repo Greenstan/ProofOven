@@ -1,13 +1,13 @@
 use crate::eval::EvalSession;
 use crate::stdlib::{
-    default_field_prime, set_dedup, value_key_string, value_to_bigint, value_to_f64,
+    default_field_prime, value_key_string, value_to_bigint, value_to_f64,
 };
 use crate::value::Value;
 use num_bigint::{BigInt, Sign};
 use num_traits::Zero;
 use rand::Rng;
 use rand::RngCore;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum number of elements allowed when eagerly materializing a `Range` or domain collection.
 pub const MAX_RANGE_MATERIALIZE: usize = 1_000_000;
@@ -125,7 +125,7 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                 }
                 "ArrayDomain" => {
                     let elem = m.get("elem").ok_or("ArrayDomain missing elem")?.clone();
-                    let len_raw = m.get("len").and_then(|v| v.as_i128().ok()).unwrap_or(0);
+                    let len_raw = m.get("len").ok_or("ArrayDomain missing len")?.as_i128()?;
                     let len = checked_domain_len(len_raw, "ArrayDomain")?;
                     // Byte[n] produces Bytes(n) directly (matching Hex(...) and AES)
                     if let Value::Map(em) = &elem {
@@ -143,26 +143,37 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                 }
                 "SetDomain" => {
                     let elem = m.get("elem").ok_or("SetDomain missing elem")?.clone();
-                    let k_raw = m.get("count").and_then(|v| v.as_i128().ok()).unwrap_or(4);
+                    let k_raw = match m.get("count") {
+                        Some(v) => v.as_i128()?,
+                        None => 4,
+                    };
                     let k = checked_domain_len(k_raw, "SetDomain")?;
                     let max_attempts = k
                         .checked_mul(16)
                         .and_then(|v| v.checked_add(32))
                         .ok_or("SetDomain attempt budget overflow")?;
                     let mut out = Vec::with_capacity(k);
+                    let mut seen = BTreeSet::new();
                     let mut attempts = 0usize;
                     while out.len() < k && attempts < max_attempts {
+                        session.tick().map_err(|e| e.into_error_string())?;
                         attempts += 1;
                         let candidate = sample_from_value(&elem, session)?;
-                        if !out.iter().any(|x| crate::stdlib::values_equal(x, &candidate)) {
+                        if seen.insert(value_key_string(&candidate)) {
                             out.push(candidate);
                         }
                     }
-                    Ok(Value::Set(set_dedup(out)))
+                    Ok(Value::Set(out))
                 }
                 "GFField" => {
-                    let deg = m.get("deg").and_then(|v| v.as_i128().ok()).unwrap_or(8) as u8;
-                    let poly = m.get("poly").and_then(|v| v.as_i128().ok()).unwrap_or(0x11b) as u64;
+                    let deg_i = m.get("deg").ok_or("GFField missing deg")?.as_i128()?;
+                    if !(1..=64).contains(&deg_i) {
+                        return Err(format!(
+                            "GFField deg out of range: {deg_i} (must be in 1..=64)"
+                        ));
+                    }
+                    let deg = deg_i as u8;
+                    let poly = m.get("poly").ok_or("GFField missing poly")?.as_i128()? as u64;
                     let mask = crate::stdlib::math::gf_mask(deg);
                     let val = session.rng.next_u64() & mask;
                     Ok(Value::GfElem { val, deg, poly })
@@ -184,29 +195,44 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                             sample_from_value(inner, session)
                         }
                         "bernoulli" => {
-                            let p = m.get("p").and_then(|v| value_to_f64(v).ok()).unwrap_or(0.5);
-                            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
-                                return Err(format!("bernoulli(p) requires 0 <= p <= 1, got {p}"));
-                            }
-                            let u: f64 = session.rng.r#gen();
-                            Ok(Value::Bool(u < p))
+                            let p_v = m.get("p").ok_or("bernoulli dist missing p")?;
+                            let p = validate_prob(value_to_f64(p_v)?, "bernoulli(p)")?;
+                            Ok(Value::Bool(session.rng.r#gen::<f64>() < p))
+                        }
+                        "binomial" => {
+                            let n_raw = m.get("n").ok_or("binomial dist missing n")?.as_i128()?;
+                            let p = validate_prob(
+                                value_to_f64(m.get("p").ok_or("binomial dist missing p")?)?,
+                                "binomial(n, p)",
+                            )?;
+                            Ok(Value::Int(sample_binomial(n_raw, p, session)?))
+                        }
+                        "geometric" => {
+                            let p = value_to_f64(m.get("p").ok_or("geometric dist missing p")?)?;
+                            Ok(Value::Int(sample_geometric(p, session)?))
+                        }
+                        "discrete" => {
+                            let w_val = m.get("weights").ok_or("discrete dist missing weights")?;
+                            Ok(Value::Int(sample_discrete_weights(w_val, session)?))
                         }
                         "cbd" => {
-                            let eta_i = m.get("eta").and_then(|v| v.as_i128().ok()).unwrap_or(2);
+                            let eta_i = m.get("eta").ok_or("cbd dist missing eta")?.as_i128()?;
                             if !(0..=10_000).contains(&eta_i) {
                                 return Err(format!("cbd(eta) requires 0 <= eta <= 10000, got {eta_i}"));
                             }
                             Ok(Value::Int(sample_cbd(eta_i as usize, session)))
                         }
                         "discrete_gauss" => {
-                            let sigma = m.get("sigma").and_then(|v| value_to_f64(v).ok()).unwrap_or(1.0);
+                            let s_v = m.get("sigma").ok_or("discrete_gauss dist missing sigma")?;
+                            let sigma = value_to_f64(s_v)?;
                             if !sigma.is_finite() || sigma <= 0.0 {
                                 return Err(format!("discrete_gauss(sigma) requires sigma > 0, got {sigma}"));
                             }
-                            Ok(Value::Int(sample_discrete_gauss(sigma, session)))
+                            Ok(sample_discrete_gauss(sigma, session))
                         }
                         "laplace" => {
-                            let b = m.get("b").and_then(|v| value_to_f64(v).ok()).unwrap_or(1.0);
+                            let b_v = m.get("b").ok_or("laplace dist missing b")?;
+                            let b = value_to_f64(b_v)?;
                             if !b.is_finite() || b <= 0.0 {
                                 return Err(format!("laplace(b) requires scale > 0, got {b}"));
                             }
@@ -217,6 +243,36 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                 }
                 _ => Err(format!("cannot sample from map type '{tag}'")),
             }
+        }
+        Value::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        } => {
+            if *step == 0 {
+                return Err("cannot sample uniformly from empty range".to_string());
+            }
+            let len = Value::range_len(*start, *end, *inclusive, *step);
+            if len == 0 {
+                return Err("cannot sample uniformly from empty range".to_string());
+            }
+            if *inclusive && *step == 1 && *start == i128::MIN && *end == i128::MAX {
+                let hi = session.rng.next_u64() as u128;
+                let lo = session.rng.next_u64() as u128;
+                return Ok(Value::Int(((hi << 64) | lo) as i128));
+            }
+            let idx = sample_u128_below(len, session);
+            let offset = idx
+                .checked_mul(step.unsigned_abs())
+                .ok_or_else(|| "range sample offset overflow".to_string())?;
+            let val = if *step > 0 {
+                (*start as u128).wrapping_add(offset) as i128
+            } else {
+                let top = if *inclusive { *end } else { end.checked_sub(1).ok_or("range sample underflow")? };
+                (top as u128).wrapping_sub(offset) as i128
+            };
+            Ok(Value::Int(val))
         }
         Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => {
             if xs.is_empty() {
@@ -298,11 +354,91 @@ fn sample_cbd(eta: usize, session: &mut EvalSession) -> i128 {
     a - b
 }
 
-fn sample_discrete_gauss(sigma: f64, session: &mut EvalSession) -> i128 {
-    let u1: f64 = (session.rng.r#gen::<f64>()).max(1e-12);
-    let u2: f64 = session.rng.r#gen::<f64>();
-    let z = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
-    (z * sigma).round() as i128
+fn validate_prob(p: f64, ctx: &str) -> Result<f64, String> {
+    if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+        return Err(format!("{ctx} requires 0 <= p <= 1, got {p}"));
+    }
+    Ok(p)
+}
+
+fn sample_binomial(n_raw: i128, p: f64, session: &mut EvalSession) -> Result<i128, String> {
+    if n_raw < 0 || n_raw > MAX_RANGE_MATERIALIZE as i128 {
+        return Err(format!(
+            "binomial(n, p) requires 0 <= n <= {MAX_RANGE_MATERIALIZE}, got {n_raw}"
+        ));
+    }
+    let p = validate_prob(p, "binomial(n, p)")?;
+    let mut successes = 0i128;
+    for _ in 0..(n_raw as usize) {
+        session.tick().map_err(|e| e.into_error_string())?;
+        if session.rng.r#gen::<f64>() < p {
+            successes += 1;
+        }
+    }
+    Ok(successes)
+}
+
+fn sample_geometric(p: f64, session: &mut EvalSession) -> Result<i128, String> {
+    if !p.is_finite() || p <= 0.0 || p > 1.0 {
+        return Err(format!("geometric(p) requires 0 < p <= 1, got {p}"));
+    }
+    if p == 1.0 {
+        return Ok(1);
+    }
+    let u: f64 = (1.0 - session.rng.r#gen::<f64>()).max(f64::MIN_POSITIVE);
+    let k = (u.ln() / (-p).ln_1p()).floor() + 1.0;
+    Ok(k.max(1.0) as i128)
+}
+
+fn sample_discrete_weights(weights_val: &Value, session: &mut EvalSession) -> Result<i128, String> {
+    let items = match weights_val {
+        Value::List(xs) | Value::Tuple(xs) => xs,
+        other => {
+            return Err(format!(
+                "discrete(weights) expects a List/Tuple of weights, got {}",
+                other.type_name()
+            ));
+        }
+    };
+    if items.is_empty() {
+        return Err("discrete(weights) requires at least one weight".to_string());
+    }
+    let mut weights = Vec::with_capacity(items.len());
+    let mut total = 0.0f64;
+    for (i, item) in items.iter().enumerate() {
+        let w = value_to_f64(item)?;
+        if !w.is_finite() || w < 0.0 {
+            return Err(format!(
+                "discrete(weights) weight[{i}] must be finite and non-negative, got {w}"
+            ));
+        }
+        weights.push(w);
+        total += w;
+    }
+    if !total.is_finite() || total <= 0.0 {
+        return Err("discrete(weights) requires strictly positive finite total weight".to_string());
+    }
+    let mut target = session.rng.r#gen::<f64>() * total;
+    for (i, w) in weights.iter().enumerate() {
+        if *w > 0.0 {
+            if target < *w {
+                return Ok(i as i128);
+            }
+            target -= *w;
+        }
+    }
+    let last_pos = weights.iter().rposition(|&w| w > 0.0).unwrap_or(0);
+    Ok(last_pos as i128)
+}
+
+fn sample_discrete_gauss(sigma: f64, session: &mut EvalSession) -> Value {
+    // Exact discrete Gaussian D_{Z, sigma}(x) proportional to exp(-x^2 / (2 * sigma^2)).
+    let sample = proofoven_lattice::sample_discrete_gaussian_z(
+        0.0,
+        sigma,
+        &mut || session.rng.next_u64(),
+    );
+    crate::stdlib::bigint_to_value(sample)
 }
 
 fn sample_laplace(b: f64, session: &mut EvalSession) -> f64 {
@@ -359,7 +495,11 @@ pub fn range_to_vec(v: &Value) -> Result<Vec<Value>, String> {
             }
         }
     } else {
-        let mut cur = if inc { end } else { end - 1 };
+        let mut cur = if inc {
+            end
+        } else {
+            end.checked_sub(1).ok_or("range underflow")?
+        };
         for _ in 0..count_usize {
             out.push(Value::Int(cur));
             if let Some(prev) = cur.checked_sub(1) {
@@ -372,7 +512,14 @@ pub fn range_to_vec(v: &Value) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-fn empirical_probs(v: &Value) -> Result<BTreeMap<String, f64>, String> {
+fn display_sample_key(v: &Value) -> String {
+    match v {
+        Value::Str(s) => s.clone(),
+        other => other.to_display_string(),
+    }
+}
+
+fn empirical_probs(v: &Value, use_display_keys: bool) -> Result<BTreeMap<String, f64>, String> {
     match v {
         Value::Map(m) => {
             let mut out = BTreeMap::new();
@@ -382,10 +529,24 @@ fn empirical_probs(v: &Value) -> Result<BTreeMap<String, f64>, String> {
                     continue;
                 }
                 let p = value_to_f64(val)?;
+                if !p.is_finite() || p < 0.0 {
+                    return Err(format!(
+                        "distribution probability/weight for `{k}` must be finite and non-negative, got {p}"
+                    ));
+                }
                 out.insert(k.clone(), p);
                 sum += p;
             }
-            if sum > 0.0 && (sum - 1.0).abs() > 1e-6 {
+            if out.is_empty() {
+                return Err("distribution probability map must not be empty".to_string());
+            }
+            if !sum.is_finite() || sum <= 0.0 {
+                return Err(
+                    "distribution probabilities/weights must have strictly positive finite sum"
+                        .to_string(),
+                );
+            }
+            if (sum - 1.0).abs() > 1e-6 {
                 for p in out.values_mut() {
                     *p /= sum;
                 }
@@ -398,7 +559,12 @@ fn empirical_probs(v: &Value) -> Result<BTreeMap<String, f64>, String> {
             }
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             for x in xs {
-                *counts.entry(value_key_string(x)).or_insert(0) += 1;
+                let k = if use_display_keys {
+                    display_sample_key(x)
+                } else {
+                    value_key_string(x)
+                };
+                *counts.entry(k).or_insert(0) += 1;
             }
             let n = xs.len() as f64;
             Ok(counts
@@ -493,7 +659,7 @@ pub fn statistical_interval(v: &Value) -> Option<StatisticalInterval> {
 
 /// Wilson score interval for a binomial proportion at `confidence` (default 95%).
 pub fn wilson_interval(successes: usize, trials: usize, confidence: f64) -> (f64, f64) {
-    if trials == 0 {
+    if trials == 0 || !confidence.is_finite() {
         return (0.0, 1.0);
     }
     // Normal quantile z for common confidence levels via Acklam approximation.
@@ -565,9 +731,9 @@ pub fn normal_quantile(q: f64) -> f64 {
     }
 }
 
-fn sample_list_len(v: &Value) -> Option<usize> {
+fn as_sample_slice(v: &Value) -> Option<&[Value]> {
     match v {
-        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => Some(xs.len()),
+        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => Some(xs.as_slice()),
         _ => None,
     }
 }
@@ -649,12 +815,29 @@ pub fn call(
             Ok(Value::Map(m))
         })(),
         "bernoulli" => (|| {
-            let p = value_to_f64(pos_args.first().ok_or("bernoulli(p) expects 1 arg")?)?;
-            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
-                return Err(format!("bernoulli(p) requires 0 <= p <= 1, got {p}"));
+            let p = validate_prob(
+                value_to_f64(pos_args.first().ok_or("bernoulli(p) expects 1 arg")?)?,
+                "bernoulli(p)",
+            )?;
+            Ok(Value::Bool(session.rng.r#gen::<f64>() < p))
+        })(),
+        "binomial" => (|| {
+            if pos_args.len() != 2 {
+                return Err("binomial(n, p) expects 2 arguments".to_string());
             }
-            let u: f64 = session.rng.r#gen();
-            Ok(Value::Bool(u < p))
+            let n = pos_args[0].as_i128()?;
+            let p = value_to_f64(&pos_args[1])?;
+            Ok(Value::Int(sample_binomial(n, p, session)?))
+        })(),
+        "geometric" => (|| {
+            let p = value_to_f64(pos_args.first().ok_or("geometric(p) expects 1 arg")?)?;
+            Ok(Value::Int(sample_geometric(p, session)?))
+        })(),
+        "discrete" => (|| {
+            let w = pos_args
+                .first()
+                .ok_or("discrete(weights) expects 1 arg")?;
+            Ok(Value::Int(sample_discrete_weights(w, session)?))
         })(),
         "cbd" => (|| {
             let eta_i = pos_args.first().ok_or("cbd(eta) expects 1 arg")?.as_i128()?;
@@ -668,7 +851,7 @@ pub fn call(
             if !sigma.is_finite() || sigma <= 0.0 {
                 return Err(format!("discrete_gauss(sigma) requires sigma > 0, got {sigma}"));
             }
-            Ok(Value::Int(sample_discrete_gauss(sigma, session)))
+            Ok(sample_discrete_gauss(sigma, session))
         })(),
         "laplace" => (|| {
             let b = value_to_f64(pos_args.first().ok_or("laplace(b) expects 1 arg")?)?;
@@ -685,7 +868,12 @@ pub fn call(
                 Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => xs.clone(),
                 _ => return Err("choose first arg must be a collection".to_string()),
             };
-            let k = pos_args[1].as_i128()? as usize;
+            let k_raw = pos_args[1].as_i128()?;
+            if k_raw < 0 {
+                return Err(format!("choose: k must be non-negative, got {k_raw}"));
+            }
+            let k = usize::try_from(k_raw)
+                .map_err(|_| format!("choose: k={k_raw} out of range"))?;
             if k > items.len() {
                 return Err(format!("choose: k={k} exceeds collection length {}", items.len()));
             }
@@ -726,8 +914,11 @@ pub fn call(
                     }
                 }
             }
-            let p1 = empirical_probs(&pos_args[0])?;
-            let p2 = empirical_probs(&pos_args[1])?;
+            let s1_opt = as_sample_slice(&pos_args[0]);
+            let s2_opt = as_sample_slice(&pos_args[1]);
+            let use_display_keys = s1_opt.is_none() || s2_opt.is_none();
+            let p1 = empirical_probs(&pos_args[0], use_display_keys)?;
+            let p2 = empirical_probs(&pos_args[1], use_display_keys)?;
             let mut keys: Vec<String> = p1.keys().chain(p2.keys()).cloned().collect();
             keys.sort();
             keys.dedup();
@@ -737,26 +928,11 @@ pub fn call(
                 .sum();
             let estimate = 0.5 * sum_abs;
             // Probability maps are exact distributions -> exact TV distance.
-            let lists = match (
-                sample_list_len(&pos_args[0]),
-                sample_list_len(&pos_args[1]),
-            ) {
-                (Some(n1), Some(n2)) => {
-                    let s1 = match &pos_args[0] {
-                        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => xs,
-                        _ => unreachable!(),
-                    };
-                    let s2 = match &pos_args[1] {
-                        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => xs,
-                        _ => unreachable!(),
-                    };
-                    Some((s1, s2, n1, n2))
-                }
-                _ => None,
-            };
-            if let Some((s1, s2, n1, n2)) = lists {
+            if let (Some(s1), Some(s2)) = (s1_opt, s2_opt) {
+                let (n1, n2) = (s1.len(), s2.len());
                 let (lower, upper) = bootstrap_tvd_interval(s1, s2, estimate, confidence);
-                let sufficient = n1 >= 30 && n2 >= 30 && (upper - lower) < confidence.max(0.5);
+                let max_ci_width = (1.0 - confidence).max(0.10);
+                let sufficient = n1 >= 30 && n2 >= 30 && (upper - lower) <= max_ci_width;
                 let msg = format!(
                     "bootstrap {:.0}% CI for TVD from n1={n1}, n2={n2} samples [{lower:.4}, {upper:.4}]",
                     confidence * 100.0
@@ -777,7 +953,7 @@ pub fn call(
             Ok(Value::Float(estimate))
         })(),
         "shannon_entropy" | "entropy" => (|| {
-            let p = empirical_probs(pos_args.first().ok_or("entropy expects 1 arg")?)?;
+            let p = empirical_probs(pos_args.first().ok_or("entropy expects 1 arg")?, false)?;
             let h: f64 = p
                 .values()
                 .filter(|x| **x > 0.0)
@@ -786,7 +962,7 @@ pub fn call(
             Ok(Value::Float(h))
         })(),
         "min_entropy" => (|| {
-            let p = empirical_probs(pos_args.first().ok_or("min_entropy expects 1 arg")?)?;
+            let p = empirical_probs(pos_args.first().ok_or("min_entropy expects 1 arg")?, false)?;
             let max_p = p.values().copied().fold(0.0f64, f64::max);
             if max_p <= 0.0 {
                 return Err("min_entropy undefined for empty distribution".to_string());

@@ -8,12 +8,17 @@ scheme Shamir:
   fn split(secret: Int, t: Int, n: Int, p: Int) -> List:
       if t < 1 or t > n:
         __l0_fail("Shamir.split requires 1 <= t <= n")
+      if n > 10000:
+        __l0_fail("Shamir.split requires n <= 10000")
+      if p <= 2 or not is_prime(p):
+        __l0_fail("Shamir.split requires prime modulus p > 2")
+      if n >= p:
+        __l0_fail("Shamir.split requires n < p")
       s_norm = secret % p
       coeffs = [s_norm]
       j = 1
       while j < t @ expected_iters(t):
-        rbuf = __l0_rand_bytes(32)
-        c = from_bytes_be(rbuf) % p
+        c = __l0_rand_below(p)
         coeffs = push(coeffs, c)
         j = j + 1
       shares = []
@@ -25,8 +30,25 @@ scheme Shamir:
       return shares
 
   fn reconstruct(shares: List, p: Int) -> Int:
-      if len(shares) == 0:
+      if not __l0_is_list(shares) or len(shares) == 0:
         __l0_fail("Shamir.reconstruct requires at least one share")
+      if p <= 2 or not is_prime(p):
+        __l0_fail("Shamir.reconstruct requires prime modulus p > 2")
+      seen = __l0_empty_map()
+      i = 0
+      n = len(shares)
+      while i < n @ expected_iters(n):
+        sh = shares[i]
+        if (not __l0_is_tuple(sh) and not __l0_is_list(sh)) or len(sh) != 2:
+          __l0_fail("invalid share")
+        x = sh[0] % p
+        if x == 0:
+          __l0_fail("Shamir.reconstruct: share x-coordinate cannot be 0 mod p")
+        xk = str(x)
+        if __l0_has_key(seen, xk):
+          __l0_fail("Shamir.reconstruct: duplicate share x-coordinate")
+        seen = __l0_map_set(seen, xk, true)
+        i = i + 1
       return lagrange_interp(shares, 0, p)
 
 // Compatibility aliases: old free functions delegate to the scheme methods.

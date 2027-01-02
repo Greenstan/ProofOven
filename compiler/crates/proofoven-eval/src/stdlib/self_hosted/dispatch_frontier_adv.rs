@@ -2,6 +2,8 @@ use crate::eval::EvalSession;
 use crate::stdlib::crypto;
 use crate::stdlib::{bigint_to_value, value_to_bigint, value_to_bytes_compact};
 use crate::value::Value;
+use num_bigint::Sign;
+use std::collections::BTreeSet;
 
 use super::registry::MOD_FRONTIER_ADV;
 use super::runtime::invoke_self_hosted_fn;
@@ -34,6 +36,16 @@ pub(super) fn call(
             if pos_args.len() != 1 {
                 return Err("FROST.nonce_commit(share) expects 1 argument".to_string());
             }
+            if let Value::Map(sm) = &pos_args[0] {
+                if let Some(id_val) = sm.get("id") {
+                    let id = id_val.as_i128()?;
+                    if id < 1 || id > u64::MAX as i128 {
+                        return Err(format!(
+                            "FROST.nonce_commit: signer id must be in 1..=u64::MAX, got {id}"
+                        ));
+                    }
+                }
+            }
             invoke_self_hosted_fn(
                 MOD_FRONTIER_ADV,
                 "frost_nonce_commit",
@@ -55,6 +67,11 @@ pub(super) fn call(
                 return Err("FROST.sign_share expects nonces map".to_string());
             };
             let id = sm.get("id").ok_or("share missing id")?.as_i128()?;
+            if id < 1 || id > u64::MAX as i128 {
+                return Err(format!(
+                    "FROST.sign_share: signer id must be in 1..=u64::MAX, got {id}"
+                ));
+            }
             let n_id = nm.get("id").ok_or("nonces missing id")?.as_i128()?;
             if id != n_id {
                 return Err("FROST.sign_share: share id and nonces id mismatch".to_string());
@@ -63,6 +80,15 @@ pub(super) fn call(
                 sm.get("secret").ok_or("share missing secret")?,
             )?);
             let group_pk = sm.get("group_pk").ok_or("share missing group_pk")?.clone();
+            if crypto::ec_curve_name(&group_pk) != Some("Ristretto255")
+                || !crypto::ec_is_on_curve(&group_pk)?
+                || crypto::ec_is_identity(&group_pk)
+            {
+                return Err(
+                    "FROST.sign_share: group_pk must be a valid non-identity Ristretto255 point"
+                        .to_string(),
+                );
+            }
             let d_i = bigint_to_value(value_to_bigint(nm.get("d").ok_or("nonces missing d")?)?);
             let e_i = bigint_to_value(value_to_bigint(nm.get("e").ok_or("nonces missing e")?)?);
             let raw_comms = match &pos_args[2] {
@@ -75,19 +101,33 @@ pub(super) fn call(
                 _ => return Err("FROST all_comms must be a list of commitments".to_string()),
             };
             let mut unpacked_comms = Vec::with_capacity(raw_comms.len());
+            let mut seen_cids = BTreeSet::new();
             for item in raw_comms {
                 let Value::Map(cm) = item else {
                     return Err("each FROST commitment must be a map".to_string());
                 };
                 let cid = cm.get("id").ok_or("comm missing id")?.as_i128()?;
+                if cid < 1 || cid > u64::MAX as i128 {
+                    return Err(format!(
+                        "FROST commitment: signer id must be in 1..=u64::MAX, got {cid}"
+                    ));
+                }
+                if !seen_cids.insert(cid) {
+                    return Err(format!("duplicate participant id {cid} in FROST commitments"));
+                }
                 let big_d = cm.get("D").ok_or("comm missing D")?;
                 let big_e = cm.get("E").ok_or("comm missing E")?;
-                if !crypto::is_ec_point(big_d)
-                    || !crypto::is_ec_point(big_e)
+                if crypto::ec_curve_name(big_d) != Some("Ristretto255")
+                    || crypto::ec_curve_name(big_e) != Some("Ristretto255")
                     || !crypto::ec_is_on_curve(big_d).unwrap_or(false)
                     || !crypto::ec_is_on_curve(big_e).unwrap_or(false)
+                    || crypto::ec_is_identity(big_d)
+                    || crypto::ec_is_identity(big_e)
                 {
-                    return Err("FROST commitment point is not on Ristretto255".to_string());
+                    return Err(
+                        "FROST commitment point must be a valid non-identity Ristretto255 point"
+                            .to_string(),
+                    );
                 }
                 let d_bytes = crypto::ec_point_to_bytes(big_d)?;
                 let e_bytes = crypto::ec_point_to_bytes(big_e)?;
@@ -131,19 +171,33 @@ pub(super) fn call(
                 _ => return Err("FROST all_comms must be a list of commitments".to_string()),
             };
             let mut unpacked_comms = Vec::with_capacity(raw_comms.len());
+            let mut comm_ids = BTreeSet::new();
             for item in raw_comms {
                 let Value::Map(cm) = item else {
                     return Err("each FROST commitment must be a map".to_string());
                 };
                 let cid = cm.get("id").ok_or("comm missing id")?.as_i128()?;
+                if cid < 1 || cid > u64::MAX as i128 {
+                    return Err(format!(
+                        "FROST commitment: signer id must be in 1..=u64::MAX, got {cid}"
+                    ));
+                }
+                if !comm_ids.insert(cid) {
+                    return Err(format!("duplicate participant id {cid} in FROST commitments"));
+                }
                 let big_d = cm.get("D").ok_or("comm missing D")?;
                 let big_e = cm.get("E").ok_or("comm missing E")?;
-                if !crypto::is_ec_point(big_d)
-                    || !crypto::is_ec_point(big_e)
+                if crypto::ec_curve_name(big_d) != Some("Ristretto255")
+                    || crypto::ec_curve_name(big_e) != Some("Ristretto255")
                     || !crypto::ec_is_on_curve(big_d).unwrap_or(false)
                     || !crypto::ec_is_on_curve(big_e).unwrap_or(false)
+                    || crypto::ec_is_identity(big_d)
+                    || crypto::ec_is_identity(big_e)
                 {
-                    return Err("FROST commitment point is not on Ristretto255".to_string());
+                    return Err(
+                        "FROST commitment point must be a valid non-identity Ristretto255 point"
+                            .to_string(),
+                    );
                 }
                 let d_bytes = crypto::ec_point_to_bytes(big_d)?;
                 let e_bytes = crypto::ec_point_to_bytes(big_e)?;
@@ -155,19 +209,68 @@ pub(super) fn call(
                     Value::Bytes(e_bytes),
                 ]));
             }
-            let zs_list = match &pos_args[1] {
-                Value::List(xs) | Value::Tuple(xs) => Value::List(xs.clone()),
+            let raw_zs = match &pos_args[1] {
+                Value::List(xs) | Value::Tuple(xs) => xs,
                 _ => {
                     return Err("FROST.aggregate expects a list of partial signatures".to_string());
                 }
             };
+            if raw_zs.len() != unpacked_comms.len() {
+                return Err(format!(
+                    "FROST.aggregate: partial signature count {} != commitment count {}",
+                    raw_zs.len(),
+                    unpacked_comms.len()
+                ));
+            }
+            let l = crypto::ristretto_order();
+            let mut seen_z_ids = BTreeSet::new();
+            for item in raw_zs {
+                let z_i = match item {
+                    Value::Map(m) => {
+                        if let Some(id_val) = m.get("id") {
+                            let pid = id_val.as_i128()?;
+                            if pid < 1 || pid > u64::MAX as i128 {
+                                return Err(format!(
+                                    "FROST.aggregate: signer id must be in 1..=u64::MAX, got {pid}"
+                                ));
+                            }
+                            if !comm_ids.contains(&pid) {
+                                return Err(format!(
+                                    "FROST.aggregate: partial signature id {pid} not present in all_comms"
+                                ));
+                            }
+                            if !seen_z_ids.insert(pid) {
+                                return Err(format!(
+                                    "FROST.aggregate: duplicate partial signature id {pid}"
+                                ));
+                            }
+                        }
+                        value_to_bigint(m.get("z_i").ok_or("partial sig missing z_i")?)?
+                    }
+                    other => value_to_bigint(other)?,
+                };
+                if z_i.sign() == Sign::Minus || z_i >= l {
+                    return Err("FROST.aggregate: non-canonical partial signature z_i".to_string());
+                }
+            }
+            let zs_list = Value::List(raw_zs.clone());
             let msg = Value::Bytes(value_to_bytes_compact(&pos_args[2])?);
-            invoke_self_hosted_fn(
+            let res = invoke_self_hosted_fn(
                 MOD_FRONTIER_ADV,
                 "frost_aggregate_unpacked",
                 vec![Value::List(unpacked_comms), zs_list, msg],
                 session,
-            )
+            )?;
+            if let Value::Tuple(ref parts) = res {
+                if let Some(r_pt) = parts.first() {
+                    if crypto::ec_is_identity(r_pt) {
+                        return Err(
+                            "FROST.aggregate: group commitment R must not be identity".to_string(),
+                        );
+                    }
+                }
+            }
+            Ok(res)
         })(),
         "FROST.verify" => (|| {
             if pos_args.len() != 3 {
@@ -275,6 +378,20 @@ pub(super) fn call(
         "ABE.decrypt" => (|| {
             if pos_args.len() != 2 {
                 return Err("ABE.decrypt(sk, ct) expects 2 arguments".to_string());
+            }
+            if let Value::Map(cm) = &pos_args[1] {
+                if let (Some(thr_v), Some(Value::List(ps))) =
+                    (cm.get("threshold"), cm.get("policy_shares"))
+                {
+                    if let Ok(thr_i) = thr_v.as_i128() {
+                        let Ok(thr) = usize::try_from(thr_i) else {
+                            return Ok(Value::Unit);
+                        };
+                        if thr == 0 || thr > ps.len() || thr > 4096 {
+                            return Ok(Value::Unit);
+                        }
+                    }
+                }
             }
             invoke_self_hosted_fn(
                 MOD_FRONTIER_ADV,

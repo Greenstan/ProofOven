@@ -1,4 +1,4 @@
-use crate::stdlib::crypto::{ec_is_on_curve, ec_point_to_bytes, hmac_sha256_bytes, EdPoint};
+use crate::stdlib::crypto::{ec_curve_name, ec_is_identity, ec_is_on_curve, ec_point_to_bytes, hmac_sha256_bytes, EdPoint};
 use crate::stdlib::{bigint_to_value, value_to_bigint};
 use crate::value::Value;
 use rand::RngCore;
@@ -45,20 +45,34 @@ pub(super) fn bc_keygen(msk: &Value, user_id: usize) -> Result<Value, String> {
     let Value::Map(mm) = msk else {
         return Err("BroadcastEnc.keygen expects msk map".to_string());
     };
-    let n = mm.get("n").ok_or("msk missing n")?.as_i128()? as usize;
-    let m_leaves = mm.get("tree_leaves").ok_or("msk missing tree_leaves")?.as_i128()? as usize;
+    let n = usize::try_from(mm.get("n").ok_or("msk missing n")?.as_i128()?)
+        .map_err(|_| "BroadcastEnc.keygen: invalid n".to_string())?;
+    if n == 0 || n > 256 {
+        return Err("BroadcastEnc.keygen: n must be in 1..=256".to_string());
+    }
+    let m_leaves = usize::try_from(mm.get("tree_leaves").ok_or("msk missing tree_leaves")?.as_i128()?)
+        .map_err(|_| "BroadcastEnc.keygen: invalid tree_leaves".to_string())?;
+    if m_leaves != n.next_power_of_two().max(2) {
+        return Err("BroadcastEnc.keygen: inconsistent tree_leaves".to_string());
+    }
     if user_id < 1 || user_id > n {
         return Err(format!("BroadcastEnc.keygen user_id must be in 1..={n}, got {user_id}"));
     }
     let Value::List(node_sks) = mm.get("node_sks").ok_or("msk missing node_sks")? else {
         return Err("invalid node_sks".to_string());
     };
+    if node_sks.len() != 2 * m_leaves - 1 {
+        return Err("BroadcastEnc.keygen: node_sks length mismatch".to_string());
+    }
 
     // Give user ONLY the O(log n) node secret keys along leaf(user_id) -> root(1).
     let mut path_keys = BTreeMap::new();
     let mut cur = m_leaves + user_id - 1;
     while cur >= 1 {
-        path_keys.insert(cur.to_string(), node_sks[cur - 1].clone());
+        let sk_val = node_sks
+            .get(cur - 1)
+            .ok_or("BroadcastEnc.keygen: node_sks index out of bounds")?;
+        path_keys.insert(cur.to_string(), sk_val.clone());
         cur /= 2;
     }
 
@@ -79,10 +93,12 @@ fn parse_recipient_ids(v: &Value, n: usize) -> Result<BTreeSet<usize>, String> {
     let mut ids = BTreeSet::new();
     for item in items {
         let id = item.as_i128()?;
-        if id < 1 || (id as usize) > n {
+        let uid = usize::try_from(id)
+            .map_err(|_| format!("recipient user_id {id} out of range 1..={n}"))?;
+        if uid < 1 || uid > n {
             return Err(format!("recipient user_id {id} out of range 1..={n}"));
         }
-        ids.insert(id as usize);
+        ids.insert(uid);
     }
     Ok(ids)
 }
@@ -146,11 +162,30 @@ pub(super) fn bc_encrypt(
     let Value::Map(pm) = pk else {
         return Err("BroadcastEnc.encrypt expects pk map".to_string());
     };
-    let n = pm.get("n").ok_or("pk missing n")?.as_i128()? as usize;
-    let m_leaves = pm.get("tree_leaves").ok_or("pk missing tree_leaves")?.as_i128()? as usize;
+    let n = usize::try_from(pm.get("n").ok_or("pk missing n")?.as_i128()?)
+        .map_err(|_| "BroadcastEnc.encrypt: invalid n".to_string())?;
+    if n == 0 || n > 256 {
+        return Err("BroadcastEnc.encrypt: n must be in 1..=256".to_string());
+    }
+    let m_leaves = usize::try_from(pm.get("tree_leaves").ok_or("pk missing tree_leaves")?.as_i128()?)
+        .map_err(|_| "BroadcastEnc.encrypt: invalid tree_leaves".to_string())?;
+    if m_leaves != n.next_power_of_two().max(2) {
+        return Err("BroadcastEnc.encrypt: inconsistent tree_leaves".to_string());
+    }
     let Value::List(node_pks) = pm.get("node_pks").ok_or("pk missing node_pks")? else {
         return Err("invalid node_pks".to_string());
     };
+    if node_pks.len() != 2 * m_leaves - 1 {
+        return Err("BroadcastEnc.encrypt: node_pks length mismatch".to_string());
+    }
+    for node_pk in node_pks {
+        if ec_curve_name(node_pk) != Some("Ristretto255")
+            || !ec_is_on_curve(node_pk)?
+            || ec_is_identity(node_pk)
+        {
+            return Err("BroadcastEnc.encrypt: node public key must be a valid non-identity Ristretto255 point".to_string());
+        }
+    }
     let recipients = parse_recipient_ids(recipient_set, n)?;
     let aad = encode_recipient_aad(&recipients);
 
@@ -166,7 +201,11 @@ pub(super) fn bc_encrypt(
     let mut pts = Vec::with_capacity(1 + cover.len());
     pts.push(EdPoint::mul_base(&ephem));
     for &node_id in &cover {
-        let pk_pt = EdPoint::from_value(&node_pks[node_id - 1])?;
+        let pk_val = node_id
+            .checked_sub(1)
+            .and_then(|i| node_pks.get(i))
+            .ok_or("BroadcastEnc.encrypt: node_pks index out of bounds")?;
+        let pk_pt = EdPoint::from_value(pk_val)?;
         pts.push(pk_pt.mul_scalar(&ephem));
     }
     let (mut vals, bytes) = EdPoint::batch_to_values_and_be_bytes(&pts);
@@ -216,9 +255,18 @@ pub(super) fn bc_decrypt(sk: &Value, recipient_set: &Value, ct: &Value) -> Resul
     let Value::Map(cm) = ct else {
         return Err("BroadcastEnc.decrypt expects ct map".to_string());
     };
-    let user_id = sm.get("user_id").ok_or("sk missing user_id")?.as_i128()? as usize;
-    let m_leaves = sm.get("tree_leaves").ok_or("sk missing tree_leaves")?.as_i128()? as usize;
-    let n = cm.get("n").ok_or("ct missing n")?.as_i128()? as usize;
+    let Ok(user_id) = usize::try_from(sm.get("user_id").ok_or("sk missing user_id")?.as_i128()?) else {
+        return Ok(Value::Unit);
+    };
+    let Ok(m_leaves) = usize::try_from(sm.get("tree_leaves").ok_or("sk missing tree_leaves")?.as_i128()?) else {
+        return Ok(Value::Unit);
+    };
+    let Ok(n) = usize::try_from(cm.get("n").ok_or("ct missing n")?.as_i128()?) else {
+        return Ok(Value::Unit);
+    };
+    if n == 0 || n > 256 || m_leaves != n.next_power_of_two().max(2) || user_id < 1 || user_id > n {
+        return Ok(Value::Unit);
+    }
     let Value::Map(path_keys) = sm.get("path_keys").ok_or("sk missing path_keys")? else {
         return Ok(Value::Unit);
     };
@@ -228,7 +276,10 @@ pub(super) fn bc_decrypt(sk: &Value, recipient_set: &Value, ct: &Value) -> Resul
     let Some(c0) = cm.get("c0") else {
         return Ok(Value::Unit);
     };
-    if !ec_is_on_curve(c0).unwrap_or(false) {
+    if ec_curve_name(c0) != Some("Ristretto255")
+        || !ec_is_on_curve(c0).unwrap_or(false)
+        || ec_is_identity(c0)
+    {
         return Ok(Value::Unit);
     }
 

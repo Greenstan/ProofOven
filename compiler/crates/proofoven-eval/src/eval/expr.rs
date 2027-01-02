@@ -1,3 +1,4 @@
+use super::builtins_override::value_len_extended;
 use super::free_vars::{collect_lambda_free_vars, is_static_global_binding};
 use super::inverse::is_inverse_value;
 use super::ops_bits::{eval_unary_bitnot, eval_unary_neg};
@@ -5,12 +6,9 @@ use super::ops_div_inv::eval_unary_inv;
 use super::session::EvalSession;
 use super::types::ControlFlow;
 use crate::stdlib::{
-    self, bigint_to_be_bytes_fixed, bigint_to_value, dist, make_array_domain, math,
-    parse_raw_bigint, set_dedup, value_to_f64,
+    self, bigint_to_value, dist, make_array_domain, parse_raw_bigint, set_dedup, value_to_f64,
 };
 use crate::value::Value;
-use num_bigint::BigInt;
-use num_traits::ToPrimitive;
 use proofoven_syntax::{Expr, LambdaBody, Param, Pattern, Spanned, UnaryOp};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -104,9 +102,10 @@ impl EvalSession {
     fn eval_expr_bits(&mut self, raw: &str, width: Option<usize>) -> Result<Value, ControlFlow> {
         let b = parse_raw_bigint(raw).map_err(ControlFlow::Error)?;
         match width {
-            Some(8) => Ok(Value::Int(math::mod_norm(&b, &BigInt::from(256)).to_i128().unwrap_or(0))),
-            Some(w) if w >= 16 => Ok(Value::Bytes(bigint_to_be_bytes_fixed(&b, (w + 7) / 8))),
-            Some(w) => Ok(bigint_to_value(b & ((BigInt::from(1u8) << w) - 1))),
+            Some(0) => Err(ControlFlow::Error(
+                "Bits(n) literal width must be positive".to_string(),
+            )),
+            Some(w) => Value::new_bits_from_bigint(w, &b).map_err(ControlFlow::Error),
             None => Ok(bigint_to_value(b)),
         }
     }
@@ -185,7 +184,7 @@ impl EvalSession {
     fn eval_expr_range(&mut self, start: &Spanned<Expr>, end: &Spanned<Expr>, inclusive: bool) -> Result<Value, ControlFlow> {
         let s = self.eval_expr_cf(start)?.as_i128().map_err(ControlFlow::Error)?;
         let e = self.eval_expr_cf(end)?.as_i128().map_err(ControlFlow::Error)?;
-        Ok(dist::make_range_value(s, e, inclusive))
+        Value::new_range(s, e, inclusive, 1).map_err(ControlFlow::Error)
     }
 
     #[inline(never)]
@@ -299,7 +298,7 @@ impl EvalSession {
     #[inline(never)]
     fn eval_expr_card(&mut self, inner: &Spanned<Expr>) -> Result<Value, ControlFlow> {
         let v = self.eval_expr_cf(inner)?;
-        let n = math::value_len(&v).map_err(ControlFlow::Error)?;
+        let n = value_len_extended(&v).map_err(ControlFlow::Error)?;
         Ok(Value::Int(n as i128))
     }
 
@@ -318,11 +317,12 @@ impl EvalSession {
         if let Expr::Bool(b) = &event.node {
             return Ok(Value::Float(if *b { 1.0 } else { 0.0 }));
         }
-        // `Pr[bernoulli(p)]` is an exact Bernoulli(p) event; never report 0 because
-        // p < 1/trials.
+        // `Pr[bernoulli(p)]` (including aliases like `f = bernoulli; Pr[f(p)]`) is an exact
+        // Bernoulli(p) event; never collapse it to 0 because p < 1/trials.
         if let Expr::Call { callee, using, args } = &event.node
             && using.is_empty()
-            && matches!(&callee.node, Expr::Ident(name) if name == "bernoulli")
+            && matches!(&callee.node, Expr::Ident(name) if name == "bernoulli"
+                || matches!(self.lookup_var(name), Some(Value::BuiltinFn(b)) if b == "bernoulli"))
             && let Some(arg) = args.first()
         {
             let pv = self.eval_expr_cf(&arg.value)?;

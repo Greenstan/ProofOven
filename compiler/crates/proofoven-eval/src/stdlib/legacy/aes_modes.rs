@@ -93,7 +93,10 @@ pub(super) fn aes128_cbc_nomac_decrypt(ct: &[u8], key: &[u8], iv: &[u8]) -> Resu
         }
         prev.copy_from_slice(chunk);
     }
-    let pad = *padded.last().unwrap() as usize;
+    let Some(&last_byte) = padded.last() else {
+        return Err("AES_CBC_NoMAC.decrypt: empty plaintext".to_string());
+    };
+    let pad = last_byte as usize;
     if pad == 0 || pad > 16 || pad > padded.len() {
         return Err("AES_CBC_NoMAC.decrypt: invalid PKCS#7 padding".to_string());
     }

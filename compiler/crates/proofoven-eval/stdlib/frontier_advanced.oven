@@ -244,12 +244,19 @@ scheme FROST:
       return false
     if not Ristretto255.is_on_curve(group_pk):
       return false
+    if group_pk == Ristretto255.identity():
+      return false
     (ok_s, r_pt, z) = __l0_unpack_schnorr_sig(sig)
     if not ok_s:
       return false
     if not __l0_ec_is_point(r_pt):
       return false
     if not Ristretto255.is_on_curve(r_pt):
+      return false
+    if r_pt == Ristretto255.identity():
+      return false
+    l_ord = Ristretto255.order()
+    if z < 0 or z >= l_ord:
       return false
     msg = __l0_to_bytes_compact(msg_val)
     c = frost_schnorr_challenge(r_pt, group_pk, msg)
@@ -328,6 +335,17 @@ scheme IPFE:
     h_vals = __l0_map_get(pk, "h")
     if not __l0_is_list(h_vals):
       __l0_fail("invalid h vector in pk")
+    if dim < 1 or len(h_vals) != dim:
+      __l0_fail("IPFE.encrypt pk.h length mismatch")
+    id_pt = Ristretto255.identity()
+    hi = 0
+    while hi < dim @ expected_iters(dim):
+      hp = h_vals[hi]
+      if not Ristretto255.is_on_curve(hp):
+        __l0_fail("IPFE.encrypt: pk.h entries must be valid Ristretto255 points")
+      if hp == id_pt:
+        __l0_fail("IPFE.encrypt: identity public key in pk.h is rejected")
+      hi = hi + 1
     x = ipfe_parse_int_vec(x_vec, dim, "IPFE.encrypt x_vec")
     r = sample_ristretto_scalar_nonzero()
     (ct0, cts) = __l0_ec_batch_ipfe_enc(h_vals, x, r)
@@ -345,6 +363,10 @@ scheme IPFE:
     y = ipfe_parse_int_vec(__l0_map_get(sk_y, "y"), dim, "sk_y.y")
     sk_scalar = int(__l0_map_get(sk_y, "sk_y"))
     ct0 = __l0_map_get(ct, "ct0")
+    if not Ristretto255.is_on_curve(ct0):
+      __l0_fail("IPFE.decrypt: ct0 must be a valid Ristretto255 point")
+    if ct0 == Ristretto255.identity():
+      __l0_fail("IPFE.decrypt: identity ct0 is rejected")
     cts = __l0_map_get(ct, "cts")
     if not __l0_is_list(cts):
       __l0_fail("ct missing cts list")
@@ -355,6 +377,8 @@ scheme IPFE:
     i = 0
     while i < dim @ expected_iters(dim):
       if y[i] != 0:
+        if not Ristretto255.is_on_curve(cts[i]):
+          __l0_fail("IPFE.decrypt: ciphertext point is not on Ristretto255")
         scalars = push(scalars, y[i])
         pts = push(pts, cts[i])
       i = i + 1
@@ -452,7 +476,11 @@ scheme ABE:
     h2 = __l0_map_get(pk, "h2")
     if not __l0_bls_is_g2(h2):
       __l0_fail("ABE.encrypt pk h2 must be a BLS12-381 G2 point")
+    if h2 == BLS12_381.identity_g2():
+      __l0_fail("ABE.encrypt: identity h2 public key is rejected")
     egg_alpha = __l0_map_get(pk, "egg_alpha")
+    if BLS12_381.is_gt_identity(egg_alpha):
+      __l0_fail("ABE.encrypt: identity egg_alpha public key is rejected")
     required_attrs = abe_parse_attr_list(required_attrs_val, "ABE.encrypt required_attrs")
     m = len(required_attrs)
     if threshold < 1 or threshold > m:
@@ -498,6 +526,8 @@ scheme ABE:
     d_point = __l0_map_get(sk, "D")
     if not __l0_bls_is_g1(d_point):
       return None
+    if d_point == BLS12_381.identity_g1():
+      return None
     attr_keys = __l0_map_get(sk, "attr_keys")
     if not __l0_is_map(attr_keys):
       return None
@@ -506,6 +536,8 @@ scheme ABE:
       return None
     c_point = __l0_map_get(ct, "C")
     if not __l0_bls_is_g2(c_point):
+      return None
+    if c_point == BLS12_381.identity_g2():
       return None
     policy_shares = __l0_map_get(ct, "policy_shares")
     if not __l0_is_list(policy_shares):
@@ -589,6 +621,8 @@ scheme ABE:
       g2_terms = push(g2_terms, dp_a)
       i = i + 1
     egg_alpha_s = __l0_bls_multi_pairing(g1_terms, g2_terms)
+    if BLS12_381.is_gt_identity(egg_alpha_s):
+      return None
     kem_bytes = __l0_bls_gt_bytes(egg_alpha_s)
     dek = SHA256(Utf8("ProofOven::ABE::kem::") || kem_bytes)
     pt = frontier_aead_open(dek, nonce, Utf8("ABE-BSW07-v1"), aad, body, tag)

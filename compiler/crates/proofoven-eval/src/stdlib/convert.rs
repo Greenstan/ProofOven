@@ -1,7 +1,7 @@
 use super::crypto;
 use crate::value::Value;
 use num_bigint::{BigInt, Sign};
-use num_traits::{Signed, ToPrimitive, Zero};
+use num_traits::{Signed, ToPrimitive};
 use std::collections::BTreeMap;
 
 
@@ -9,13 +9,15 @@ use std::collections::BTreeMap;
 /// This is the BN254 scalar field prime (widely used in ZK circuits).
 pub fn default_field_prime() -> BigInt {
     static P: std::sync::OnceLock<BigInt> = std::sync::OnceLock::new();
-    P.get_or_init(|| {
-        parse_raw_bigint(
-            "21888242871839275222246405745257275088548364400416034343698204186575808495617",
-        )
-        .unwrap()
-    })
-    .clone()
+    // BN254 scalar field prime: 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001
+    const BN254_FR_BE: [u8; 32] = [
+        0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29,
+        0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+        0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91,
+        0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
+    ];
+    P.get_or_init(|| BigInt::from_bytes_be(Sign::Plus, &BN254_FR_BE))
+        .clone()
 }
 
 pub fn parse_raw_bigint(raw: &str) -> Result<BigInt, String> {
@@ -47,6 +49,7 @@ pub fn value_to_bigint(v: &Value) -> Result<BigInt, String> {
         Value::ModInt { val, .. } => Ok(val.clone()),
         Value::Bool(b) => Ok(BigInt::from(if *b { 1 } else { 0 })),
         Value::Bytes(bs) => Ok(BigInt::from_bytes_be(Sign::Plus, bs)),
+        Value::Bits { bytes, .. } => Ok(BigInt::from_bytes_be(Sign::Plus, bytes)),
         other => Err(format!("expected integer/bytes, got {}", other.type_name())),
     }
 }
@@ -99,86 +102,180 @@ pub fn value_to_f64(v: &Value) -> Result<f64, String> {
     }
 }
 
-pub fn value_to_bytes_compact(v: &Value) -> Result<Vec<u8>, String> {
+/// Injective canonical serialization with explicit type tag, sign byte, and length framing.
+/// Used for multi-arg hashing, structured/integer values, `transcript_encode`, and `merkle_root`.
+pub fn value_to_bytes_compact_tagged(v: &Value) -> Result<Vec<u8>, String> {
+    fn push_len_bytes(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
+        out.push(tag);
+        out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+        out.extend_from_slice(bytes);
+    }
+    fn push_signed_bigint(out: &mut Vec<u8>, tag: u8, b: &BigInt) {
+        let (sign, mag) = b.to_bytes_be();
+        out.push(tag);
+        out.push(if sign == Sign::Minus { 0x01 } else { 0x00 });
+        out.extend_from_slice(&(mag.len() as u64).to_be_bytes());
+        out.extend_from_slice(&mag);
+    }
+    let mut out = Vec::new();
     match v {
-        Value::Bytes(bs) => Ok(bs.clone()),
-        Value::Byte(b) => Ok(vec![*b]),
-        Value::Str(s) => Ok(s.as_bytes().to_vec()),
-        Value::GfElem { val, deg, .. } => {
-            let len = ((*deg as usize) + 7) / 8;
-            Ok(bigint_to_be_bytes_fixed(&BigInt::from(*val), len.max(1)))
+        Value::Unit => out.push(0x00),
+        Value::Bool(b) => {
+            out.push(0x01);
+            out.push(if *b { 1 } else { 0 });
         }
-        Value::ModInt { val, .. } => {
-            if val.is_zero() {
-                Ok(vec![0])
+        Value::Byte(b) => {
+            out.push(0x02);
+            out.push(*b);
+        }
+        Value::Int(n) => push_signed_bigint(&mut out, 0x03, &BigInt::from(*n)),
+        Value::BigInt(b) => push_signed_bigint(&mut out, 0x03, b),
+        Value::Float(x) => {
+            let bits = if *x == 0.0 {
+                0.0f64.to_bits()
             } else {
-                let (_, bs) = val.abs().to_bytes_be();
-                Ok(bs)
+                x.to_bits()
+            };
+            out.push(0x04);
+            out.extend_from_slice(&bits.to_be_bytes());
+        }
+        Value::Bytes(bs) => push_len_bytes(&mut out, 0x05, bs),
+        Value::Bits { width, bytes } => {
+            out.push(0x11);
+            out.extend_from_slice(&(*width as u64).to_be_bytes());
+            out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            out.extend_from_slice(bytes);
+        }
+        Value::Struct { name, fields } => {
+            out.push(0x12);
+            push_len_bytes(&mut out, 0x06, name.as_bytes());
+            out.extend_from_slice(&(fields.len() as u64).to_be_bytes());
+            for (k, val) in fields {
+                push_len_bytes(&mut out, 0x06, k.as_bytes());
+                let enc = value_to_bytes_compact_tagged(val)?;
+                out.extend_from_slice(&(enc.len() as u64).to_be_bytes());
+                out.extend_from_slice(&enc);
             }
         }
-        Value::Matrix { data, .. } => {
-            let mut out = Vec::new();
-            for x in data {
-                out.extend_from_slice(&value_to_bytes_compact(x)?);
+        Value::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        } => {
+            out.push(0x13);
+            out.extend_from_slice(&start.to_be_bytes());
+            out.extend_from_slice(&end.to_be_bytes());
+            out.push(if *inclusive { 1 } else { 0 });
+            out.extend_from_slice(&step.to_be_bytes());
+        }
+        Value::Str(s) => push_len_bytes(&mut out, 0x06, s.as_bytes()),
+        Value::GfElem { val, deg, poly } => {
+            out.push(0x07);
+            out.push(*deg);
+            out.extend_from_slice(&poly.to_be_bytes());
+            out.extend_from_slice(&val.to_be_bytes());
+        }
+        Value::ModInt { val, modulus } => {
+            push_signed_bigint(&mut out, 0x08, val);
+            push_signed_bigint(&mut out, 0x08, modulus);
+        }
+        Value::Matrix {
+            rows, cols, data, ..
+        } => {
+            out.push(0x09);
+            out.extend_from_slice(&(*rows as u64).to_be_bytes());
+            out.extend_from_slice(&(*cols as u64).to_be_bytes());
+            for item in data {
+                let enc = value_to_bytes_compact_tagged(item)?;
+                out.extend_from_slice(&(enc.len() as u64).to_be_bytes());
+                out.extend_from_slice(&enc);
             }
-            Ok(out)
         }
         Value::Lattice(lat) => {
-            let mut out = Vec::new();
-            for x in &lat.basis {
-                if x.is_zero() {
-                    out.push(0);
-                } else {
-                    let (_, bs) = x.abs().to_bytes_be();
-                    out.extend_from_slice(&bs);
-                }
-            }
-            Ok(out)
-        }
-        Value::Int(n) => {
-            if *n == 0 {
-                Ok(vec![0])
-            } else if *n >= 0 && *n <= 0xff {
-                Ok(vec![*n as u8])
-            } else {
-                let (_, bs) = BigInt::from(*n).to_bytes_be();
-                Ok(bs)
+            out.push(0x0a);
+            out.extend_from_slice(&(lat.rank as u64).to_be_bytes());
+            out.extend_from_slice(&(lat.dim as u64).to_be_bytes());
+            for item in &lat.basis {
+                push_signed_bigint(&mut out, 0x03, item);
             }
         }
-        Value::BigInt(b) => {
-            if b.is_zero() {
-                Ok(vec![0])
-            } else {
-                let (_, bs) = b.abs().to_bytes_be();
-                Ok(bs)
+        Value::List(xs) => {
+            out.push(0x0b);
+            out.extend_from_slice(&(xs.len() as u64).to_be_bytes());
+            for item in xs {
+                let enc = value_to_bytes_compact_tagged(item)?;
+                out.extend_from_slice(&(enc.len() as u64).to_be_bytes());
+                out.extend_from_slice(&enc);
             }
         }
-        Value::Bool(b) => Ok(vec![if *b { 1 } else { 0 }]),
-        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => {
-            let mut out = Vec::new();
-            for x in xs {
-                out.extend_from_slice(&value_to_bytes_compact(x)?);
+        Value::Tuple(xs) => {
+            out.push(0x0c);
+            out.extend_from_slice(&(xs.len() as u64).to_be_bytes());
+            for item in xs {
+                let enc = value_to_bytes_compact_tagged(item)?;
+                out.extend_from_slice(&(enc.len() as u64).to_be_bytes());
+                out.extend_from_slice(&enc);
             }
-            Ok(out)
+        }
+        Value::Set(xs) => {
+            let mut items = Vec::with_capacity(xs.len());
+            for item in xs {
+                items.push(value_to_bytes_compact_tagged(item)?);
+            }
+            items.sort();
+            items.dedup();
+            out.push(0x0d);
+            out.extend_from_slice(&(items.len() as u64).to_be_bytes());
+            for enc in items {
+                out.extend_from_slice(&(enc.len() as u64).to_be_bytes());
+                out.extend_from_slice(&enc);
+            }
         }
         Value::Map(m) => {
             if crypto::is_ec_point(v) {
-                return crypto::ec_point_to_bytes(v);
+                let pt_bytes = crypto::ec_point_to_bytes(v)?;
+                let curve = crypto::ec_curve_name(v).unwrap_or("");
+                out.push(0x0e);
+                push_len_bytes(&mut out, 0x06, curve.as_bytes());
+                push_len_bytes(&mut out, 0x05, &pt_bytes);
+                return Ok(out);
             }
-            let mut out = Vec::new();
-            for (k, val) in m {
-                if k.starts_with("__") {
-                    continue;
-                }
-                out.extend_from_slice(k.as_bytes());
-                out.push(b':');
-                out.extend_from_slice(&value_to_bytes_compact(val)?);
-                out.push(b';');
+            out.push(0x0f);
+            let type_tag = m.get("__type");
+            out.push(if type_tag.is_some() { 1 } else { 0 });
+            if let Some(t) = type_tag {
+                let enc = value_to_bytes_compact_tagged(t)?;
+                out.extend_from_slice(&(enc.len() as u64).to_be_bytes());
+                out.extend_from_slice(&enc);
             }
-            Ok(out)
+            let entries: Vec<_> = m.iter().filter(|(k, _)| !k.starts_with("__")).collect();
+            out.extend_from_slice(&(entries.len() as u64).to_be_bytes());
+            for (k, val) in entries {
+                push_len_bytes(&mut out, 0x06, k.as_bytes());
+                let enc = value_to_bytes_compact_tagged(val)?;
+                out.extend_from_slice(&(enc.len() as u64).to_be_bytes());
+                out.extend_from_slice(&enc);
+            }
         }
-        Value::Unit => Ok(Vec::new()),
-        other => Ok(other.to_display_string().into_bytes()),
+        other => {
+            let s = other.to_display_string();
+            push_len_bytes(&mut out, 0x10, s.as_bytes());
+        }
+    }
+    Ok(out)
+}
+
+pub fn value_to_bytes_compact(v: &Value) -> Result<Vec<u8>, String> {
+    match v {
+        // Preserve raw bytes for top-level Bytes/Str so standard RFC/NIST KATs hash exact input bytes.
+        Value::Bytes(bs) => Ok(bs.clone()),
+        Value::Bits { bytes, .. } => Ok(bytes.clone()),
+        Value::Byte(b) => Ok(vec![*b]),
+        Value::Str(s) => Ok(s.as_bytes().to_vec()),
+        Value::Map(_) if crypto::is_ec_point(v) => crypto::ec_point_to_bytes(v),
+        // Preserve explicit sign byte, type tag, and length framing for integers and structured values.
+        other => value_to_bytes_compact_tagged(other),
     }
 }
 

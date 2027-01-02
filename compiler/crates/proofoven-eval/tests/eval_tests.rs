@@ -195,7 +195,7 @@ test "stdlib extra":
   assert(P256.G * a + P256.G * b == P256.G * (a + b))
   sh = Shamir.split(99999, 3, 5)
   assert(Shamir.reconstruct([sh[0], sh[2], sh[4]]) == 99999)
-  assert(tvd([0, 0, 1, 1], [0, 1, 0, 1]) == 0.0)
+  assert(tvd(hist([0, 0, 1, 1]), hist([0, 1, 0, 1])) == 0.0)
   assert(min_entropy([0, 0, 1, 1]) == 1.0)
   M = [[1, 2], [3, 4]]
   assert(M.T == [[1, 3], [2, 4]])
@@ -207,6 +207,20 @@ test "stdlib extra":
     );
     let extra_out = run_tests(&extra, EvalOptions::default()).unwrap();
     assert!(extra_out[0].passed, "{:?}", extra_out[0].error);
+
+    // DEEP-EVAL-04: overlapping empirical sample TVD confidence intervals must be inconclusive.
+    let tvd_stat = parse_ok(
+        r#"
+test "tvd samples inconclusive":
+  assert(tvd([0, 0, 1, 1], [0, 1, 0, 1]) == 0.0)
+"#,
+    );
+    let tvd_out = run_tests(&tvd_stat, EvalOptions::default()).unwrap();
+    assert!(
+        tvd_out[0].inconclusive && !tvd_out[0].passed,
+        "expected inconclusive statistical TVD comparison, got: {:?}",
+        tvd_out[0]
+    );
 }
 
 #[test]

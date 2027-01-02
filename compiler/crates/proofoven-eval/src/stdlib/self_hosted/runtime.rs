@@ -3,7 +3,7 @@ use crate::stdlib::make_builtin_fn;
 use crate::value::{EvalOptions, Value};
 use crate::vm::BytecodeChunk;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use super::registry::{NUM_MODULES, SELF_HOSTED_MODULES, SelfHostedModuleSpec};
@@ -60,6 +60,7 @@ struct CompiledStdModule {
 
 const L0_HELPER_NAMES: &[&str] = &[
     "__l0_rand_bytes",
+    "__l0_rand_below",
     "__l0_fail",
     "__l0_zero_bytes",
     "__l0_to_bytes",
@@ -137,29 +138,29 @@ pub fn inject_l0_helpers(session: &mut EvalSession) {
 }
 
 impl CompiledStdModule {
-    fn compile(spec: &SelfHostedModuleSpec) -> Self {
-        let ast = proofoven_syntax::parse(spec.source).unwrap_or_else(|errs| {
-            panic!(
+    fn compile(spec: &SelfHostedModuleSpec) -> Result<Self, String> {
+        let ast = proofoven_syntax::parse(spec.source).map_err(|errs| {
+            format!(
                 "self-hosted stdlib module '{}' failed to parse: {errs:?}",
                 spec.file_name
             )
-        });
+        })?;
         let mut s = EvalSession::new(EvalOptions::default()).with_vm(true);
         inject_l0_helpers(&mut s);
-        s.load_file(&ast).unwrap_or_else(|e| {
-            panic!(
+        s.load_file(&ast).map_err(|e| {
+            format!(
                 "self-hosted stdlib module '{}' failed to load: {e}",
                 spec.file_name
             )
-        });
+        })?;
         s.ensure_vm_compiled();
         let root_scope = s.scopes.first().cloned().unwrap_or_default();
-        Self {
+        Ok(Self {
             fns: s.fns,
             vm_fn_ids: s.vm_fn_ids,
             vm_chunks: s.vm_chunks,
             root_scope,
-        }
+        })
     }
 
     fn instantiate_session(&self) -> EvalSession {
@@ -174,7 +175,7 @@ impl CompiledStdModule {
     }
 }
 
-static COMPILED_MODS: [OnceLock<CompiledStdModule>; NUM_MODULES] = [
+static COMPILED_MODS: [OnceLock<Result<CompiledStdModule, String>>; NUM_MODULES] = [
     OnceLock::new(),
     OnceLock::new(),
     OnceLock::new(),
@@ -190,15 +191,18 @@ static COMPILED_MODS: [OnceLock<CompiledStdModule>; NUM_MODULES] = [
     OnceLock::new(),
 ];
 
-fn compiled_module(mod_idx: usize) -> &'static CompiledStdModule {
-    COMPILED_MODS[mod_idx].get_or_init(|| CompiledStdModule::compile(&SELF_HOSTED_MODULES[mod_idx]))
+fn compiled_module(mod_idx: usize) -> Result<&'static CompiledStdModule, String> {
+    COMPILED_MODS[mod_idx]
+        .get_or_init(|| CompiledStdModule::compile(&SELF_HOSTED_MODULES[mod_idx]))
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 thread_local! {
     static MODULE_SESSION_POOL: RefCell<[Option<EvalSession>; NUM_MODULES]> = RefCell::new([
         None, None, None, None, None, None, None, None, None, None, None, None, None
     ]);
-    pub(super) static PURE_MEMO_CACHE: RefCell<HashMap<Vec<u8>, Value>> = RefCell::new(HashMap::with_capacity(64));
+    pub(super) static PURE_MEMO_CACHE: RefCell<BTreeMap<Vec<u8>, Value>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Verify that all embedded `.oven` modules parse cleanly and every executable function compiles
@@ -206,7 +210,7 @@ thread_local! {
 pub fn verify_all_modules_vm_compiled() -> Result<usize, String> {
     let mut total_compiled = 0usize;
     for (idx, spec) in SELF_HOSTED_MODULES.iter().enumerate() {
-        let m = compiled_module(idx);
+        let m = compiled_module(idx)?;
         for (fname, &fn_id) in &m.vm_fn_ids {
             let chunk = m.vm_chunks.get(fn_id).and_then(|c| c.as_ref());
             if chunk.is_none() {
@@ -227,7 +231,7 @@ pub(super) fn invoke_self_hosted_fn(
     args: Vec<Value>,
     caller: &mut EvalSession,
 ) -> Result<Value, String> {
-    let compiled = compiled_module(mod_idx);
+    let compiled = compiled_module(mod_idx)?;
 
     // Borrow a cached per-thread EvalSession for this module (or create one if re-entrant)
     let mut mod_session = MODULE_SESSION_POOL
@@ -236,13 +240,77 @@ pub(super) fn invoke_self_hosted_fn(
 
     // Share the caller's deterministic ChaCha20Rng so `--seed` runs are 100% bit-for-bit reproducible
     std::mem::swap(&mut caller.rng, &mut mod_session.rng);
+    // Propagate active `using` overrides and global `opts.using_overrides` into self-hosted sessions.
+    let mut forwarded_using = caller.using_stack.clone();
+    if !caller.opts.using_overrides.is_empty() {
+        let mut opt_map = BTreeMap::new();
+        for (k, target) in &caller.opts.using_overrides {
+            let already_bound = forwarded_using.iter().any(|u| u.contains_key(k));
+            if !already_bound {
+                if let Some(v) = caller.lookup_var(target) {
+                    opt_map.insert(k.clone(), v);
+                } else {
+                    opt_map.insert(k.clone(), make_builtin_fn(target));
+                }
+            }
+        }
+        if !opt_map.is_empty() {
+            forwarded_using.insert(0, opt_map);
+        }
+    }
+    let has_using = !forwarded_using.is_empty();
+    let prev_using = std::mem::replace(&mut mod_session.using_stack, forwarded_using);
+    let mut injected_fns: BTreeSet<String> = BTreeSet::new();
+    let mut prev_fns: BTreeMap<String, FnDef> = BTreeMap::new();
+    let mut has_user_fn_override = false;
+    if has_using {
+        let mut to_copy: Vec<String> = Vec::new();
+        let mut has_closure_override = false;
+        for u in &mod_session.using_stack {
+            for v in u.values() {
+                match v {
+                    Value::BuiltinFn(tag) => {
+                        if let Some(fname) = tag.strip_prefix("fn:") {
+                            to_copy.push(fname.to_string());
+                        }
+                    }
+                    Value::Closure { .. } => {
+                        has_closure_override = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if has_closure_override {
+            has_user_fn_override = true;
+            for (fname, def) in &caller.fns {
+                if let Some(old) = mod_session.fns.insert(fname.clone(), def.clone()) {
+                    prev_fns.insert(fname.clone(), old);
+                }
+                injected_fns.insert(fname.clone());
+            }
+        } else if !to_copy.is_empty() {
+            has_user_fn_override = true;
+            for fname in to_copy {
+                if let Some(def) = caller.fns.get(&fname) {
+                    if let Some(old) = mod_session.fns.insert(fname.clone(), def.clone()) {
+                        prev_fns.insert(fname.clone(), old);
+                    }
+                    injected_fns.insert(fname);
+                }
+            }
+        }
+    }
+    std::mem::swap(&mut caller.ro_tables, &mut mod_session.ro_tables);
+    std::mem::swap(&mut caller.prints, &mut mod_session.prints);
+    std::mem::swap(&mut caller.logs, &mut mod_session.logs);
     mod_session.opts.trace_into_primitives = caller.opts.trace_into_primitives;
-    mod_session.vm_enabled = caller.vm_enabled;
+    mod_session.vm_enabled = caller.vm_enabled && !has_user_fn_override;
     mod_session.step_budget_used = 0;
     mod_session.opts.max_steps = 0;
     mod_session.trace.clear();
 
-    let result = if caller.vm_enabled {
+    let result = if mod_session.vm_enabled {
         if let Some(&entry_id) = compiled.vm_fn_ids.get(fn_name) {
             if compiled
                 .vm_chunks
@@ -261,7 +329,18 @@ pub(super) fn invoke_self_hosted_fn(
         mod_session.call_fn(fn_name, args)
     };
 
-    // Always restore RNG state even on error
+    // Always restore RNG, `using_stack`, injected fns, RO tables, and logs even on error.
+    mod_session.using_stack = prev_using;
+    for fname in injected_fns {
+        if let Some(old) = prev_fns.remove(&fname) {
+            mod_session.fns.insert(fname, old);
+        } else {
+            mod_session.fns.remove(&fname);
+        }
+    }
+    std::mem::swap(&mut caller.ro_tables, &mut mod_session.ro_tables);
+    std::mem::swap(&mut caller.prints, &mut mod_session.prints);
+    std::mem::swap(&mut caller.logs, &mut mod_session.logs);
     std::mem::swap(&mut caller.rng, &mut mod_session.rng);
     if caller.opts.trace_into_primitives && !mod_session.trace.is_empty() {
         let base_step = caller.trace.len();

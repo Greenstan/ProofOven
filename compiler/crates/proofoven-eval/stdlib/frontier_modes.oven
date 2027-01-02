@@ -44,32 +44,62 @@ fn sample_ristretto_scalar_nonzero() -> Int:
       return s
   return 1
 
+fn is_ristretto_valid_non_id(pt) -> Bool:
+  if not __l0_ec_is_point(pt):
+    return false
+  if __l0_ec_curve(pt) != "Ristretto255":
+    return false
+  if not Ristretto255.is_on_curve(pt):
+    return false
+  return pt != Ristretto255.identity()
+
 // ===========================================================================
 // 1. Wesolowski (2019) Verifiable Delay Function (VDF)
 // ===========================================================================
 
+fn vdf_challenge_prime_with_mod(g: Int, y: Int, t: Int, n: Int) -> Int:
+  g_be = __l0_bigint_be(g)
+  y_be = __l0_bigint_be(y)
+  n_be = __l0_bigint_be(n)
+  pre = Utf8("ProofOven::Wesolowski::H_prime_N::") || to_bytes_be(len(g_be), 4) || g_be || to_bytes_be(len(y_be), 4) || y_be || to_bytes_be(t, 8) || to_bytes_be(len(n_be), 4) || n_be
+  digest = SHA256(pre)
+  seed = digest[0..16]
+  seed = __l0_set_byte(seed, 0, int(seed[0]) | 128)
+  seed = __l0_set_byte(seed, 15, int(seed[15]) | 1)
+  cand = from_bytes_be(seed)
+  while not is_prime(cand) @ expected_iters(128):
+    cand = cand + 2
+  return cand
+
 scheme VDF:
   fn eval(g_in: Int, t: Int, n: Int) -> Tuple:
-    if n < 3:
-      __l0_fail("VDF.eval requires modulus N >= 3")
-    if t < 0 or t > 5000000:
-      __l0_fail("VDF.eval T exceeds limit")
+    if n < 15 or (n % 2) == 0 or is_prime(n):
+      __l0_fail("VDF.eval requires odd composite modulus N >= 15")
+    if t < 1 or t > 5000000:
+      __l0_fail("VDF.eval requires 1 <= T <= 5000000")
+    if g_in <= 1 or g_in >= n or gcd(g_in, n) != 1:
+      __l0_fail("VDF.eval requires 1 < g < N with gcd(g, N) == 1")
     g = g_in % n
     y = __l0_seq_square(g, t, n)
-    l_prime = vdf_challenge_prime(g, y, t)
+    l_prime = vdf_challenge_prime_with_mod(g, y, t, n)
     pi = __l0_wesolowski_pi(g, l_prime, t, n)
     return (y, pi)
 
   fn verify(g_in: Int, y_in: Int, pi_in: Int, t: Int, n: Int) -> Bool:
     if n < 3:
       __l0_fail("VDF.verify requires modulus N >= 3")
-    if y_in < 0 or y_in >= n or pi_in < 0 or pi_in >= n:
+    if (n % 2) == 0 or is_prime(n) or t <= 0:
       return false
-    g = g_in % n
-    l_prime = vdf_challenge_prime(g, y_in, t)
+    if g_in <= 1 or g_in >= n or gcd(g_in, n) != 1:
+      return false
+    if y_in <= 1 or y_in >= n or gcd(y_in, n) != 1:
+      return false
+    if pi_in < 1 or pi_in >= n or gcd(pi_in, n) != 1:
+      return false
+    l_prime = vdf_challenge_prime_with_mod(g_in, y_in, t, n)
     r = mod_pow(2, t, l_prime)
     pi_l = mod_pow(pi_in, l_prime, n)
-    g_r = mod_pow(g, r, n)
+    g_r = mod_pow(g_in, r, n)
     lhs = (pi_l * g_r) % n
     return lhs == y_in
 
@@ -143,8 +173,8 @@ scheme TLP:
     return (n, phi_n)
 
   fn lock(msg, t: Int, n: Int, has_phi: Bool, phi_n: Int) -> Tuple:
-    if n < 15:
-      __l0_fail("TLP.lock requires composite modulus N >= 15")
+    if n < 15 or (n % 2) == 0 or is_prime(n):
+      __l0_fail("TLP.lock requires odd composite modulus N >= 15")
     n_bytes = (__l0_bit_len(n) + 7) / 8
     if n_bytes < 4:
       n_bytes = 4
@@ -172,23 +202,25 @@ scheme TLP:
     return (a, tag || body)
 
   fn unlock(a_in: Int, c_enc: Bytes, t: Int, n: Int):
-    if n < 15:
-      __l0_fail("TLP.unlock requires modulus N >= 15")
+    if n < 15 or (n % 2) == 0 or is_prime(n):
+      __l0_fail("TLP.unlock requires odd composite modulus N >= 15")
     if t < 0 or t > 5000000:
       __l0_fail("TLP.unlock T exceeds limit")
-    a = a_in % n
-    k_int = __l0_seq_square(a, t, n)
-    return tlp_open_with_k(a, c_enc, t, n, k_int)
+    if a_in <= 1 or a_in >= n or gcd(a_in, n) != 1:
+      return None
+    k_int = __l0_seq_square(a_in, t, n)
+    return tlp_open_with_k(a_in, c_enc, t, n, k_int)
 
   fn trapdoor_unlock(a_in: Int, c_enc: Bytes, t: Int, n: Int, phi_n: Int):
-    if n < 15 or phi_n < 2:
-      __l0_fail("TLP.trapdoor_unlock requires valid N and phi_N")
-    a = a_in % n
-    if not tlp_phi_valid(n, phi_n, a):
+    if n < 15 or (n % 2) == 0 or is_prime(n) or phi_n < 2:
+      __l0_fail("TLP.trapdoor_unlock requires valid odd composite N and phi_N")
+    if a_in <= 1 or a_in >= n or gcd(a_in, n) != 1:
+      return None
+    if not tlp_phi_valid(n, phi_n, a_in):
       return None
     e_exp = mod_pow(2, t, phi_n)
-    k_int = mod_pow(a, e_exp, n)
-    return tlp_open_with_k(a, c_enc, t, n, k_int)
+    k_int = mod_pow(a_in, e_exp, n)
+    return tlp_open_with_k(a_in, c_enc, t, n, k_int)
 
 // Compatibility aliases: old free functions delegate to the scheme methods.
 fn tlp_setup(p: Int, q: Int) -> Tuple:
@@ -222,28 +254,36 @@ scheme AdaptorSig:
   gen_statement = keygen
 
   fn pre_sign(sk: Int, stmt_t, msg_val) -> Map:
-    if not Ristretto255.is_on_curve(stmt_t):
-      __l0_fail("AdaptorSig.pre_sign stmt_T must be a valid Ristretto255 point")
+    if not is_ristretto_valid_non_id(stmt_t):
+      __l0_fail("AdaptorSig.pre_sign stmt_T must be a valid non-identity Ristretto255 point")
+    l_ord = Ristretto255.order()
+    sk_norm = sk % l_ord
+    if sk_norm == 0:
+      __l0_fail("AdaptorSig.pre_sign: zero secret key rejected")
     g = Ristretto255.generator()
-    pk = sk * g
+    pk = sk_norm * g
     k = sample_ristretto_scalar_nonzero()
     r_pt = k * g
     r_adapted = r_pt + stmt_t
+    if r_adapted == Ristretto255.identity():
+      __l0_fail("AdaptorSig.pre_sign: adapted commitment R + T must not be identity")
     msg_bytes = __l0_to_bytes_compact(msg_val)
     c = adaptor_challenge(r_adapted, pk, msg_bytes)
-    l_ord = Ristretto255.order()
-    s_hat = (k + c * sk) % l_ord
+    s_hat = (k + c * sk_norm) % l_ord
     return { "__type": "AdaptorPreSig", "R": r_pt, "T": stmt_t, "s_hat": s_hat }
 
   fn pre_verify(pk, stmt_t, msg_val, pre_sig) -> Bool:
-    if not Ristretto255.is_on_curve(pk) or not Ristretto255.is_on_curve(stmt_t):
+    if not is_ristretto_valid_non_id(pk) or not is_ristretto_valid_non_id(stmt_t):
       return false
     (ok_u, r_pt, t_pt, s_hat) = __l0_unpack_adaptor_presig(pre_sig)
     if not ok_u:
       return false
-    if not Ristretto255.is_on_curve(r_pt) or t_pt != stmt_t:
+    l_ord = Ristretto255.order()
+    if not is_ristretto_valid_non_id(r_pt) or t_pt != stmt_t or s_hat < 0 or s_hat >= l_ord:
       return false
     r_adapted = r_pt + stmt_t
+    if r_adapted == Ristretto255.identity():
+      return false
     msg_bytes = __l0_to_bytes_compact(msg_val)
     c = adaptor_challenge(r_adapted, pk, msg_bytes)
     g = Ristretto255.generator()
@@ -261,12 +301,13 @@ scheme AdaptorSig:
     return (r_adapted, s)
 
   fn verify(pk, msg_val, sig) -> Bool:
-    if not Ristretto255.is_on_curve(pk):
+    if not is_ristretto_valid_non_id(pk):
       return false
     (ok_s, r_adapted, s) = __l0_unpack_schnorr_sig(sig)
     if not ok_s:
       return false
-    if not Ristretto255.is_on_curve(r_adapted):
+    l_ord = Ristretto255.order()
+    if not is_ristretto_valid_non_id(r_adapted) or s < 0 or s >= l_ord:
       return false
     msg_bytes = __l0_to_bytes_compact(msg_val)
     c = adaptor_challenge(r_adapted, pk, msg_bytes)
@@ -282,8 +323,20 @@ scheme AdaptorSig:
     (ok_s, r_sig, s) = __l0_unpack_schnorr_sig(sig)
     if not ok_s:
       __l0_fail("signature must be (R, z) tuple")
+    if not is_ristretto_valid_non_id(r_pt) or not is_ristretto_valid_non_id(stmt_t) or not is_ristretto_valid_non_id(r_sig):
+      __l0_fail("AdaptorSig.extract: invalid or identity point in pre-signature/signature")
     l_ord = Ristretto255.order()
-    return (s - s_hat) % l_ord
+    if s_hat < 0 or s_hat >= l_ord or s < 0 or s >= l_ord:
+      __l0_fail("AdaptorSig.extract: non-canonical scalar in pre-signature/signature")
+    if (r_pt + stmt_t) != r_sig:
+      __l0_fail("AdaptorSig.extract: signature commitment does not match R + T")
+    t = (s - s_hat) % l_ord
+    if t == 0:
+      __l0_fail("AdaptorSig.extract: extracted witness is zero")
+    g = Ristretto255.generator()
+    if (t * g) != stmt_t:
+      __l0_fail("AdaptorSig.extract: extracted witness does not satisfy t * G == T")
+    return t
 
 // Compatibility aliases: old free functions delegate to the scheme methods.
 fn adaptor_keygen() -> Tuple:
@@ -393,9 +446,13 @@ scheme BroadcastEnc:
       __l0_fail("BroadcastEnc.keygen expects msk map")
     n = __l0_map_get(msk, "n")
     m_leaves = __l0_map_get(msk, "tree_leaves")
+    if n < 1 or n > 256 or m_leaves != next_pow2_min2(n):
+      __l0_fail("BroadcastEnc.keygen invalid tree parameters")
     if user_id < 1 or user_id > n:
       __l0_fail("BroadcastEnc.keygen user_id out of range")
     node_sks = __l0_map_get(msk, "node_sks")
+    if not __l0_is_list(node_sks) or len(node_sks) != (2 * m_leaves - 1):
+      __l0_fail("BroadcastEnc.keygen invalid node_sks")
     path_keys = __l0_empty_map()
     cur = m_leaves + user_id - 1
     while cur >= 1 @ expected_iters(m_leaves):
@@ -408,7 +465,16 @@ scheme BroadcastEnc:
       __l0_fail("BroadcastEnc.encrypt expects pk map")
     n = __l0_map_get(pk, "n")
     m_leaves = __l0_map_get(pk, "tree_leaves")
+    if n < 1 or n > 256 or m_leaves != next_pow2_min2(n):
+      __l0_fail("BroadcastEnc.encrypt invalid tree parameters")
     node_pks = __l0_map_get(pk, "node_pks")
+    if not __l0_is_list(node_pks) or len(node_pks) != (2 * m_leaves - 1):
+      __l0_fail("BroadcastEnc.encrypt invalid node_pks")
+    pk_i = 0
+    while pk_i < len(node_pks) @ expected_iters(len(node_pks)):
+      if not is_ristretto_valid_non_id(node_pks[pk_i]):
+        __l0_fail("BroadcastEnc.encrypt: node public key must be a valid non-identity Ristretto255 point")
+      pk_i = pk_i + 1
     recipients = __l0_sort_unique_ints(recipient_set, n)
     aad = encode_recipient_aad(recipients)
     dek = __l0_rand_bytes(32)
@@ -443,6 +509,8 @@ scheme BroadcastEnc:
     user_id = __l0_map_get(sk, "user_id")
     m_leaves = __l0_map_get(sk, "tree_leaves")
     n = __l0_map_get(ct, "n")
+    if n < 1 or n > 256 or m_leaves != next_pow2_min2(n) or user_id < 1 or user_id > n:
+      return None
     path_keys = __l0_map_get(sk, "path_keys")
     hdr = __l0_map_get(ct, "header")
     if not __l0_is_map(path_keys) or not __l0_is_map(hdr):
@@ -450,7 +518,7 @@ scheme BroadcastEnc:
     if not __l0_has_key(ct, "c0"):
       return None
     c0 = __l0_map_get(ct, "c0")
-    if not Ristretto255.is_on_curve(c0):
+    if not is_ristretto_valid_non_id(c0):
       return None
     (ok_r, recipients) = __l0_try_sort_unique_ints(recipient_set, n)
     if not ok_r:
@@ -537,10 +605,12 @@ scheme TraitorTracing:
     if not __l0_is_map(msk):
       __l0_fail("TraitorTracing.keygen expects msk map")
     n = __l0_map_get(msk, "n")
-    if idx < 1 or idx > n:
+    if n < 1 or n > 64 or idx < 1 or idx > n:
       __l0_fail("TraitorTracing.keygen idx out of range")
     sks = __l0_map_get(msk, "user_sks")
     pks = __l0_map_get(msk, "user_pks")
+    if not __l0_is_list(sks) or not __l0_is_list(pks) or len(sks) != n or len(pks) != n:
+      __l0_fail("TraitorTracing.keygen msk key list length mismatch")
     return { "__type": "TraitorTracingSK", "idx": idx, "n": n, "sk": sks[idx - 1], "pk": pks[idx - 1] }
 
   fn encrypt(pk, msg) -> Map:
@@ -550,10 +620,12 @@ scheme TraitorTracing:
     if not __l0_is_map(pk):
       __l0_fail("TraitorTracing.encrypt_index expects pk map")
     n = __l0_map_get(pk, "n")
+    if n < 1 or n > 64:
+      __l0_fail("TraitorTracing.encrypt_index invalid user count")
     if cutoff_i < 1 or cutoff_i > (n + 1):
       __l0_fail("TraitorTracing.encrypt_index cutoff_i out of range")
     user_pks = __l0_map_get(pk, "user_pks")
-    if len(user_pks) != n:
+    if not __l0_is_list(user_pks) or len(user_pks) != n:
       __l0_fail("TraitorTracing pk user_pks length mismatch")
     dek = __l0_rand_bytes(32)
     nonce = __l0_rand_bytes(12)
@@ -574,6 +646,8 @@ scheme TraitorTracing:
       wrapped = Hex("")
       slot_tag = Hex("")
       if j >= cutoff_i:
+        if not is_ristretto_valid_non_id(user_pks[j - 1]):
+          __l0_fail("TraitorTracing.encrypt_index: user public key must be valid non-identity Ristretto255 point")
         shared_pt = r_list[j - 1] * user_pks[j - 1]
         shared_bytes = __l0_ec_bytes(shared_pt)
         mask = SHA256(Utf8("ProofOven::PLBE::slot::") || to_bytes_be(j, 4) || c1_bytes || shared_bytes)
@@ -597,16 +671,16 @@ scheme TraitorTracing:
     idx = __l0_map_get(sk, "idx")
     x_idx = __l0_map_get(sk, "sk")
     n = __l0_map_get(ct, "n")
-    if idx < 1 or idx > n:
+    if n < 1 or n > 64 or idx < 1 or idx > n:
       return None
     slots = __l0_map_get(ct, "slots")
-    if not __l0_is_list(slots) or idx > len(slots):
+    if not __l0_is_list(slots) or len(slots) != n:
       return None
     slot = slots[idx - 1]
     if not __l0_is_map(slot) or not __l0_has_key(slot, "c1"):
       return None
     c1_j = __l0_map_get(slot, "c1")
-    if not Ristretto255.is_on_curve(c1_j):
+    if not is_ristretto_valid_non_id(c1_j):
       return None
     wrapped = __l0_to_bytes(__l0_map_get(slot, "wrapped"))
     slot_tag = __l0_to_bytes(__l0_map_get(slot, "slot_tag"))

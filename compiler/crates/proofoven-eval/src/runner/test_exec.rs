@@ -61,8 +61,10 @@ pub fn execute_scheme_auto_properties(
 fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
     let start = Instant::now();
     let mut s = base.fork_with_seed(seed);
+    let snap = base.snapshot_trial_state();
+    let replay_hint = opts_replay_label(base);
     if !td.is_property {
-        s.reset_for_trial(seed);
+        s.restore_trial_state(seed, &snap);
         s.push_scope();
         let res = s.eval_block_cf(&td.body);
         s.pop_scope();
@@ -82,14 +84,18 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
             },
             Err(cf) => {
                 let inconclusive = matches!(cf, ControlFlow::Inconclusive(_));
+                let mut err_msg = cf.into_error_string();
+                if let Some(ref hint) = replay_hint {
+                    err_msg = format!("{err_msg} ({hint})");
+                }
                 TestOutcome {
                     name: td.name.clone(),
                     is_property: false,
                     trials: 1,
                     passed: false,
                     inconclusive,
-                    error: Some(cf.into_error_string()),
-                    shrunk_counterexample: None,
+                    error: Some(err_msg),
+                    shrunk_counterexample: replay_hint.clone(),
                     duration_ms,
                     prints: s.prints,
                     logs: s.logs,
@@ -98,12 +104,13 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
         };
     }
 
-    // Property test: reuse the single EvalSession across trials (zero stdlib re-cloning!)
+    // Property test: reuse the single EvalSession across trials while cleanly restoring
+    // root-scope globals, RO tables, and functionality state (AUD-EVL-30, DS:EXT-GW5-150).
     s.suppress_logs = true;
     let mut passed_trials = 0usize;
     for t in 0..td.trials {
         let trial_seed = seed.wrapping_add((t as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
-        s.reset_for_trial(trial_seed);
+        s.restore_trial_state(trial_seed, &snap);
         s.sample_log = Some(Vec::new());
         s.push_scope();
         let res = s.eval_block_cf(&td.body);
@@ -127,15 +134,23 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
                 };
             }
             let orig_samples = s.sample_log.take().unwrap_or_default();
-            let shrunk = shrink_counterexample(base, td, trial_seed, &orig_samples);
+            let shrunk = shrink_counterexample(base, &snap, td, trial_seed, &orig_samples);
+            let final_err = match &replay_hint {
+                Some(hint) => format!("{err_msg} ({hint})"),
+                None => err_msg,
+            };
+            let final_shrunk = match &replay_hint {
+                Some(hint) => format!("{hint} | {shrunk}"),
+                None => shrunk,
+            };
             return TestOutcome {
                 name: td.name.clone(),
                 is_property: true,
                 trials: t + 1,
                 passed: false,
                 inconclusive: false,
-                error: Some(err_msg),
-                shrunk_counterexample: Some(shrunk),
+                error: Some(final_err),
+                shrunk_counterexample: Some(final_shrunk),
                 duration_ms: start.elapsed().as_secs_f64() * 1000.0,
                 prints: Vec::new(),
                 logs: Vec::new(),
@@ -205,21 +220,31 @@ fn shrink_candidates(v: &Value) -> Vec<Value> {
     }
 }
 
+/// AUD-TEST-2: Emit exact replayable `--seed-bytes <hex>` whenever OS entropy is active.
+fn opts_replay_label(session: &EvalSession) -> Option<String> {
+    if session.opts.seed_bytes.is_some() {
+        Some(session.opts.replay_seed_flag())
+    } else {
+        None
+    }
+}
+
 fn shrink_counterexample(
     base: &EvalSession,
+    snap: &crate::eval::TrialSnapshot,
     td: &TestDef,
     trial_seed: u64,
     samples: &[Value],
 ) -> String {
     let mut best = samples.to_vec();
     let mut s = base.fork_with_seed(trial_seed);
-    for _round in 0..8 {
+    for _round in 0..32 {
         let mut improved = false;
         for i in 0..best.len() {
             for cand in shrink_candidates(&best[i]) {
                 let mut trial_samples = best.clone();
                 trial_samples[i] = cand;
-                s.reset_for_trial(trial_seed);
+                s.restore_trial_state(trial_seed, snap);
                 s.sample_replay = Some(VecDeque::from(trial_samples.clone()));
                 s.push_scope();
                 let res = s.eval_block_cf(&td.body);

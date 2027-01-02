@@ -3,7 +3,7 @@ use crate::stdlib::bigint_to_value;
 use crate::value::Value;
 use num_bigint::{BigInt, Sign};
 use num_integer::Integer;
-use num_traits::{One, Signed, ToPrimitive};
+use num_traits::{One, ToPrimitive};
 use rand::RngCore;
 
 use super::utils::{aead_open, aead_seal, decode_typed_msg, encode_typed_msg, sha256_chunks};
@@ -137,12 +137,43 @@ pub(super) fn vdf_challenge_prime(g: &BigInt, y: &BigInt, t: u64) -> BigInt {
     cand
 }
 
-pub(super) fn vdf_eval(g_in: &BigInt, t: u64, n: &BigInt) -> Result<Value, String> {
-    if *n < BigInt::from(3u32) {
-        return Err("VDF.eval requires modulus N >= 3".to_string());
+/// Deterministic 128-bit prime challenge `l = H_prime(g, y, T, N)` for Wesolowski VDF.
+pub(super) fn vdf_challenge_prime_with_mod(g: &BigInt, y: &BigInt, t: u64, n: &BigInt) -> BigInt {
+    let (_, g_be) = g.to_bytes_be();
+    let (_, y_be) = y.to_bytes_be();
+    let (_, n_be) = n.to_bytes_be();
+    let digest = sha256_chunks(&[
+        b"ProofOven::Wesolowski::H_prime_N::",
+        &(g_be.len() as u32).to_be_bytes(),
+        &g_be,
+        &(y_be.len() as u32).to_be_bytes(),
+        &y_be,
+        &t.to_be_bytes(),
+        &(n_be.len() as u32).to_be_bytes(),
+        &n_be,
+    ]);
+    let mut seed = [0u8; 16];
+    seed.copy_from_slice(&digest[..16]);
+    seed[0] |= 0x80; // ensure 128-bit magnitude
+    seed[15] |= 0x01; // ensure odd
+    let mut cand = BigInt::from_bytes_be(Sign::Plus, &seed);
+    let two = BigInt::from(2u32);
+    while !is_prime_big(&cand) {
+        cand += &two;
     }
-    if t > MAX_SEQUENTIAL_SQUARINGS {
-        return Err(format!("VDF.eval T={t} exceeds limit {MAX_SEQUENTIAL_SQUARINGS}"));
+    cand
+}
+
+pub(super) fn vdf_eval(g_in: &BigInt, t: u64, n: &BigInt) -> Result<Value, String> {
+    if *n < BigInt::from(15u32) || n.is_even() || is_prime_big(n) {
+        return Err("VDF.eval requires odd composite modulus N >= 15".to_string());
+    }
+    if t == 0 || t > MAX_SEQUENTIAL_SQUARINGS {
+        return Err(format!("VDF.eval requires 1 <= T <= {MAX_SEQUENTIAL_SQUARINGS}"));
+    }
+    let one = BigInt::one();
+    if g_in <= &one || g_in >= n || !g_in.gcd(n).is_one() {
+        return Err("VDF.eval requires 1 < g < N with gcd(g, N) == 1".to_string());
     }
     let g = mod_norm(g_in, n);
 
@@ -154,7 +185,7 @@ pub(super) fn vdf_eval(g_in: &BigInt, t: u64, n: &BigInt) -> Result<Value, Strin
             y_m = mont.sqr(y_m);
         }
         let y = BigInt::from(mont.from_mont(y_m));
-        let l = vdf_challenge_prime(&g, &y, t);
+        let l = vdf_challenge_prime_with_mod(&g, &y, t, n);
 
         let mut pi_m = mont.to_mont(1);
         if let Some(l_u128) = l.to_u128() {
@@ -191,8 +222,8 @@ pub(super) fn vdf_eval(g_in: &BigInt, t: u64, n: &BigInt) -> Result<Value, Strin
         y = (&y * &y) % n;
     }
 
-    // 2. Prime challenge l = H_prime(g, y, T)
-    let l = vdf_challenge_prime(&g, &y, t);
+    // 2. Prime challenge l = H_prime(g, y, T, N)
+    let l = vdf_challenge_prime_with_mod(&g, &y, t, n);
 
     // 3. Long-division proof pi = g^(floor(2^T / l)) mod N in O(T) mults, O(log N) memory
     let mut pi = BigInt::one();
@@ -228,16 +259,25 @@ pub(super) fn vdf_verify(g_in: &BigInt, y_in: &BigInt, pi_in: &BigInt, t: u64, n
     if *n < BigInt::from(3u32) {
         return Err("VDF.verify requires modulus N >= 3".to_string());
     }
-    if y_in.is_negative() || y_in >= n || pi_in.is_negative() || pi_in >= n {
+    let one = BigInt::one();
+    if n.is_even() || is_prime_big(n) || t == 0 {
         return Ok(Value::Bool(false));
     }
-    let g = mod_norm(g_in, n);
-    let l = vdf_challenge_prime(&g, y_in, t);
+    if g_in <= &one || g_in >= n || !g_in.gcd(n).is_one() {
+        return Ok(Value::Bool(false));
+    }
+    if y_in <= &one || y_in >= n || !y_in.gcd(n).is_one() {
+        return Ok(Value::Bool(false));
+    }
+    if pi_in < &one || pi_in >= n || !pi_in.gcd(n).is_one() {
+        return Ok(Value::Bool(false));
+    }
+    let l = vdf_challenge_prime_with_mod(g_in, y_in, t, n);
 
     // Fast O(log T) verification: pi^l * g^(2^T mod l) == y (mod N)
     let r = mod_pow_big(&BigInt::from(2u32), &BigInt::from(t), &l)?;
     let pi_l = mod_pow_big(pi_in, &l, n)?;
-    let g_r = mod_pow_big(&g, &r, n)?;
+    let g_r = mod_pow_big(g_in, &r, n)?;
     let lhs = (pi_l * g_r) % n;
     Ok(Value::Bool(lhs == *y_in))
 }
@@ -281,8 +321,8 @@ pub(super) fn tlp_lock(
     phi_opt: Option<&BigInt>,
     rng: &mut impl RngCore,
 ) -> Result<Value, String> {
-    if *n < BigInt::from(15u32) {
-        return Err("TLP.lock requires composite modulus N >= 15".to_string());
+    if *n < BigInt::from(15u32) || n.is_even() || is_prime_big(n) {
+        return Err("TLP.lock requires odd composite modulus N >= 15".to_string());
     }
     if phi_opt.is_none() && t > MAX_SEQUENTIAL_SQUARINGS {
         return Err(format!("TLP.lock T={t} exceeds limit {MAX_SEQUENTIAL_SQUARINGS}"));
@@ -339,13 +379,16 @@ fn tlp_open_with_k(a: &BigInt, c_enc: &[u8], t: u64, n: &BigInt, k_int: &BigInt)
 }
 
 pub(super) fn tlp_unlock(a_in: &BigInt, c_enc: &[u8], t: u64, n: &BigInt) -> Result<Value, String> {
-    if *n < BigInt::from(15u32) {
-        return Err("TLP.unlock requires modulus N >= 15".to_string());
+    if *n < BigInt::from(15u32) || n.is_even() || is_prime_big(n) {
+        return Err("TLP.unlock requires odd composite modulus N >= 15".to_string());
     }
     if t > MAX_SEQUENTIAL_SQUARINGS {
         return Err(format!("TLP.unlock T={t} exceeds limit {MAX_SEQUENTIAL_SQUARINGS}"));
     }
-    let a = mod_norm(a_in, n);
+    if a_in <= &BigInt::one() || a_in >= n || !a_in.gcd(n).is_one() {
+        return Ok(Value::Unit);
+    }
+    let a = a_in.clone();
     let k_int = if let Some(mont) = Mont128::from_bigint(n) {
         let mut cur = mont.to_mont(a.to_u128().unwrap_or(0));
         for _ in 0..t {
@@ -369,10 +412,18 @@ pub(super) fn tlp_trapdoor_unlock(
     n: &BigInt,
     phi_n: &BigInt,
 ) -> Result<Value, String> {
-    if *n < BigInt::from(15u32) || *phi_n < BigInt::from(2u32) {
-        return Err("TLP.trapdoor_unlock requires valid N and phi_N".to_string());
+    if *n < BigInt::from(15u32) || n.is_even() || is_prime_big(n) || *phi_n < BigInt::from(2u32) {
+        return Err("TLP.trapdoor_unlock requires valid odd composite N and phi_N".to_string());
     }
-    let a = mod_norm(a_in, n);
+    if a_in <= &BigInt::one() || a_in >= n || !a_in.gcd(n).is_one() {
+        return Ok(Value::Unit);
+    }
+    if !mod_pow_big(a_in, phi_n, n)?.is_one()
+        || !mod_pow_big(&BigInt::from(2u32), phi_n, n)?.is_one()
+    {
+        return Ok(Value::Unit);
+    }
+    let a = a_in.clone();
     let e = mod_pow_big(&BigInt::from(2u32), &BigInt::from(t), phi_n)?;
     let k_int = mod_pow_big(&a, &e, n)?;
     Ok(tlp_open_with_k(&a, c_enc, t, n, &k_int))

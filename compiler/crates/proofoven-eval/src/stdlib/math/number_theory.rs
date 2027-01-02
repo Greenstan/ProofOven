@@ -271,9 +271,9 @@ pub fn is_prime_big(n: &BigInt) -> bool {
     false
 }
 
-fn pollard_rho_step(n: &BigInt) -> Option<BigInt> {
+fn pollard_rho_step_budget(n: &BigInt, remaining: &mut usize) -> Result<Option<BigInt>, String> {
     if n.is_even() {
-        return Some(BigInt::from(2));
+        return Ok(Some(BigInt::from(2)));
     }
     for c_u64 in 1u64..=32 {
         let c = BigInt::from(c_u64);
@@ -282,6 +282,12 @@ fn pollard_rho_step(n: &BigInt) -> Option<BigInt> {
         let mut d = BigInt::one();
         let mut iters = 0usize;
         while d.is_one() && iters < 200_000 {
+            if *remaining == 0 {
+                return Err(format!(
+                    "factorization exceeded step budget while factoring composite integer {n}"
+                ));
+            }
+            *remaining -= 1;
             x = (&x * &x + &c) % n;
             y = (&y * &y + &c) % n;
             y = (&y * &y + &c) % n;
@@ -290,20 +296,34 @@ fn pollard_rho_step(n: &BigInt) -> Option<BigInt> {
             iters += 1;
         }
         if d > BigInt::one() && &d < n {
-            return Some(d);
+            return Ok(Some(d));
         }
     }
-    None
+    Ok(None)
 }
 
-pub fn factor_distinct_primes_big(n: &BigInt) -> Result<Vec<BigInt>, String> {
+pub fn factor_distinct_primes_big_budget(
+    n: &BigInt,
+    max_steps: usize,
+) -> Result<Vec<BigInt>, String> {
     if *n <= BigInt::one() {
         return Ok(Vec::new());
     }
+    let mut remaining = if max_steps == 0 {
+        usize::MAX
+    } else {
+        max_steps
+    };
     let mut rem = n.clone();
     let mut primes = Vec::new();
     let mut d: u64 = 2;
     while d * d <= 1_000_000_000 && BigInt::from(d) * BigInt::from(d) <= rem {
+        if remaining == 0 {
+            return Err(format!(
+                "factorization exceeded step budget ({max_steps}) while factoring {n}"
+            ));
+        }
+        remaining -= 1;
         let bd = BigInt::from(d);
         if (&rem % &bd).is_zero() {
             primes.push(bd.clone());
@@ -328,7 +348,7 @@ pub fn factor_distinct_primes_big(n: &BigInt) -> Result<Vec<BigInt>, String> {
                 }
                 continue;
             }
-            let factor = pollard_rho_step(&cur).ok_or_else(|| {
+            let factor = pollard_rho_step_budget(&cur, &mut remaining)?.ok_or_else(|| {
                 format!("factorization did not converge for composite integer {cur}")
             })?;
             stack.push(cur / &factor);
@@ -340,19 +360,27 @@ pub fn factor_distinct_primes_big(n: &BigInt) -> Result<Vec<BigInt>, String> {
     Ok(primes)
 }
 
-pub fn totient_big(n: &BigInt) -> Result<BigInt, String> {
+pub fn factor_distinct_primes_big(n: &BigInt) -> Result<Vec<BigInt>, String> {
+    factor_distinct_primes_big_budget(n, 0)
+}
+
+pub fn totient_big_budget(n: &BigInt, max_steps: usize) -> Result<BigInt, String> {
     if *n <= BigInt::zero() {
         return Err("totient(n) requires n >= 1".to_string());
     }
     if n.is_one() {
         return Ok(BigInt::one());
     }
-    let primes = factor_distinct_primes_big(n)?;
+    let primes = factor_distinct_primes_big_budget(n, max_steps)?;
     let mut res = n.clone();
     for p in primes {
         res = (res / &p) * (&p - BigInt::one());
     }
     Ok(res)
+}
+
+pub fn totient_big(n: &BigInt) -> Result<BigInt, String> {
+    totient_big_budget(n, 0)
 }
 
 pub fn is_primitive_root_big(g: &BigInt, p: &BigInt) -> Result<bool, String> {

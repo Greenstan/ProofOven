@@ -90,13 +90,12 @@ impl<'a> Deriver<'a> {
                         span,
                     ));
                 }
-                let inv = gf_inv_const(a, deg, poly);
-                if inv == 0 {
+                let Some(inv) = gf_inv_const(a, deg, poly) else {
                     return Err(NotInvertible::new(
                         "field multiplier has no inverse",
                         span,
                     ));
-                }
+                };
                 return Ok(sp(Expr::Int(inv as i128)));
             }
             if let Some(m) = modulus {

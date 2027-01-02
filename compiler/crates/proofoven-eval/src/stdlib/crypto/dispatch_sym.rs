@@ -21,10 +21,10 @@ pub(super) fn call_sym(
     let res = match name {
         "SHA256" => (|| {
             let data: Cow<'_, [u8]> = if pos_args.len() == 1 {
-                if let Value::Bytes(bs) = &pos_args[0] {
-                    Cow::Borrowed(bs.as_slice())
-                } else {
-                    Cow::Owned(encode_hash_inputs(pos_args)?)
+                match &pos_args[0] {
+                    Value::Bytes(bs) => Cow::Borrowed(bs.as_slice()),
+                    Value::Str(s) => Cow::Borrowed(s.as_bytes()),
+                    _ => Cow::Owned(encode_hash_inputs(pos_args)?),
                 }
             } else {
                 Cow::Owned(encode_hash_inputs(pos_args)?)
@@ -38,10 +38,10 @@ pub(super) fn call_sym(
         })(),
         "SHA3_256" => (|| {
             let data: Cow<'_, [u8]> = if pos_args.len() == 1 {
-                if let Value::Bytes(bs) = &pos_args[0] {
-                    Cow::Borrowed(bs.as_slice())
-                } else {
-                    Cow::Owned(encode_hash_inputs(pos_args)?)
+                match &pos_args[0] {
+                    Value::Bytes(bs) => Cow::Borrowed(bs.as_slice()),
+                    Value::Str(s) => Cow::Borrowed(s.as_bytes()),
+                    _ => Cow::Owned(encode_hash_inputs(pos_args)?),
                 }
             } else {
                 Cow::Owned(encode_hash_inputs(pos_args)?)
@@ -58,10 +58,10 @@ pub(super) fn call_sym(
         })(),
         "BLAKE3" => (|| {
             let data: Cow<'_, [u8]> = if pos_args.len() == 1 {
-                if let Value::Bytes(bs) = &pos_args[0] {
-                    Cow::Borrowed(bs.as_slice())
-                } else {
-                    Cow::Owned(encode_hash_inputs(pos_args)?)
+                match &pos_args[0] {
+                    Value::Bytes(bs) => Cow::Borrowed(bs.as_slice()),
+                    Value::Str(s) => Cow::Borrowed(s.as_bytes()),
+                    _ => Cow::Owned(encode_hash_inputs(pos_args)?),
                 }
             } else {
                 Cow::Owned(encode_hash_inputs(pos_args)?)
@@ -151,8 +151,10 @@ pub(super) fn call_sym(
                 return Err("AES128.encrypt requires 16-byte key and 16-byte pt".to_string());
             }
             if session.opts.trace_into_primitives {
-                let pt_arr: [u8; 16] = pt.try_into().unwrap();
-                let key_arr: [u8; 16] = key.try_into().unwrap();
+                let mut pt_arr = [0u8; 16];
+                pt_arr.copy_from_slice(&pt);
+                let mut key_arr = [0u8; 16];
+                key_arr.copy_from_slice(&key);
                 let ct = crate::stdlib::trace_primitives::trace_aes128_to_session(
                     &pt_arr, &key_arr, session,
                 );

@@ -64,10 +64,15 @@ fn low_bytes_mask(n: usize) -> u64 {
 }
 
 fn ascon_aead128_init(key: &[u8; 16], nonce: &[u8; 16], aad: &[u8]) -> ([u64; 5], u64, u64) {
-    let k0 = u64::from_le_bytes(key[0..8].try_into().unwrap());
-    let k1 = u64::from_le_bytes(key[8..16].try_into().unwrap());
-    let n0 = u64::from_le_bytes(nonce[0..8].try_into().unwrap());
-    let n1 = u64::from_le_bytes(nonce[8..16].try_into().unwrap());
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&key[0..8]);
+    let k0 = u64::from_le_bytes(b);
+    b.copy_from_slice(&key[8..16]);
+    let k1 = u64::from_le_bytes(b);
+    b.copy_from_slice(&nonce[0..8]);
+    let n0 = u64::from_le_bytes(b);
+    b.copy_from_slice(&nonce[8..16]);
+    let n1 = u64::from_le_bytes(b);
 
     let mut s = [ASCON_AEAD128_IV, k0, k1, n0, n1];
     ascon_permute(&mut s, 12);

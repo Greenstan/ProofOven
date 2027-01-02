@@ -1,9 +1,9 @@
-use crate::stdlib::crypto::{bls_hash_to_g1, make_bls_g1_point, make_bls_g2_point, make_bls_gt_point, value_to_bls_g1_affine, value_to_bls_g2, value_to_bls_g2_affine, value_to_bls_gt};
+use crate::stdlib::crypto::{bls_hash_to_g1, make_bls_g1_point, make_bls_g2_point, make_bls_gt_point, value_to_bls_g1_affine, value_to_bls_g2_affine, value_to_bls_gt};
 use crate::stdlib::{bigint_to_value, value_to_bigint};
 use crate::value::Value;
-use ark_bls12_381::{Bls12_381, Fr as BlsFr, G1Projective, G2Projective};
+use ark_bls12_381::{Bls12_381, Fq12, Fr as BlsFr, G1Projective, G2Projective};
 use ark_ec::pairing::Pairing;
-use ark_ec::PrimeGroup;
+use ark_ec::{AffineRepr, PrimeGroup};
 use ark_ff::{Field as ArkField, One as ArkOne, Zero as ArkZero};
 use rand::RngCore;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +37,7 @@ fn parse_attr_list(v: &Value, name: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn abe_hash_attr_g1(attr: &str) -> G1Projective {
+fn abe_hash_attr_g1(attr: &str) -> Result<G1Projective, String> {
     let mut buf = Vec::with_capacity(24 + attr.len());
     buf.extend_from_slice(b"ProofOven::ABE::attr::");
     buf.extend_from_slice(attr.as_bytes());
@@ -84,7 +84,7 @@ pub(super) fn abe_keygen(msk: &Value, attrs_val: &Value, rng: &mut impl RngCore)
     let mut attr_keys = BTreeMap::new();
     for attr in &attrs {
         let r_a = sample_bls_fr_nonzero(rng);
-        let h_a = abe_hash_attr_g1(attr);
+        let h_a = abe_hash_attr_g1(attr)?;
         let d_a = g1 * r_u + h_a * r_a;
         let dp_a = g2 * r_a;
 
@@ -115,13 +115,20 @@ pub(super) fn abe_encrypt(
     let Value::Map(pm) = pk else {
         return Err("ABE.encrypt expects pk map".to_string());
     };
-    let h2 = value_to_bls_g2(pm.get("h2").ok_or("pk missing h2")?)?;
+    let h2_aff = value_to_bls_g2_affine(pm.get("h2").ok_or("pk missing h2")?)?;
+    if h2_aff.is_zero() {
+        return Err("ABE.encrypt: identity h2 public key is rejected".to_string());
+    }
+    let h2: G2Projective = h2_aff.into();
     let egg_alpha = value_to_bls_gt(pm.get("egg_alpha").ok_or("pk missing egg_alpha")?)?;
+    if egg_alpha.0 == Fq12::ONE {
+        return Err("ABE.encrypt: identity egg_alpha public key is rejected".to_string());
+    }
     let required_attrs = parse_attr_list(required_attrs_val, "ABE.encrypt required_attrs")?;
     let m = required_attrs.len();
-    if threshold == 0 || threshold > m {
+    if threshold == 0 || threshold > m || threshold > 4096 {
         return Err(format!(
-            "ABE.encrypt requires 1 <= threshold <= len(required_attrs) (got threshold={threshold}, len={m})"
+            "ABE.encrypt requires 1 <= threshold <= min(len(required_attrs), 4096) (got threshold={threshold}, len={m})"
         ));
     }
 
@@ -150,7 +157,7 @@ pub(super) fn abe_encrypt(
             q_i = q_i * x + *c;
         }
         let c_i = g2 * q_i;
-        let cp_i = abe_hash_attr_g1(attr) * q_i;
+        let cp_i = abe_hash_attr_g1(attr)? * q_i;
 
         aad.extend_from_slice(&(attr.len() as u32).to_be_bytes());
         aad.extend_from_slice(attr.as_bytes());
@@ -189,13 +196,21 @@ pub(super) fn abe_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
     let Some(Ok(d_point)) = sm.get("D").map(value_to_bls_g1_affine) else {
         return Ok(Value::Unit);
     };
+    if d_point.is_zero() {
+        return Ok(Value::Unit);
+    }
     let Value::Map(attr_keys) = sm.get("attr_keys").ok_or("sk missing attr_keys")? else {
         return Ok(Value::Unit);
     };
-    let threshold = cm.get("threshold").ok_or("ct missing threshold")?.as_i128()? as usize;
+    let Ok(threshold) = usize::try_from(cm.get("threshold").ok_or("ct missing threshold")?.as_i128()?) else {
+        return Ok(Value::Unit);
+    };
     let Some(Ok(c_point)) = cm.get("C").map(value_to_bls_g2_affine) else {
         return Ok(Value::Unit);
     };
+    if c_point.is_zero() {
+        return Ok(Value::Unit);
+    }
     let Value::List(policy_shares) = cm.get("policy_shares").ok_or("ct missing policy_shares")? else {
         return Ok(Value::Unit);
     };
@@ -208,7 +223,12 @@ pub(super) fn abe_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
     let Ok(tag) = cm.get("tag").ok_or("").and_then(|v| v.as_bytes().map_err(|_| "")) else {
         return Ok(Value::Unit);
     };
-    if nonce_vec.len() != 12 || tag.len() != 32 || threshold == 0 {
+    if nonce_vec.len() != 12
+        || tag.len() != 32
+        || threshold == 0
+        || threshold > policy_shares.len()
+        || threshold > 4096
+    {
         return Ok(Value::Unit);
     }
 
@@ -232,6 +252,9 @@ pub(super) fn abe_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
                 let Ok(idx) = sh.get("index").ok_or("").and_then(|v| v.as_i128().map_err(|_| "")) else {
                     return Ok(Value::Unit);
                 };
+                let Ok(idx_u64) = u64::try_from(idx) else {
+                    return Ok(Value::Unit);
+                };
                 let Some(Ok(c_i)) = sh.get("c_i").map(value_to_bls_g2_affine) else {
                     return Ok(Value::Unit);
                 };
@@ -244,7 +267,7 @@ pub(super) fn abe_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
                 let Some(Ok(dp_a)) = ak.get("dp_a").map(value_to_bls_g2_affine) else {
                     return Ok(Value::Unit);
                 };
-                matched.push((BlsFr::from(idx as u64), d_a, dp_a, c_i, cp_i));
+                matched.push((BlsFr::from(idx_u64), d_a, dp_a, c_i, cp_i));
             }
         }
     }
@@ -279,6 +302,9 @@ pub(super) fn abe_decrypt(sk: &Value, ct: &Value) -> Result<Value, String> {
     }
 
     let egg_alpha_s = Bls12_381::multi_pairing(g1_terms, g2_terms);
+    if egg_alpha_s.0 == Fq12::ONE {
+        return Ok(Value::Unit);
+    }
     let kem_bytes = serialize_bls_gt_bytes(egg_alpha_s);
     let dek = sha256_chunks(&[b"ProofOven::ABE::kem::", &kem_bytes]);
 

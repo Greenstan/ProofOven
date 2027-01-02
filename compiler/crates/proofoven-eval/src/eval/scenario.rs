@@ -6,6 +6,8 @@ use crate::value::{EvalOptions, Value};
 use proofoven_syntax::{Expr, InputBindKind};
 use std::collections::BTreeMap;
 
+const MAX_GEN_LIST_LEN: usize = 100_000;
+
 impl EvalSession {
     pub fn run_scenario(&mut self, sc: &ScenarioDef) -> Result<Value, String> {
         let explicit_seed = self.opts.seed_explicit || self.opts.seed != EvalOptions::default().seed;
@@ -20,6 +22,18 @@ impl EvalSession {
             sc.seed.unwrap_or(self.opts.seed)
         };
         let mut s = self.fork_with_seed(seed);
+        if !explicit_seed && sc.seed.is_some() && !self.opts.random_inputs {
+            s.opts.seed_bytes = None;
+            s.reset_for_trial(seed);
+        }
+        if sc.inputs.len() > dist::MAX_RANGE_MATERIALIZE {
+            return Err(format!(
+                "scenario '{}' input count {} exceeds limit ({})",
+                sc.name,
+                sc.inputs.len(),
+                dist::MAX_RANGE_MATERIALIZE
+            ));
+        }
         s.coin_pins.clear();
         s.active_attacks = sc.attacks.clone();
         s.pending_attack_deliveries.clear();
@@ -51,21 +65,30 @@ impl EvalSession {
                 let val = s.eval_expr(value)?;
                 let party = bind.node.target.first().cloned().unwrap_or_default();
                 let rd = match round {
-                    Some(r) => s
-                        .eval_expr(r)?
-                        .as_i128()
-                        .map_err(|e| format!("invalid coins round for {key}: {e}"))?
-                        .max(0) as u64,
+                    Some(r) => {
+                        let ri = s
+                            .eval_expr(r)?
+                            .as_i128()
+                            .map_err(|e| format!("invalid coins round for {key}: {e}"))?;
+                        u64::try_from(ri).map_err(|_| {
+                            format!(
+                                "invalid coins round for {key}: {ri} (must be in 0..={})",
+                                u64::MAX
+                            )
+                        })?
+                    }
                     None => s.current_round,
                 };
                 s.coin_pins
                     .entry((party.clone(), rd))
                     .or_default()
                     .push_back(val.clone());
-                s.coin_pins
-                    .entry((format!("{party}:{label}"), rd))
-                    .or_default()
-                    .push_back(val);
+                if !label.is_empty() {
+                    s.coin_pins
+                        .entry((format!("{party}:{label}"), rd))
+                        .or_default()
+                        .push_back(val);
+                }
                 continue;
             }
             let leaf = bind.node.target.last().cloned().unwrap_or_default();
@@ -88,7 +111,30 @@ impl EvalSession {
             let indices: Option<Vec<Value>> = match &bind.node.index {
                 Some(idx_expr) => {
                     let iv = s.eval_expr(idx_expr)?;
-                    if dist::is_range_value(&iv) {
+                    if let Value::Range {
+                        start,
+                        end,
+                        inclusive: inc,
+                        step,
+                    } = iv
+                    {
+                        let count = Value::range_len(start, end, inc, step);
+                        if count > dist::MAX_RANGE_MATERIALIZE as u128 {
+                            return Err(format!(
+                                "range length {count} exceeds materialization limit ({})",
+                                dist::MAX_RANGE_MATERIALIZE
+                            ));
+                        }
+                        let mut it = s
+                            .eval_iterable_lazy(idx_expr)
+                            .map_err(|e| e.into_error_string())?;
+                        let mut out = Vec::with_capacity(count as usize);
+                        while let Some(v) = it.next_value() {
+                            s.tick().map_err(|e| e.into_error_string())?;
+                            out.push(v);
+                        }
+                        Some(out)
+                    } else if dist::is_range_value(&iv) {
                         let (start, end, inc, _rev) = dist::range_bounds(&iv)?;
                         let count = dist::range_len(start, end, inc);
                         if count > dist::MAX_RANGE_MATERIALIZE as u128 {
@@ -119,7 +165,16 @@ impl EvalSession {
                     s.eval_gen_override_for_bind(gfn, bind.node.index.as_ref(), bind_idx as i128 + 1)?;
                 if is_range {
                     match gv {
-                        Value::List(xs) => values = xs,
+                        Value::List(xs) => {
+                            if xs.len() > MAX_GEN_LIST_LEN {
+                                return Err(format!(
+                                    "scenario '{}': gen_override returned list of length {} exceeding limit ({MAX_GEN_LIST_LEN})",
+                                    sc.name,
+                                    xs.len()
+                                ));
+                            }
+                            values = xs;
+                        }
                         other => {
                             let n = indices.as_ref().map(|v| v.len()).unwrap_or(1);
                             values = vec![other; n];
@@ -136,7 +191,8 @@ impl EvalSession {
                             _ => None,
                         };
                         if is_range {
-                            for idxv in indices.as_ref().unwrap() {
+                            for idxv in indices.as_deref().unwrap_or(&[]) {
+                                s.tick().map_err(|e| e.into_error_string())?;
                                 s.push_scope();
                                 s.define_local("r".to_string(), idxv.clone());
                                 let ev = s.eval_expr(e);
@@ -175,6 +231,7 @@ impl EvalSession {
                             let idxv = indices.as_ref().and_then(|v| v.get(idx_i)).cloned();
                             let mut attempts = 0usize;
                             loop {
+                                s.tick().map_err(|e| e.into_error_string())?;
                                 attempts += 1;
                                 if attempts > 10_000 {
                                     return Err(format!(
@@ -231,7 +288,16 @@ impl EvalSession {
                         if is_range {
                             let gv = s.eval_generator_for_bind(bind.node.index.as_ref(), g)?;
                             match gv {
-                                Value::List(xs) => values = xs,
+                                Value::List(xs) => {
+                                    if xs.len() > MAX_GEN_LIST_LEN {
+                                        return Err(format!(
+                                            "scenario '{}': generator returned list of length {} exceeding limit ({MAX_GEN_LIST_LEN})",
+                                            sc.name,
+                                            xs.len()
+                                        ));
+                                    }
+                                    values = xs;
+                                }
                                 other => values.push(other),
                             }
                         } else if bind.node.index.is_some() {
@@ -373,6 +439,14 @@ impl EvalSession {
                             ));
                         }
                     }
+                    for (party, pv) in &s.party_views {
+                        if let Some(msg) = &pv.aborted {
+                            return Err(format!(
+                                "scenario '{}' expect `no_abort` failed: party `{party}` aborted with `{msg}`",
+                                sc.name
+                            ));
+                        }
+                    }
                 }
                 Expr::Ident(name) if name == "no_nonce_reuse" => {
                     let mut seen: BTreeMap<String, String> = BTreeMap::new();
@@ -416,10 +490,20 @@ impl EvalSession {
                     let round = args
                         .iter()
                         .find(|a| a.name.as_deref() == Some("round"))
-                        .map(|a| s.eval_expr(&a.value))
-                        .transpose()?
-                        .and_then(|v| v.as_i128().ok())
-                        .map(|r| r as u64);
+                        .map(|a| {
+                            let ri = s
+                                .eval_expr(&a.value)?
+                                .as_i128()
+                                .map_err(|e| format!("scenario '{}': invalid abort_on_replay round: {e}", sc.name))?;
+                            u64::try_from(ri).map_err(|_| {
+                                format!(
+                                    "scenario '{}': abort_on_replay round {ri} out of range (must be in 0..={})",
+                                    sc.name,
+                                    u64::MAX
+                                )
+                            })
+                        })
+                        .transpose()?;
                     let aborted_party = s
                         .party_views
                         .get(&party)

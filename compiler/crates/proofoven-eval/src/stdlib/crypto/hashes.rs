@@ -1,6 +1,6 @@
 use crate::eval::EvalSession;
 use crate::stdlib::text_bytes::hex_encode;
-use crate::stdlib::value_to_bytes_compact;
+use crate::stdlib::value_to_bytes_compact_tagged;
 use crate::value::Value;
 use sha2::Digest;
 use sha2::Sha256;
@@ -393,9 +393,19 @@ impl Shake128Stream {
 
 
 pub(super) fn encode_hash_inputs(args: &[Value]) -> Result<Vec<u8>, String> {
+    if args.len() == 1 {
+        return match &args[0] {
+            Value::Bytes(bs) => Ok(bs.clone()),
+            Value::Str(s) => Ok(s.as_bytes().to_vec()),
+            other => value_to_bytes_compact_tagged(other),
+        };
+    }
     let mut buf = Vec::new();
+    buf.extend_from_slice(&(args.len() as u64).to_be_bytes());
     for a in args {
-        buf.extend_from_slice(&value_to_bytes_compact(a)?);
+        let part = value_to_bytes_compact_tagged(a)?;
+        buf.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        buf.extend_from_slice(&part);
     }
     Ok(buf)
 }

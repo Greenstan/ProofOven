@@ -89,13 +89,13 @@ pub(super) fn bigint_to_bls_fr(n: &BigInt) -> BlsFr {
 
 pub(super) fn bls_fr_to_bigint(fr: BlsFr) -> BigInt {
     let mut buf = Vec::new();
-    fr.into_bigint().serialize_uncompressed(&mut buf).expect("fr serialize");
+    let _ = fr.into_bigint().serialize_uncompressed(&mut buf);
     BigInt::from_bytes_le(Sign::Plus, &buf)
 }
 
 pub(super) fn serialize_bls_gt_bytes(gt: PairingOutput<Bls12_381>) -> Vec<u8> {
     let mut buf = Vec::new();
-    gt.0.serialize_compressed(&mut buf).expect("gt serialize");
+    let _ = gt.0.serialize_compressed(&mut buf);
     buf
 }
 

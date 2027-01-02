@@ -43,6 +43,11 @@ fn redact_party_view(pv: &mut PartyView) {
 fn redact_value(val: &mut Value) {
     match val {
         Value::PartyViewVal(pv) => redact_party_view(pv),
+        Value::Struct { fields, .. } => {
+            for v in fields.values_mut() {
+                redact_value(v);
+            }
+        }
         Value::Map(m) => {
             for v in m.values_mut() {
                 redact_value(v);
@@ -62,12 +67,16 @@ fn redact_detail_string(detail: &str) -> String {
     let mut out = String::with_capacity(detail.len());
     let mut i = 0;
     while i < bytes.len() {
-        let ch = detail[i..].chars().next().unwrap();
+        let Some(ch) = detail[i..].chars().next() else {
+            break;
+        };
         if ch.is_ascii_alphabetic() || ch == '_' {
             let start = i;
             i += ch.len_utf8();
             while i < bytes.len() {
-                let c = detail[i..].chars().next().unwrap();
+                let Some(c) = detail[i..].chars().next() else {
+                    break;
+                };
                 if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
                     i += c.len_utf8();
                 } else {
@@ -110,7 +119,9 @@ fn redact_detail_string(detail: &str) -> String {
                     }
                 } else {
                     while j < bytes.len() {
-                        let c = detail[j..].chars().next().unwrap();
+                        let Some(c) = detail[j..].chars().next() else {
+                            break;
+                        };
                         if matches!(c, ',' | ')' | '}' | ']' | ';') || c.is_whitespace() {
                             break;
                         }

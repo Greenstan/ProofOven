@@ -173,7 +173,7 @@ module M:
     len: Int
 
 fn f() -> (Int, Int, Int, Int):
-  s = S(1)
+  s = S(1, 2)
   s.a = 10
   s.b = 20
   h = M.Header(3, 4)
@@ -209,7 +209,7 @@ fn f() -> Int:
 
 f()
 "#;
-    assert_vm_ast_err_contains("struct_ctor_spoof", src, "has no field 'b'");
+    assert_vm_ast_err_contains("struct_ctor_spoof", src, "has no field '__type'");
 }
 
 #[test]

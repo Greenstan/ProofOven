@@ -16,6 +16,10 @@ pub(super) fn is_static_global_binding(v: &Value) -> bool {
 pub(super) fn collect_lambda_free_vars(body: &LambdaBody, params: &[Param], out: &mut BTreeSet<String>) {
     let mut bound = BTreeSet::new();
     for p in params {
+        // DS:EXT-GW5-224: Capture free variables referenced in lambda parameter defaults.
+        if let Some(default_expr) = &p.default {
+            collect_expr_idents(&default_expr.node, &bound, out);
+        }
         bound.insert(p.name.clone());
     }
     match body {
@@ -190,6 +194,9 @@ fn collect_expr_idents(expr: &Expr, bound: &BTreeSet<String>, out: &mut BTreeSet
         Expr::Lambda { params, body } => {
             let mut inner = bound.clone();
             for p in params {
+                if let Some(default_expr) = &p.default {
+                    collect_expr_idents(&default_expr.node, &inner, out);
+                }
                 inner.insert(p.name.clone());
             }
             match body {

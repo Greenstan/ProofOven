@@ -8,7 +8,7 @@ mod indexing;
 mod stack_logic;
 
 use super::types::{BytecodeChunk, Frame, IterState, Op, VmVal};
-use crate::eval::{coerce_for_type_expr, EvalSession};
+use crate::eval::{coerce_and_check_type, EvalSession};
 use crate::value::Value;
 use std::sync::Arc;
 
@@ -177,7 +177,7 @@ fn exec_vm_inner(
             }
         } else if cur_chunk.has_non_byte_param_coercion {
             if let Some(ty) = cur_chunk.param_types.get(i).and_then(|t| t.as_ref()) {
-                match coerce_for_type_expr(v.into_value(), Some(ty), session) {
+                match coerce_and_check_type(v.into_value(), Some(ty), session) {
                     Ok(coerced) => v = VmVal::from_value(coerced),
                     Err(e) => return vm.bail(session, e),
                 }
@@ -216,6 +216,9 @@ fn exec_vm_inner(
             Op::LoadGlobal(name_idx) => {
                 stack_logic::exec_load_global(&mut vm, session, cur_chunk, *name_idx, next_pc)
             }
+            Op::LoadGlobalOrIdentStr(name_idx) => stack_logic::exec_load_global_or_ident_str(
+                &mut vm, session, cur_chunk, *name_idx, next_pc,
+            ),
             Op::Pop => {
                 vm.stack.pop();
                 vm.pc = next_pc;
@@ -273,6 +276,7 @@ fn exec_vm_inner(
             Op::Neg => stack_logic::exec_neg(&mut vm, next_pc),
             Op::BitNot => stack_logic::exec_bit_not(&mut vm, next_pc),
             Op::Not => stack_logic::exec_not(&mut vm, next_pc),
+            Op::EnsureBool => stack_logic::exec_ensure_bool(&mut vm, next_pc),
             Op::Inv => stack_logic::exec_inv(&mut vm, session, next_pc),
             Op::Eq => imm_cmp::exec_eq(&mut vm, false, next_pc),
             Op::EqLit => imm_cmp::exec_eq(&mut vm, true, next_pc),
@@ -384,7 +388,10 @@ fn exec_vm_inner(
             Op::Return => match calls::exec_return(&mut vm, session, cur_chunk) {
                 Ok(Some(val)) => return Ok(val),
                 Ok(None) => {
-                    cur_chunk = chunks[vm.cur_id].as_ref().unwrap().as_ref();
+                    let Some(caller_chunk) = chunks.get(vm.cur_id).and_then(|c| c.as_ref()) else {
+                        return vm.bail(session, "missing caller VM chunk".to_string());
+                    };
+                    cur_chunk = caller_chunk.as_ref();
                     Ok(())
                 }
                 Err(e) => Err(e),

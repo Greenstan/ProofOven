@@ -6,6 +6,41 @@ use crate::vm::builtin_dispatch::{
 use crate::vm::types::{BuiltinCallSite, Op, NO_SLOT};
 use proofoven_syntax::{CallArg, Expr, Pattern, Spanned};
 
+fn lower_named_user_args(param_names: &[String], args: &[CallArg]) -> Option<Vec<CallArg>> {
+    let mut positional: Vec<&CallArg> = Vec::new();
+    let mut named: Vec<(&str, &CallArg)> = Vec::new();
+    for a in args {
+        if let Some(name) = &a.name {
+            if !param_names.iter().any(|p| p == name) {
+                return None;
+            }
+            if named.iter().any(|(k, _)| *k == name.as_str()) {
+                return None;
+            }
+            named.push((name.as_str(), a));
+        } else {
+            positional.push(a);
+        }
+    }
+    if positional.len() > param_names.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(param_names.len());
+    for (idx, param) in param_names.iter().enumerate() {
+        let pos_arg = positional.get(idx).copied();
+        let named_arg = named.iter().find(|(k, _)| *k == param.as_str()).map(|(_, a)| *a);
+        if pos_arg.is_some() && named_arg.is_some() {
+            return None;
+        }
+        let picked = pos_arg.or(named_arg)?;
+        out.push(CallArg {
+            name: None,
+            value: picked.value.clone(),
+        });
+    }
+    Some(out)
+}
+
 impl<'a> Compiler<'a> {
     pub(super) fn compile_call(
         &mut self,
@@ -17,14 +52,27 @@ impl<'a> Compiler<'a> {
             return None;
         }
         let had_positional = args.iter().any(|a| a.name.is_none());
-        let callee_path = extract_ident_field_path(&callee.node).map(|(root, fields)| {
+        let ident_path = extract_ident_field_path(&callee.node);
+        let is_local_shadow = ident_path
+            .as_ref()
+            .is_some_and(|(root, _)| self.lookup_local(root).is_some());
+        let callee_path = ident_path.as_ref().map(|(root, fields)| {
             if fields.is_empty() {
-                root.to_string()
+                (*root).to_string()
             } else {
                 format!("{root}.{}", fields.join("."))
             }
         });
+        let is_user_fn_target = !is_local_shadow
+            && ident_path.as_ref().is_some_and(|(root, fields)| {
+                (fields.is_empty() && self.fn_ids.contains_key(*root))
+                    || callee_path
+                        .as_deref()
+                        .is_some_and(|p| self.fn_params.contains_key(p))
+            });
+        let is_shadowed_or_user_fn = is_local_shadow || is_user_fn_target;
         if had_positional
+            && !is_shadowed_or_user_fn
             && callee_path
                 .as_deref()
                 .and_then(lookup_stdlib_arg_order_path)
@@ -37,10 +85,33 @@ impl<'a> Compiler<'a> {
             return None;
         }
         let lowered_args;
+        let mut user_named_reordered = false;
         let args = if args.iter().any(|a| a.name.is_some()) {
-            let full = callee_path?;
-            lowered_args = lower_named_stdlib_args(&full, args)?;
-            &lowered_args[..]
+            // Never permute named arguments when a local variable shadows the callee root.
+            if is_local_shadow {
+                return None;
+            }
+            let (root, fields) = ident_path.as_ref()?;
+            let full = callee_path.as_deref()?;
+            if fields.is_empty() && self.fn_ids.contains_key(*root) {
+                let param_names = self.fn_params.get(*root)?;
+                lowered_args = lower_named_user_args(param_names, args)?;
+                user_named_reordered = true;
+                &lowered_args[..]
+            } else if let Some(param_names) = self.fn_params.get(full) {
+                lowered_args = lower_named_user_args(param_names, args)?;
+                user_named_reordered = true;
+                &lowered_args[..]
+            } else {
+                if self.fn_ids.contains_key(*root) {
+                    return None;
+                }
+                if resolve_stdlib_callable(*root, fields).is_none() {
+                    return None;
+                }
+                lowered_args = lower_named_stdlib_args(full, args)?;
+                &lowered_args[..]
+            }
         } else {
             args
         };
@@ -91,7 +162,7 @@ impl<'a> Compiler<'a> {
                         return Some(());
                     }
                 }
-                if !self.fn_ids.contains_key(root) {
+                if !self.fn_ids.contains_key(root) && !user_named_reordered {
                     if let Some(builtin) = resolve_stdlib_callable(root, &fields) {
                         let mut arg_slots = Vec::with_capacity(args.len());
                         let mut stack_argc = 0usize;
