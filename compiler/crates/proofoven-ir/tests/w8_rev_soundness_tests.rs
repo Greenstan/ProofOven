@@ -905,3 +905,90 @@ fn w8_r3_l2_word_width_cap_aligned() {
         "Bits(65537) must remain accepted up to 1_048_576"
     );
 }
+
+#[test]
+fn w8_phase_f_lowercase_enum_variant_match_not_irrefutable() {
+    // Lowercase declared enum variant `ok` in a single-arm match must NOT be treated
+    // as irrefutable/definitely-exiting: inside `if cond:`, the branch does NOT
+    // definitely exit, so the trailing mask use MUST still execute in flow analysis
+    // and trigger E_TYPE_NONCE_REUSE.
+    assert_reuse(
+        r#"level L2
+enum tag:
+  ok
+  err
+fn helper(cond: Bool, x: tag, k: Bits(128), m1: Bits(128), m2: Bits(128)):
+  if cond:
+    match x:
+      ok => {
+        return m1 xor k
+      }
+  return m2 xor k
+fn bad(cond: Bool, x: tag, m1: Bits(128), m2: Bits(128)):
+  k <-$ Bits(128)
+  return helper(cond, x, k, m1, m2)
+"#,
+        "single-arm match on lowercase enum variant `ok` must not prune trailing mask reuse",
+    );
+}
+
+#[test]
+fn f_rt_01_match_preserves_scrutinee_taint() {
+    // Scalar match binding must propagate scrutinee alias/mask taint (`P1-ret`).
+    assert_reuse(
+        r#"level L2
+fn helper(k: Bits(128), m1: Bits(128), m2: Bits(128)):
+  c1 = m1 xor m1
+  match k:
+    x => {
+      c1 = m1 xor x
+    }
+  c2 = m2 xor k
+  return (c1, c2)
+fn bad(m1: Bits(128), m2: Bits(128)):
+  k <-$ Bits(128)
+  return helper(k, m1, m2)
+"#,
+        "F-RT-01 scalar match binding must preserve scrutinee taint",
+    );
+
+    // Tuple match destructuring must propagate per-element alias/mask taint (`P1b`).
+    assert_reuse(
+        r#"level L2
+fn helper(k: Bits(128), m1: Bits(128), m2: Bits(128)):
+  c1 = m1 xor m1
+  match (k, m1):
+    (x, y) => {
+      c1 = y xor x
+    }
+  c2 = m2 xor k
+  return (c1, c2)
+fn bad(m1: Bits(128), m2: Bits(128)):
+  k <-$ Bits(128)
+  return helper(k, m1, m2)
+"#,
+        "F-RT-01 tuple match destructuring must preserve scrutinee taint",
+    );
+
+    // Positive control: disjoint match arms using `k` once each with no post-match reuse.
+    let disjoint_ok = r#"level L2
+enum tag:
+  ok
+  err
+fn helper(t: tag, k: Bits(128), m1: Bits(128), m2: Bits(128)):
+  match t:
+    ok => {
+      return m1 xor k
+    }
+    err => {
+      return m2 xor k
+    }
+fn ok_use(t: tag, m1: Bits(128), m2: Bits(128)):
+  k <-$ Bits(128)
+  return helper(t, k, m1, m2)
+"#;
+    assert!(
+        !has_error_code(&check_src(disjoint_ok), "E_TYPE_NONCE_REUSE"),
+        "disjoint match arms without post-match reuse must not fire E_TYPE_NONCE_REUSE"
+    );
+}

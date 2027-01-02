@@ -3,7 +3,7 @@
 
 Parses `compiler/crates/proofoven-syntax/src/keywords.rs` as the single source of truth and
 verifies 100% parity across:
-  1. compiler/crates/proofoven-syntax/src/lexer.rs
+  1. compiler/crates/proofoven-syntax/src/lexer/keywords.rs
   2. editors/vscode/syntaxes/oven.tmLanguage.json
   3. editors/neovim/syntax/oven.vim
   4. editors/git/ProofOven.sublime-syntax
@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KEYWORDS_RS = ROOT / "compiler/crates/proofoven-syntax/src/keywords.rs"
-LEXER_RS = ROOT / "compiler/crates/proofoven-syntax/src/lexer.rs"
+LEXER_RS = ROOT / "compiler/crates/proofoven-syntax/src/lexer/keywords.rs"
 TM_GRAMMAR = ROOT / "editors/vscode/syntaxes/oven.tmLanguage.json"
 VIM_SYNTAX = ROOT / "editors/neovim/syntax/oven.vim"
 SUBLIME_SYNTAX = ROOT / "editors/git/ProofOven.sublime-syntax"
@@ -190,11 +190,11 @@ def check_lexer(tables: CanonicalTables) -> list[str]:
     src = LEXER_RS.read_text(encoding="utf-8")
     m = re.search(r"pub fn keyword_or_ident\(text:\s*&str\)\s*->\s*TokenKind\s*\{(.*?)\}", src, re.S)
     if not m:
-        errors.append("lexer.rs: `pub fn keyword_or_ident` not found")
+        errors.append("lexer/keywords.rs: `pub fn keyword_or_ident` not found")
         return errors
     body = m.group(1)
     if "crate::keywords::hard_keyword_token" not in body:
-        errors.append("lexer.rs: `keyword_or_ident` does not delegate to `crate::keywords::hard_keyword_token`")
+        errors.append("lexer/keywords.rs: `keyword_or_ident` does not delegate to `crate::keywords::hard_keyword_token`")
 
     kw_src = KEYWORDS_RS.read_text(encoding="utf-8")
     lookup_m = re.search(r"pub fn lookup_hard_keyword\(text:\s*&str\).*?match text \{(.*?)\}", kw_src, re.S)

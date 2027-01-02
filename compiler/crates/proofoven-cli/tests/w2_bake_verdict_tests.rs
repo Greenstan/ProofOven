@@ -1107,3 +1107,52 @@ proof:
     let cj = parse_json(&cook_out);
     assert_eq!(cj["ok"], false, "cook --to lean must fail on failing proof: {cj}");
 }
+
+#[test]
+fn f_rt_02_baked_requires_live_lean4_verification() {
+    let fixture = repo_root().join("benchmarks/v3/b10_formal_v3/elgamal_ind_cpa_v3.oven");
+
+    // 1. `--certify-rust` (and `--no-lean`) must downgrade to `Proofed` and never award `Baked`.
+    for flag in ["--certify-rust", "--no-lean"] {
+        let out = run_oven(&["--format", "json", "bake", "--level", "L3", flag, fixture.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(0), "flag={flag}");
+        let j = parse_json(&out);
+        assert_eq!(j["verdict"], "Proofed", "flag={flag}: {j}");
+        assert_eq!(j["certification_backend"], "Uncertified", "flag={flag}: {j}");
+        assert_eq!(j["v3_semantic_certified"], true, "flag={flag}: {j}");
+        let reason = j["uncertified_reason"].as_str().unwrap_or("");
+        assert!(
+            reason.contains("live Lean 4"),
+            "flag={flag}: uncertified_reason must mention live Lean 4, got `{reason}`"
+        );
+        let claims = j["claim_provenance"].as_array().expect("claim_provenance array");
+        assert!(!claims.is_empty(), "flag={flag}: expected claim_provenance entries");
+        assert_eq!(claims[0]["verdict"], "Proofed", "flag={flag}: {claims:?}");
+    }
+
+    // 2. `--certify-both` invokes live Lean 4 and earns `Baked` with LeanCertified provenance.
+    let out_both = run_oven(&[
+        "--format",
+        "json",
+        "bake",
+        "--level",
+        "L3",
+        "--certify-both",
+        fixture.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out_both.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_both.stdout),
+        String::from_utf8_lossy(&out_both.stderr)
+    );
+    let jb = parse_json(&out_both);
+    assert_eq!(jb["verdict"], "Baked", "{jb}");
+    assert_eq!(jb["certification_backend"], "Dual-Certified (Rust + Lean 4)", "{jb}");
+    let prov = &jb["claim_provenance"][0]["provenance"];
+    assert!(
+        prov.get("LeanKernelV3").is_some(),
+        "expected LeanKernelV3 provenance, got: {prov}"
+    );
+}

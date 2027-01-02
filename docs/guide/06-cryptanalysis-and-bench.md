@@ -207,14 +207,14 @@ ProofOven's cryptanalysis engine is open-world extensible in user-space `.oven` 
 | **`repair_hint`** | `detector`, `attack_model` | `Str` | Actionable remediation message printed in Burnt Forensics and LSP quick-fixes |
 
 ```oven
-detector NoWeakSecParam:
+detector NoWeakSecParam on proto:
   code = "E_POLICY_NO_WEAK_SECPARAM"
   severity = "error"
   min_secparam = 128
   require_verify = true
   repair_hint = "Raise secparam lambda to at least 128 and add verify checks."
 
-attack_model CustomAudit:
+attack_model CustomAudit on all:
   code = "E_ATK_CUSTOM_AUDIT"
   severity = "error"
   forbid = ["ECB_encrypt", "MD5"]
@@ -236,7 +236,7 @@ Every executed custom `detector` and `attack_model` is recorded in the Epistemic
 
 Write unit tests (KATs) and randomized property tests (with automatic counterexample shrinking) right beside your code. Both `test` and `property` blocks are stripped cleanly during `oven bake`:
 
-```oven
+```oven fragment
 import std.text.{Alpha26, Hex}
 
 test "Caesar known-answer vectors":
@@ -268,7 +268,7 @@ Measure both **concrete wall-clock latency** on your local device and **asymptot
 | **`bigo(target, vary = (...))`** | `target`: `fn` or `protocol` name; `vary`: parameter ranges `(n: 16..256, delta: 1..16)` | Measures real calls across the first `vary` range and fits an empirical Big-O class; returns an error if the target cannot be called/measured |
 | **`plot(xs = ..., ys = ..., title = ...)`** | `xs`, `ys`: numeric lists; `title`: accepted label (currently not rendered by `bench`) | Renders an ASCII sparkline summary from numeric `ys`; non-numeric entries are skipped. In-code `plot(...)` does not write SVG/PGFPlots (`--export-svg`/`--export-pgfplots` are `oven estimate` flags) |
 
-```oven
+```oven fragment
 bench "Cipher & Protocol Scaling":
   // Local device timing: reports ns/op plus executed/total iterations
   time(caesar_enc(Alpha26("THEQUICKBROWNFOX"), 7), iters = 10_000)
@@ -297,7 +297,7 @@ oven sweep aes128.oven --runs 100000 --expr '1 == 1' --device auto
 
 For data-parallel cryptographic workloads — such as batched group exponentiations (`batch_ec_mul`), multi-scalar multiplications (MSM), NTTs (`ntt`/`intt`), Merkle trees (`merkle_root`), and large-scale symmetric sweeps — ProofOven supports optional GPU acceleration (`wgpu` Metal/Vulkan/DX12 and optional CUDA) without changing program semantics or proofs:
 
-```oven
+```oven fragment
 @device(gpu)
 fn batch_blind(xs: Bits(256)[*], a: Z_q) -> G[*]:
   [ H(x)^a | x in xs ]

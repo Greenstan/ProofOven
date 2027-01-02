@@ -1,0 +1,25 @@
+// ProofOven B3: Modern AEAD + Hash Batch (AES-128-GCM + ChaCha20-Poly1305 + SHA-256)
+import std.crypto.{AES_GCM, ChaCha20_Poly1305}
+
+const N = 100
+
+k16 = hex"00010203 04050607 08090a0b 0c0d0e0f"
+k32 = hex"00010203 04050607 08090a0b 0c0d0e0f 10111213 14151617 18191a1b 1c1d1e1f"
+aad = hex"feedfacedeadbeef feedfacedeadbeef"
+pt = hex"0011223344556677 8899aabbccddeeff 0011223344556677 8899aabbccddeeff 0011223344556677 8899aabbccddeeff 0011223344556677 8899aabbccddeeff"
+n_prefix = hex"00010203 04050607 0000"
+
+kat_tag1 = hex"07b902da2090657e7aef6e124de6cea0"
+kat_tag2 = hex"41f6c9c5122aaee8725027d41c9595fc"
+kat_hash = hex"7e1198bd8c1256a9dab54a128d3809224a234e9a1c8b70c61c9418e766a992ad"
+
+for i in 0..N:
+  nonce = n_prefix || [Byte((i / 256) % 256), Byte(i % 256)]
+  (ct1, tag1) = AES_GCM.encrypt(k16, nonce, aad, pt)
+  assert(AES_GCM.decrypt(k16, nonce, aad, ct1, tag1) == pt)
+  (ct2, tag2) = ChaCha20_Poly1305.encrypt(k32, nonce, aad, pt)
+  assert(ChaCha20_Poly1305.decrypt(k32, nonce, aad, ct2, tag2) == pt)
+  h = SHA256(ct1 || tag1 || ct2 || tag2)
+  assert(|h| == 32)
+  if i == 0:
+    assert(tag1 == kat_tag1 and tag2 == kat_tag2 and h == kat_hash)

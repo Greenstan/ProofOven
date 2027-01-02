@@ -238,7 +238,7 @@ pub(crate) enum Commands {
     Trace(TraceArgs),
     /// Run the flagship 5-stage security prover, falsifier & Lean 4 certifier pipeline
     Bake(BakeArgs),
-    /// Verify a standalone canonical `ProofCertificateV1` or `ProofCertificateV2` JSON file (auto-detected; pure-Rust + optional live Lean 4 parity)
+    /// Verify a standalone canonical `ProofCertificateV1`, `ProofCertificateV2`, or `ProofCertificateV3` JSON file (auto-detected; pure-Rust + optional live Lean 4 parity)
     VerifyCert(VerifyCertArgs),
     /// Estimate concrete classical/quantum bit-security & tightness loss
     Estimate(EstimateArgs),

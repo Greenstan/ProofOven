@@ -1,0 +1,127 @@
+// ProofOven v3 B5: Multi-Round Reactive PSI-CA (Ristretto255 RFC 9496 + Protocol + Malicious Theorem)
+import std.pk.ElGamal
+import std.zk.SigmaBullets
+import std.oracle.RandomOracle
+import std.assump.{DDH, DLOG}
+
+const SET_SIZE = 16
+const ROUNDS = 2
+const lambda = 256
+
+functionality F_PSI_CA:
+  parties: S, L
+  state:   gamma = empty_set, round_idx = 0
+  on input(S, InitSet(Y)):
+    gamma = Y
+  on input(L, RoundUpdate(X_r)):
+    round_idx += 1
+    deliver(L, RoundCard(round_idx, |X_r inter gamma|))
+
+protocol PSI_CA(ZKP: SigmaBullets)
+  realizes F_PSI_CA
+  requires ZKP.KnowledgeSoundness, ZKP.HVZK
+  assuming DDH(Ristretto255), DLOG(Ristretto255)
+  threat   malicious static (1-of-2, PPT)
+  oracles  H: RandomOracle("psi_ca/w")
+:
+  enc = ElGamal.ThresholdExp(Ristretto255, 2-of-2)
+  (pk, sk_s, sk_l) <-$ enc.keygen()
+  state: last_round = 0, acc = enc.zero()
+  round r in 1..=ROUNDS:
+    L: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
+       pi_L       <-$ ZKP.prove("psi_ca/l", (r, C_r), wit)
+    L -> S: (r, C_r, pi_L)
+    S: verify r == last_round + 1                    else abort("replay")
+       verify ZKP.verify("psi_ca/l", (r, C_r), pi_L) else abort("bad_zkp_l")
+       acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, H(r, C_r)))
+       last_round = r
+       (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc, "psi_ca/s")
+    S -> L: (r, d_r, pi_S)
+    L: verify enc.verify_partial_dec(d_r, pi_S, "psi_ca/s") else abort("bad_zkp_s")
+       output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, SET_SIZE * ROUNDS))
+
+lemma ro_collision_bound(q_H: Nat)
+  bound: Pr[RO_Collision(H, q_H + ROUNDS)] <= (q_H + ROUNDS)^2 / 2^(lambda + 1)
+proof:
+  by stat_tvd (birthday_bound)
+
+lemma single_round_ddh_rerand
+  assuming DDH(Ristretto255)
+  claim:   Real_Rerand ~= Ideal_DummyCt
+  bound:   Adv(DDH(Ristretto255))
+proof:
+  Real_Rerand
+    ~> H_blind       by egg (group_exp_comm, bijective_reparam)
+    ~> Ideal_DummyCt by reduce DDH(Ristretto255) using Red_ElGamalRerand
+
+simulator Sim_L for PSI_CA realizing F_PSI_CA:
+  output 0
+
+simulator Sim_S for PSI_CA realizing F_PSI_CA:
+  output 0
+
+theorem psi_ca_malicious_security
+  requires ZKP.KnowledgeSoundness, ZKP.HVZK
+  assuming DDH(Ristretto255), DLOG(Ristretto255)
+  threat   malicious static (1-of-2, PPT) in ROM(H)
+  claim:   PSI_CA realizes F_PSI_CA
+  bound:   ROUNDS * Adv(DDH(Ristretto255)) + 2 * Adv(DLOG(Ristretto255)) + (q_H + ROUNDS)^2 / 2^lambda
+proof:
+  case honest(S, L):
+    by egg (elgamal_hom_correct, zkp_complete)
+
+  case corrupt(L) using Sim_L:
+    game H1 = Real(PSI_CA) with:
+      replace H by LazyRO(H)
+    game H2 = H1 with:
+      on recv(l2s, (r, C_r, pi_L)):
+        X_hat = ZKP.extract(pi_L)
+        if not valid_witness(C_r, X_hat): bad_extract = true
+    game H3 = H2 with:
+      on query H(r, C_r):
+        if (r, C_r) in ro_tab: bad_coll = true
+
+    Real(PSI_CA)
+      ~> H1            by egg (rw_ro_lazy_eager)
+      ~> H2            by reduce ZKP.KnowledgeSoundness using Extract_L        | loss: Adv(DLOG(Ristretto255))
+      ~> H3            by bad_event(bad_coll) using ro_collision_bound         | loss: (q_H + ROUNDS)^2 / 2^(lambda + 1)
+      ~> Ideal(Sim_L)  by hybrid r in 1..=ROUNDS using single_round_ddh_rerand | loss: ROUNDS * Adv(DDH(Ristretto255))
+
+  case corrupt(S) using Sim_S:
+    game G1 = Real(PSI_CA) with:
+      replace L.prove by ZKP.sim_prove
+    game G2 = G1 with:
+      replace L.encrypt_batch(X_r) by [ enc.encrypt(pk, 0) | _ in 1..=|X_r| ]
+
+    Real(PSI_CA)
+      ~> G1            by hybrid r in 1..=ROUNDS using ZKP.HVZK                | loss: 0
+      ~> G2            by hybrid r in 1..=ROUNDS using single_round_ddh_rerand | loss: ROUNDS * Adv(DDH(Ristretto255))
+      ~> Ideal(Sim_S)  by reduce ZKP.KnowledgeSoundness using Extract_S        | loss: Adv(DLOG(Ristretto255))
+
+  check_bound max(case corrupt(L), case corrupt(S)) <= claimed_bound
+
+refine psi_ca_malicious_security:
+  profile: ROUNDS = 4, lambda = 256, q_H = 2^40, metric = br-fixed
+  target:  classical 120 bits
+  params:  G = Ristretto255
+  estimators:
+    DDH(Ristretto255)  = PollardRho
+    DLOG(Ristretto255) = PollardRho
+
+half = SET_SIZE / 2
+server_set = { i | i in 0..SET_SIZE }
+updates = [ { if i < half then i else SET_SIZE * r + i | i in 0..SET_SIZE } | r in 1..=ROUNDS ]
+
+res_psi = PSI_CA(ZKP = SigmaBullets.Default)(S.InitSet = server_set, L.RoundUpdate = updates)
+assert(|res_psi.L.output| == ROUNDS)
+
+// Concrete Ristretto255 ECDH blinding verification across all rounds
+G = Ristretto255.G
+sk_s = 0x1234567
+sk_l = 0x7654321
+ay = { sk_s * ((y + 1) * G) | y in server_set }
+aby = { sk_l * p | p in ay }
+for r in 0..ROUNDS:
+  bx = { sk_l * ((x + 1) * G) | x in updates[r] }
+  bax = { sk_s * p | p in bx }
+  assert(|aby inter bax| == half)

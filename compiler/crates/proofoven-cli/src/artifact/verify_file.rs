@@ -392,13 +392,24 @@ pub(super) fn verify_single_oven_file(
         verdict = OvenVerdict::Raw;
     }
 
-    // Spec 15 F1: `Baked` is strictly reserved for V3 semantic certificates.
-    if verdict == OvenVerdict::Baked && !v3_semantic_certified {
+    // Spec 15 F1 + Spec 17 minimal-TCB contract: `Baked` requires live Lean 4
+    // verification of all theorems in the file (`proofoven-certcheck` is a pre-filter only).
+    let v3_live_lean_verified = v3_semantic_certified
+        && theorem_count > 0
+        && v3_lean_verified_indices.len() == theorem_count;
+    if verdict == OvenVerdict::Baked && !v3_live_lean_verified {
         verdict = OvenVerdict::Proofed;
-        details.push(
-            "structurally checked; Baked verdict is reserved for V3 semantic certificates (Spec 15 F1)"
-                .to_string(),
-        );
+        if v3_semantic_certified {
+            details.push(
+                "Rust-checked via proofoven-certcheck pre-filter only; live Lean 4 certification did not run (--certify-lean / --certify-both required for Baked)"
+                    .to_string(),
+            );
+        } else {
+            details.push(
+                "structurally checked; Baked verdict is reserved for V3 semantic certificates (Spec 15 F1)"
+                    .to_string(),
+            );
+        }
     }
 
     let mut stage_audits = out.stage_audits;
@@ -429,6 +440,9 @@ pub(super) fn verify_single_oven_file(
             && let Some(d) = v3_core_digests.get(thm_idx).and_then(|d| d.as_deref())
         {
             rec.provenance = classify_theorem_provenance(&rec.target, rec.verdict, Some(d), None);
+        } else if rec.verdict == OvenVerdict::Baked && verdict != OvenVerdict::Baked {
+            rec.verdict = OvenVerdict::Proofed;
+            rec.provenance = classify_theorem_provenance(&rec.target, rec.verdict, None, None);
         }
     }
 

@@ -1,15 +1,8 @@
 # 05. Security Proofs & Baking (`oven bake`)
 
-ProofOven lets you start with a fast whiteboard sketch (`L0`) and refine the same `.oven` file through structured security proofs (`L3`) checked by `proofoven-certcheck` and the optional Lean 4 kernel. Under fail-closed semantics (Spec 15 F1-F6 and Slices 1-4), the compiler rejects undeclared assumptions at L2+ (`E_PROVER_UNKNOWN_ASSUMPTION`), validates `threat` clauses against a closed grammar, treats tactics without a mechanically checked Core soundness lemma as `admit`-equivalent, and awards `✓ BAKED` only when every theorem carries a verified V3 semantic Core certificate (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, or `CoreV3Hybrid`), checked by pure-Rust `proofoven-certcheck` and optionally live Lean 4 (`[propext, Quot.sound]`, zero `sorry`, zero Mathlib).
+ProofOven lets you start with a fast whiteboard sketch (`L0`) and refine the same `.oven` file through structured security proofs (`L3`) checked by the `proofoven-certcheck` pre-filter and live Lean 4 kernel. Under fail-closed semantics (Spec 15 F1–F6 and Spec 17), the compiler rejects undeclared assumptions at L2+ (`E_PROVER_UNKNOWN_ASSUMPTION`), validates `threat` clauses against a closed grammar, treats tactics without a mechanically checked Core soundness lemma as `admit`-equivalent, and awards `✓ BAKED` only when every theorem carries a verified V3 semantic Core certificate across the 5 V3 kernels (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, `CoreV3Hybrid`, or `CoreV3Correct`), pre-filtered by pure-Rust `proofoven-certcheck` and verified by live Lean 4 (`[propext, Quot.sound]`, zero `sorry`, zero Mathlib) when Lean-kernel trust is required (`--certify-lean` / `--certify-both`).
 
-> **Current limitations (v0.5.0).** A soundness audit ([spec 16](../../specs/16-soundness-remediation/plan.md)) has reproduced cases where the tool reports more than it has established. Until its waves land, treat these outputs with care:
-> - **Rewrite hops** (`by egg`): `Bits(n)`/`Zq` widths are not yet checked by the OTP/masking rules, so a width-mismatched hop can show `✓ verified` (PC-01). Mask-elimination rules can even fire when there's no mask at all. A full `oven bake` catches this with the V3 semantic check; `--no-lean` still runs that pure-Rust check, but `--no-certify` skips Stage 4 entirely, so **don't treat `--no-certify` results as evidence**.
-> - **Certificates:** V2 statistical evidence and V1 opaque reductions are checked arithmetically, not against the games (PC-03/04).
-> - **Bit-security estimates:** a tiny proven bound, an `estimators:` override, missing parameters or an admitted proof can produce an estimate that's too high (ES-01–10). Estimates resting on admitted hops are labelled *conditional*.
-> - **Attack findings:** protocol detectors (replay, ZKP, Frozen Heart, nonce reuse) are static heuristics, labelled `⚠ HEURISTIC`, and can be evaded by renaming (AT-01–06).
-> - **Static checks:** broken primitives reached through index syntax or helpers, and dead identifiers, can change the reported criticality (SC-01–05).
->
-> `python3 specs/16-soundness-remediation/tools/run_fixtures.py <oven>` lists the cases that still reproduce.
+> **Post-Spec-17 status (`v0.5.2` / `spec17-verified-reliability`).** All **62** Spec 16 soundness fixtures and all **9** Spec 15 must-fail fixtures are closed, rewrite hops enforce `Bits(n)`/`Zq` width checking, `oven verify-cert` enforces strict `--source` binding across every theorem/scheme/level/admit, and `proofoven-engines` routes symbolic protocol checks to subprocess-isolated `REFERENCE` engines (Tamarin `1.12.0` + Maude `3.5.1`, ProVerif `2.05`) when installed rather than silently falling back to `EXPERIMENTAL` native heuristics. Tactics outside the 5 V3 semantic kernels still **fail closed** (`E_PROVER_UNCHECKED_TACTIC` at `L3`, `W_PROVER_UNCHECKED_TACTIC` at `L2`), and **`proofoven-certcheck` is a fast pure-Rust pre-filter — Lean-kernel trust requires live Lean 4 (`--certify-lean` / `--certify-both`)**. Do not treat `--no-certify` results as verification evidence. See [Scope & Guarantees](../reference/scope-and-guarantees.md) for the exact covered fragment and residual Phase F notes.
 
 ---
 
@@ -22,7 +15,7 @@ Declare a file's rigor level with `level L0`..`level L3` (or override on the com
 | **L0** | **Sketch** | `sketch` opaque ops, opaque `type T`, asymptotic `negl(lambda)`, omitted `threat` | Syntax, basic types, mock execution, draft Overleaf LaTeX (`\PODraft`). Calling a `sketch` from code is always an error (`E_CALL_NON_CALLABLE`) at every level; replace it with a concrete `fn` first. |
 | **L1** | **Runnable** | Concrete algebras/params, structured `threat`, `functionality`, `scenario` | Full `roast`/`sweep`/`trace`/`bigo`, Adequacy Gate warnings, bounded SMT + `ReductionFalsifier` (`🔥 BURNT` on attacks) |
 | **L2** | **Outline** | `lemma`, `game H2 = H1 with:`, multi-case `proof`, `by admit(...)` | Adequacy Gates 1-6, structural proof & exact rational bound ledger -> **`◐ PAR-BAKED`** if any `admit` or unchecked tactic remains (`W_PROVER_UNCHECKED_TACTIC`), **`🔥 BURNT`** on broken hops |
-| **L3** | **Strict / Certified** | Zero `sketch`, zero `admit`, zero unchecked tactics, concrete `refine` bounds, proven termination | Full `L3` rules + `proofoven-certcheck` (`--certify-rust`) or Lean 4 (`--certify-lean` / `--certify-both`) + `#print axioms` audit + concrete bit-security -> **`✓ BAKED`** when every theorem is verified by a V3 semantic Core certificate (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, or `CoreV3Hybrid`), **`◌ PROOFED`** for structurally clean legacy V1/V2 runs outside Slices 1-4, **`◔ UNDERBAKED`** on any unchecked tactic or adequacy gap, **`⚠ BURNT (WEAK)`** when `lambda_prov < target` |
+| **L3** | **Strict / Certified** | Zero `sketch`, zero `admit`, zero unchecked tactics, concrete `refine` bounds, proven termination | Full `L3` rules + `proofoven-certcheck` pre-filter (`--certify-rust`) or live Lean 4 (`--certify-lean` / `--certify-both`, required for Lean-kernel trust) + `#print axioms` audit + concrete bit-security -> **`✓ BAKED`** when every theorem is verified by a V3 semantic Core certificate (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, `CoreV3Hybrid`, or `CoreV3Correct`), **`◌ PROOFED`** for structurally clean legacy V1/V2 runs outside the V3 kernels, **`◔ UNDERBAKED`** on any unchecked tactic or adequacy gap, **`⚠ BURNT (WEAK)`** when `lambda_prov < target` |
 
 ---
 
@@ -42,7 +35,7 @@ Under fail-closed semantics (Spec 15 F3 and Slices 1-4), tactics backed by a mec
 
 | Strategy | Syntax & Arguments | Current Core Status (Slices 1-4) | When to Use |
 | :--- | :--- | :--- | :--- |
-| **`canonicalize`** / unhinted **`egg`** | `by canonicalize` / `by egg` | Checked (`CryptoExpr` replay) | Algebraic or game-AST equivalence discharged by direct canonicalization and `proofoven-rewrite` equality saturation (152 Lean-verified rules) with zero-TCB `CryptoExpr` replay |
+| **`canonicalize`** / unhinted **`egg`** | `by canonicalize` / `by egg` | Checked (`CryptoExpr` replay) | Algebraic or game-AST equivalence discharged by direct canonicalization and `proofoven-rewrite` equality saturation (**153** Lean-verified rules with width-checked OTP/masking rewrites) with zero-TCB `CryptoExpr` replay |
 | hinted **`egg`** | `by egg (rule1, ...)` | Fail-closed (`admit`-equivalent) | Named rule hints without a Core step lemma emit `E_PROVER_UNCHECKED_TACTIC` (`L3`) / `W_PROVER_UNCHECKED_TACTIC` (`L2`) |
 | **`reduce`** | `by reduce Assump(args) using RedName \| loss: Adv(...)` | Checked for declared `reduction` blocks (V3 Slices 1, 2, 4: `CoreV3`, `CoreV3Mac`, `CoreV3Hybrid`); opaque `reduce` fails closed | Computational game hop reduced to a declared assumption; verifiable `reduction` blocks check both endpoints, while opaque `using RedName` fails closed |
 | **`hybrid`** | `by hybrid r in 1..=N using lemma_or_prop \| loss: N * eps` | Fail-closed (`admit`-equivalent); fixed 2-step KEM+DEM composition is certified in Slice 4 (`CoreV3Hybrid`) via two `by reduce` steps | Multi-round or multi-user hybrid argument lifting a single-step lemma across `N` instances |
@@ -301,7 +294,7 @@ In ProofOven, simulation proofs follow three steps:
 2. Declare each simulator (`simulator Sim_P for MyProtocol realizing F: ...`) and write the theorem claim as **`claim: MyProtocol realizes F`** with one `case corrupt(P) using Sim_P:` branch per corruption pattern required by `threat:` (plus `case honest(...)` for completeness when needed). Every `using Sim_P` must refer to a declared simulator (`E_NAME_UNDEFINED` otherwise).
 3. Prove real-vs-ideal indistinguishability for every corruption case, then verify the combined bound with `check_bound` (or V3 certification in Slice 3).
 
-**V3 Semantic Certification (`CoreV3Sim`, Slice 3):** Isolated-simulator passive `P realizes F` proofs (such as an OTP channel realizing `F_SMT` and Shamir 2-of-3 secret sharing realizing `F_SecretShare`) are certified end-to-end by both `proofoven-certcheck` and live Lean 4 (`ProofOven.Kernel.CoreV3Sim.checkSimCertV3_sound`, `[propext, Quot.sound]`, zero `sorry`). The V3 kernel checks strict simulator isolation (no access to honest private inputs), declared-leakage discipline, complete `threat`-derived corruption coverage across all parties, and exact finite-sum uniform-mask bijections (`otp_uniform_mask`, `shamir_linear_mask`). Adaptive corruption and concurrent UC proofs remain fail-closed until later Spec 15 slices land. See [Section 6.4](#64-v3-semantic-core-certification-spec-15-slices-1-4) for complete V3-certified examples.
+**V3 Semantic Certification (`CoreV3Sim`, Slice 3):** Isolated-simulator passive `P realizes F` proofs (such as an OTP channel realizing `F_SMT` and Shamir 2-of-3 secret sharing realizing `F_SecretShare`) are certified end-to-end by both `proofoven-certcheck` (pre-filter) and live Lean 4 (`ProofOven.Kernel.CoreV3Sim.checkSimCertV3_sound`, `[propext, Quot.sound]`, zero `sorry`). The V3 kernel checks strict simulator isolation (no access to honest private inputs), declared-leakage discipline, complete `threat`-derived corruption coverage across all parties, and exact finite-sum uniform-mask bijections (`otp_uniform_mask`, `shamir_linear_mask`). **Granularity note:** `CoreV3Sim` certifies whole-protocol transcript simulation — an accepted `CoreV3Sim` certificate covers that protocol's static `E_INFOFLOW_SECRET_LEAK` error rather than supplying separate per-leakage-channel proofs (per-leak granularity is tracked as a post-Spec-17 follow-up). Adaptive corruption and concurrent UC proofs remain fail-closed until later slices land. See [Section 6.4](#64-v3-semantic-core-certification-spec-15-slices-1-4--corev3correct) for complete V3-certified examples.
 
 **Executable `functionality` & FIFO `send`/`recv`:** Ideal `functionality` blocks can be executed directly in `oven roast` and inline tests to compare real and ideal behavior on concrete inputs. Call `F.init()` and `inst.input("Party", Msg(x))` for stateful multi-round runs (inspecting `step.delivered`, `step.leakage`, and `inst.state()`), or invoke `F(Party.Msg = x)` directly for single-shot real-vs-ideal checks. Inside `protocol` rounds, parties can exchange messages via explicit FIFO point-to-point channel operations (`send expr to Party` and `pat <- recv(Party)`) in addition to round arrows (`Sender -> Receiver: expr`):
 
@@ -328,6 +321,11 @@ protocol OTP_Channel:
 #### Complete Multi-Case Simulation Proof Example (Multi-Round PSI-CA)
 
 ```oven
+functionality F_MultiRound_PSI_CA:
+  parties: C, S
+  on input(S, InitSet(Y)):
+    deliver(S, 0)
+
 lemma ro_collision_bound(q_H: Nat, delta: Nat, lambda: Nat)
   bound: Pr[RO_Collision(H, q_H + delta)] <= (q_H + delta)^2 / 2^(lambda + 1)
 proof:
@@ -434,6 +432,11 @@ Unconditional and statistical security proofs hold even against computationally 
 ```oven
 level L3
 
+functionality F_IT_ThresholdStore:
+  parties: Dealer, S1, S2, S3, Reconstructor
+  on input(Dealer, Secret(s)):
+    deliver(Reconstructor, s)
+
 module OTP_Shamir_IT(secparam lambda = 128, threshold = 3, parties = 5):
 
   lemma otp_perfect_secrecy
@@ -480,6 +483,11 @@ Pass `--quantum` (or declare `threat ... (QPT) in QROM(H)`) to enable post-quant
 level L3
 import std.assump.MLWE
 
+functionality F_PQ_KEM:
+  parties: Initiator, Responder
+  on input(Initiator, Start(sid)):
+    deliver(Responder, sid)
+
 module MLKEM768_FO_QROM(secparam lambda = 128):
 
   simulator Sim_PQ for MLKEM768_FO realizing F_PQ_KEM:
@@ -512,7 +520,7 @@ Run with `oven bake mlkem768_fo.oven --level L3 --quantum --target-bits 128` to 
 
 ### 3.6 Symbolic / Dolev-Yao Protocol Proofs (Horn Clauses & Multiset Rewriting)
 
-For unbounded-session secrecy, authentication, injective agreement, and replay properties in the Dolev-Yao model (similar to ProVerif and Tamarin, but running natively in pure Rust with zero Haskell/OCaml/Maude dependencies), ProofOven automatically lowers `.oven` `protocol` blocks into its clean-room **Horn-Clause + Stateful Multiset Rewriting (MSR)** engine (`proofoven-cryptanalysis::symbolic_msr`):
+For unbounded-session secrecy, authentication, injective agreement, and replay properties in the Dolev-Yao model, `proofoven-engines` invokes **Tamarin `1.12.0` + Maude `3.5.1`** (primary `REFERENCE` default) and **ProVerif `2.05`** (secondary `REFERENCE` cross-check) as optional GPL subprocess-isolated external binaries whenever installed — with O12 vacuity, duality, and symmetry guards and no silent fallback if missing. Pure-Rust Horn-Clause + Stateful Multiset Rewriting (`proofoven-cryptanalysis::symbolic_msr`) runs explicitly as **`EXPERIMENTAL` (`--engine native`) / `SHADOW`** telemetry rather than a default reference oracle:
 
 - **Equational theories:** Diffie-Hellman commutativity, XOR cancellation, symmetric/asymmetric encryption and signing, and bilinear pairings.
 - **Properties checked:** Term secrecy (attacker cannot derive a secret key or session key), injective agreement (every responder accept matches a unique initiator session), replay/reflection resistance, and stateful linear-fact consumption (e.g., one-time nonces and key ratchets).
@@ -639,7 +647,7 @@ Every `oven bake` invocation terminates in one of eight deterministic verdicts (
 
 | Verdict | Badge | Formal Meaning | Exit Code |
 | :--- | :--- | :--- | :---: |
-| **`BAKED`** | `✓ BAKED` | **V3 Semantic Core Certificate (Spec 15 Slices 1-4):** Every theorem carries a verified `schema_version: 3` certificate (`ind_cpa_ddh`, `euf_cma`, `simulation`, or `hybrid_kem_dem`) with its `core_blake3` / `sim_blake3` digest bound to the lowered `CoreV3` programs from the user's `.oven` AST, checked in pure-Rust `proofoven-certcheck` and optionally live Lean 4 (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, or `CoreV3Hybrid`, `[propext, Quot.sound]` only, zero `sorry`, zero Mathlib), zero `admit`, Gate 5 non-vacuity, and `lambda_prov >= target` | `0` |
+| **`BAKED`** | `✓ BAKED` | **V3 Semantic Core Certificate (5 V3 Kernels):** Every theorem carries a verified `schema_version: 3` certificate (`ind_cpa_ddh`, `euf_cma`, `simulation`, `hybrid_kem_dem`, or `"correctness"` for `CoreV3Correct` / `scheme_correct`) with its `core_blake3` / `sim_blake3` digest bound to the lowered `CoreV3` programs from the user's `.oven` AST, pre-filtered in pure-Rust `proofoven-certcheck` and verified in live Lean 4 (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, `CoreV3Hybrid`, or `CoreV3Correct`, `[propext, Quot.sound]` only, zero `sorry`, zero Mathlib) when `--certify-lean` / `--certify-both` is passed, zero `admit`, Gate 5 non-vacuity, and `lambda_prov >= target` | `0` |
 | **`PROOFED`** | `◌ PROOFED` | **Structurally Clean, Not V3-Certified:** Best verdict for structurally clean `L0`-`L2` runs and legacy V1/V2 `L3` runs without V3 semantic certificates. No attack, broken hop, unchecked tactic, or adequacy failure was found | `0` (`2` with `--strict`) |
 | **`NO CLAIMS`** | `○ NO CLAIMS` | **No Security Claims Declared:** File compiles without errors, but declares no security claims (theorem/lemma claims, protocols with explicit security headers, `zk_tx` contracts, or explicit `claim: S is N` notion claims). Emits `W_BAKE_NO_CLAIMS`. `oven bake` never awards vacuous `PROOFED`/`BAKED` or claimless `BURNT` | `0` (`2` with `--strict`) |
 | **`PAR-BAKED`** | `◐ PAR-BAKED` | **Valid L2 Outline:** Adequacy Gates 1-6 passed, checked hops & exact rational bound algebra valid, zero attacks found, but `>= 1` open `admit` or unchecked tactic (`W_PROVER_UNCHECKED_TACTIC`) remains | `0` (`2` with `--strict`) |
@@ -654,7 +662,7 @@ When a protocol or claim is **`BURNT`** or **`UNDERBAKED`**, `oven bake` prints 
 
 Spec 15 enforces six fail-closed invariants across `proofoven-ir`, `proofoven-prover`, and `oven bake` so unproven steps are never silently certified:
 
-1. **`✓ BAKED` reserved for V3 semantic certificates (F1):** Theorems lowered into the four V3 semantic Core kernels (`CoreV3` ElGamal/DDH `IND_CPA`, `CoreV3Mac` PRF-MAC `EUF_CMA`, `CoreV3Sim` isolated-simulator `realizes`, and `CoreV3Hybrid` functor `HybridPKE(K: KEM, D: SymEnc)` `IND_CPA`) emit `schema_version: 3` certificates and earn **`✓ BAKED`** once verified by `proofoven-certcheck` (and live Lean 4 under `--certify-lean` / `--certify-both`). Structurally clean `L3` proofs outside Slices 1-4 return **`◌ PROOFED`** with `uncertified_reason` until their V3 Core slices land.
+1. **`✓ BAKED` reserved for V3 semantic certificates (F1):** Theorems lowered into the 5 V3 semantic Core kernels (`CoreV3` ElGamal/DDH `ind_cpa_ddh`, `CoreV3Mac` PRF-MAC `euf_cma`, `CoreV3Sim` isolated-simulator `simulation`, `CoreV3Hybrid` functor `hybrid_kem_dem`, and `CoreV3Correct` scheme round-trip `"correctness"` / `scheme_correct`) emit `schema_version: 3` certificates and earn **`✓ BAKED`** once verified by `proofoven-certcheck` (fast pre-filter) and live Lean 4 under `--certify-lean` / `--certify-both` (required for Lean-kernel trust). Structurally clean `L3` proofs outside these 5 kernels return **`◌ PROOFED`** with `uncertified_reason`.
 2. **Effectful game lowering (F2):** `game_lower` treats adversary calls, oracle calls, and randomized sampling as observable effects, prohibiting common subexpression elimination, reordering, or dead-code elimination across them.
 3. **Unchecked tactics fail closed as `admit`-equivalent (F3):** Tactics outside the certified Core rules (forking/rewinding, QROM, adaptive corruption, UC concurrency, lattice-specific or general statistical/`renyi` rules, `h_coeff`, `indiff`, `agm`/`ggm`, generic `hybrid`, general `bad_event` couplings outside Slice 2, `sim_synth`, hinted `egg`, opaque `reduce`, and `realizes`/`indiff` claims without a verified Slice 3 simulator certificate) emit **`E_PROVER_UNCHECKED_TACTIC`** (`◔ UNDERBAKED`) at `L3` and **`W_PROVER_UNCHECKED_TACTIC`** (`◐ PAR-BAKED`) at `L2`.
 4. **Unlinked game theorems flagged explicitly (F4):** Free-standing `theorem` declarations over abstract `game` blocks that are not linked to a declared `scheme` or `protocol` emit **`W_PROVER_UNLINKED_GAMES`** so reviewers can see immediately that the games are standalone.
@@ -744,15 +752,15 @@ An untyped `scheme Name:` without a kind (and without any other theorem, protoco
 
 Before invoking heavy game-hop rewrites or Lean 4 certification, `oven bake` runs a fast static security-label pre-pass modeled on `Owl` (tracking `Secret`, `Public`, and `Declassified` labels across protocol state, transcripts, and `send`/`output` channels). Any un-blinded or un-declassified secret flowing to a public channel or adversary-observable output is rejected immediately with **`E_INFOFLOW_SECRET_LEAK`**, along with the taint path and a `declassify(...)` or blinding hint.
 
-### 6.2 Lean 4 Kernel, 152-Rule Rewrite Soundness & Ecosystem Bridges
+### 6.2 Lean 4 Kernel, 153-Rule Rewrite Soundness & Ecosystem Bridges
 
-ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships with zero Mathlib build dependency and is audited by `oven audit-axioms` and the **20/20 mandatory soundness mutant suite** (`oven mutate --suite soundness`):
+ProofOven's pure-`Init`, zero-`sorry` Lean 4 kernel (`lean/ProofOven/`) ships with zero Mathlib build dependency (**878 audited theorems**) and is audited by `oven audit-axioms --lean-root lean`, the **22/22 soundness mutant suite** (`oven mutate --suite soundness`), and the **12/12 `O6` verifier self-mutation gate**:
 
-- **`ProofOven.Metatheory.RewriteSoundness`** ([`lean/ProofOven/Metatheory/RewriteSoundness.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Metatheory/RewriteSoundness.lean)): **152/152 Lean-verified rewrite rules** (1-to-1 bijection between `proofoven-rewrite` and Lean 4 soundness lemmas), **0 `sorry`**, and **0 custom axioms** audited clean under `oven audit-axioms` (only `propext`, `Classical.choice`, and `Quot.sound`), with fast E-graph equality saturation.
+- **`ProofOven.Metatheory.RewriteSoundness`** ([`lean/ProofOven/Metatheory/RewriteSoundness.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Metatheory/RewriteSoundness.lean)): **153/153 Lean-verified rewrite rules** (1-to-1 bijection between `proofoven-rewrite` and Lean 4 soundness lemmas, including width-checked `Bits(n)`/`Zq` OTP and masking rules), **0 `sorry`**, and **0 custom axioms** audited clean under `oven audit-axioms` (only `propext`, `Classical.choice`, and `Quot.sound`), with fast E-graph equality saturation.
 - **`ProofOven.Kernel.CryptoExpr`** ([`lean/ProofOven/Kernel/CryptoExpr.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/CryptoExpr.lean)): Zero-TCB deep-embedded `CryptoExpr` syntax and certified trace replayer discharging direct `.oven` game-AST lowering (`by canonicalize` / `by egg`) inside the Lean kernel without trusting Rust e-graph strings.
 - **`ProofOven.Kernel.PRHL`** ([`lean/ProofOven/Kernel/PRHL.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/PRHL.lean)): pRHL coupling combinators over `FinSPMF` discrete sub-distributions (`Coupling`, `prhl_refl`, `prhl_symm`, `prhl_trans`, `prhl_seq`, `prhl_bijection`, `prhl_identical_until_bad`, `prhl_frame`), Clutch-style presampling tapes (`PresampleTape`, `prhl_presample_ro_swap`, `prhl_presample_reprogram_disjoint`), and bounded/coinductive rejection sampling with NIST FIPS 203 `SampleNTT` almost-sure termination (`RejectSample`, `sample_ntt_almost_sure_bound`, `fips203_sample_ntt_params_valid`).
 - **`ProofOven.Kernel.HCoeff`**, **`ProofOven.Kernel.Indiff`**, and **`ProofOven.Kernel.Agm`**: Pure-`Init` Tier-A kernel modules formalizing Patarin's H-Coefficient theorem (`HCoeff.lean`), Maurer-Renner-Holenstein indifferentiability composition (`Indiff.lean`), and Algebraic/Generic Group Model extraction & Schwartz-Zippel bounds (`Agm.lean`).
-- **`ProofOven.Kernel.HopProof` (Structured Certificate Hop Evidence)** ([`lean/ProofOven/Kernel/HopProof.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/HopProof.lean)): Pure-`Init` Tier-A mechanized certificate verifier (`checkHopChain`, `hop_chain_bound_sound`) checking exact rational + symbolic bound dominance (`RatBound`) and deep-embedded `CryptoStep` traces against the 152-rule manifest. Every non-rewrite hop carries a typed `HopEvidence` payload validated by `HopEvidence.isValidFor`:
+- **`ProofOven.Kernel.HopProof` (Structured Certificate Hop Evidence)** ([`lean/ProofOven/Kernel/HopProof.lean`](https://github.com/Greenstan/ProofOven/blob/main/lean/ProofOven/Kernel/HopProof.lean)): Pure-`Init` Tier-A mechanized certificate verifier (`checkHopChain`, `hop_chain_bound_sound`) checking exact rational + symbolic bound dominance (`RatBound`) and deep-embedded `CryptoStep` traces against the 153-rule manifest. Every non-rewrite hop carries a typed `HopEvidence` payload validated by `HopEvidence.isValidFor`:
   - **`BadEventEvidence`:** records `badFlag`, `identicalOutside`, and exact `prBadBound <= hopLoss` for identical-until-bad couplings.
   - **`StatisticalEvidence`:** records a machine-checkable `StatMethod` (`totalVariation`, `leftoverHashLemma`, `schwartzZippel`, `birthdayBound`, `lagrangeInterp`, `smearing`, or `custom`), `detail`, and `distanceMax <= hopLoss`.
   - **`ReductionEvidence`:** records `assumptionName`, `adversaryName`, positive `advantageFactor`, `reductionLossTerm <= hopLoss`, and paired `real_endpoint_trace` / `ideal_endpoint_trace` `CryptoExpr` rewrite proofs replayed independently by both `proofoven-certcheck` and Lean 4.
@@ -790,7 +798,7 @@ Program-equivalence hops and reduction endpoints are checked by replaying an exp
 2. **`DeadAssignElim`**: elimination of a pure assignment whose target variable is never read
 3. **`SwapIndependent`**: commutation of two adjacent statements with disjoint read/write variable sets
 4. **`BijectiveSample`**: change of variables on a uniform `Sample`, accompanied by `fwd_expr`, `inv_expr`, and kernel-replayed `CryptoExprStep` proofs of both round-trip identities
-5. **`ExprRewriteAt`**: targeted `CryptoExpr` rewriting at a specific statement index using the 152-rule Lean-verified manifest
+5. **`ExprRewriteAt`**: targeted `CryptoExpr` rewriting at a specific statement index using the 153-rule Lean-verified manifest
 6. **`InlineCall`**: capture-avoiding inlining of a callee `GameIr` into an `OracleCall` site
 7. **`LoopUnroll`**: bounded unrolling of a `Loop` statement up to `MAX_LOOP_UNROLL` iterations
 8. **`BranchCollapse`**: collapsing an `If` statement with a constant condition or identical branches
@@ -829,18 +837,19 @@ oven verify-cert out.cert.json --source file.oven --both
 - **Zero-`sorry` Lean 4 metatheory:** `ProofOven.Metatheory.GameIrSoundness` (`lean/ProofOven/Metatheory/GameIrSoundness.lean`) proves denotational soundness of `PrhlStep` replay, `is_identical_until_bad`, private-state isolation, and `checkHopChainV2_sound` over `FinSPMF`. `lean/ProofOven/Metatheory/AxiomAudit.lean` audits every V2 soundness theorem under the standard Lean 4 axiom set `[propext, Classical.choice, Quot.sound]` only.
 - **Reproducible Aeneas TCB contract:** `ProofOven.Interop.AeneasCertCheck` (`lean/ProofOven/Interop/AeneasCertCheck.lean`) defines `CertCheckV2Refinement` and proves `refinement_soundness`, showing that any Aeneas-extracted Rust V2 checker refining `ProofCertificateV2.check` inherits full `checkHopChainV2_sound` and `Lrat.checkLrat_sound` guarantees. Run `scripts/verify_certcheck_aeneas.sh` to reproduce the Charon/Aeneas extraction and Lean 4 audit pipeline.
 
-### 6.4 V3 Semantic Core Certification (Spec 15 Slices 1-4)
+### 6.4 V3 Semantic Core Certification (Spec 15 Slices 1-4 & `CoreV3Correct`)
 
-`ProofCertificateV3` (`schema_version: 3`) directly lowers user `scheme`, `reduction`, `functionality`, `protocol`, and `simulator` ASTs into pure finite-domain semantic Core programs checked identically by pure-Rust `proofoven-certcheck` and live Lean 4. All four V3 Lean modules are pure core Lean 4 with zero Mathlib imports, zero `sorry`, and an audited axiom whitelist of `[propext, Quot.sound]` only.
+`ProofCertificateV3` (`schema_version: 3`) directly lowers user `scheme`, `reduction`, `functionality`, `protocol`, and `simulator` ASTs into pure finite-domain semantic Core programs pre-filtered identically by pure-Rust `proofoven-certcheck` and kernel-verified by live Lean 4 (`--certify-lean` / `--certify-both`). All five V3 Lean modules are pure core Lean 4 (`v4.16.0`) with zero Mathlib imports, zero `sorry`, and an audited axiom whitelist of `[propext, Quot.sound]` only (plus `Classical.choice` only where permitted across the broader metatheory).
 
-| Slice | Lean 4 Module | V3 Cert `kind` | Certified Target & Rules | Lean 4 Soundness Theorem |
+| Kernel | Lean 4 Module | V3 Cert `kind` | Certified Target & Rules | Lean 4 Soundness Theorem |
 | :--- | :--- | :--- | :--- | :--- |
 | **Slice 1** | `ProofOven.Kernel.CoreV3` | `ind_cpa_ddh` | ElGamal / group `IND_CPA` from `DDH` (`by reduce DDH(G) using R`) | `checkReductionCertV3_sound` |
 | **Slice 2** | `ProofOven.Kernel.CoreV3Mac` | `euf_cma` | PRF-MAC `EUF_CMA` (`by reduce PRF(F) using R` + `by bad_event` guessing bound `q_V / 2^n`, stateful query log `Q` freshness check) | `checkEufCmaCertV3_sound` |
-| **Slice 3** | `ProofOven.Kernel.CoreV3Sim` | `simulation` | Isolated-simulator `P realizes F` proofs (OTP channel realizing `F_SMT`, Shamir 2-of-3 passive realizing `F_SecretShare`, full `threat`-derived corruption coverage and leakage discipline) | `checkSimCertV3_sound` |
+| **Slice 3** | `ProofOven.Kernel.CoreV3Sim` | `simulation` | Isolated-simulator `P realizes F` proofs (whole-protocol transcript simulation covering that protocol's static `E_INFOFLOW_SECRET_LEAK` error rather than per-leakage-channel proofs; OTP/`F_SMT`, Shamir 2-of-3/`F_SecretShare`) | `checkSimCertV3_sound` |
 | **Slice 4** | `ProofOven.Kernel.CoreV3Hybrid` | `hybrid_kem_dem` | Generic functor `scheme HybridPKE(K: KEM, D: SymEnc) is PKE` (`IND_CPA` via 2-step KEM + DEM hybrid reduction) | `checkHybridCertV3_sound` |
+| **Correctness** | `ProofOven.Kernel.CoreV3Correct` | `"correctness"` (`scheme_correct`) | Scheme round-trip correctness (`decrypt(encrypt(...)) == ...`) via bounded finite evaluation or algebraic proofs | `CoreV3Correct` soundness |
 
-Later slices (forking/rewinding, QROM, adaptive corruption, UC concurrency, and lattice-specific statistical rules) remain fail-closed (`admit`-equivalent) until their V3 Core soundness kernels land.
+**Strict `--source` binding & width checking:** Passing `--source <file.oven>` to `oven verify-cert` produces a `VerifiedSourceBinding` covering **every** theorem, scheme, level, and `admit` in the source file; recursive `hop_evidence_has_reduction` inspection rejects `CaseSplit`/`HybridLift`-wrapped unbound V1 reductions, and `Bits(n)`/`Zq` widths are checked during OTP/masking rewrites. Later tactics (forking/rewinding, QROM, adaptive corruption, UC concurrency, and lattice-specific statistical rules) remain fail-closed (`admit`-equivalent) until their V3 Core soundness kernels land.
 
 #### Slice 2 Example: PRF-MAC `EUF_CMA` (`tests/phase11_slices234/prf_mac_euf_cma_v3.oven`)
 

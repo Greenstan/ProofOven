@@ -257,14 +257,12 @@
         "warning_codes": []
       },
       "tests/audit/audit-1/match_nested.oven": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 3,
-        "status": "fail",
-        "verdict": "Raw",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
         "warning_codes": []
       },
       "tests/audit/audit-1/mconf.oven": {
@@ -299,12 +297,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-1/no_by.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
-        "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "error_codes": [
+          "E_SYN_UNEXPECTED_TOKEN"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 1,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-1/not_prec.oven": {
@@ -860,12 +860,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-2/bench2.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_NAME_UNDEFINED"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-2/bench3.oven": {
@@ -1334,12 +1336,15 @@
         "warning_codes": []
       },
       "tests/audit/audit-2/t3.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_TYPE_ARITY_MISMATCH",
+          "E_TYPE_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-2/t4.oven": {
@@ -1403,6 +1408,7 @@
       },
       "tests/audit/audit-3/t1.oven": {
         "error_codes": [
+          "E_TYPE_MISMATCH",
           "E_UNKNOWN_ATTR"
         ],
         "exit_code": 1,
@@ -1620,21 +1626,25 @@
         "warning_codes": []
       },
       "tests/audit/audit-3/t28.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_TYPE_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t29.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_TYPE_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t3.oven": {
@@ -1658,14 +1668,12 @@
         "warning_codes": []
       },
       "tests/audit/audit-3/t31.oven": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 1,
-        "status": "fail",
-        "verdict": "Raw",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
         "warning_codes": []
       },
       "tests/audit/audit-3/t32.oven": {
@@ -1687,12 +1695,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-3/t34.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_TYPE_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t35.oven": {
@@ -1832,42 +1842,45 @@
       },
       "tests/audit/audit-3/t6.oven": {
         "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
+          "E_TYPE_MISMATCH"
         ],
         "exit_code": 1,
         "ok": false,
-        "parse_error_count": 1,
+        "parse_error_count": 0,
         "status": "fail",
         "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/t6b.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
-        "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
-        "warning_codes": []
-      },
-      "tests/audit/audit-3/t7.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
-        "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
-        "warning_codes": []
-      },
-      "tests/audit/audit-3/t8.oven": {
         "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
+          "E_TYPE_MISMATCH"
         ],
         "exit_code": 1,
         "ok": false,
-        "parse_error_count": 1,
+        "parse_error_count": 0,
         "status": "fail",
         "verdict": "Raw",
+        "warning_codes": []
+      },
+      "tests/audit/audit-3/t7.oven": {
+        "error_codes": [
+          "E_TYPE_ARITY_MISMATCH",
+          "E_TYPE_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 0,
+        "status": "fail",
+        "verdict": "Raw",
+        "warning_codes": []
+      },
+      "tests/audit/audit-3/t8.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
         "warning_codes": []
       },
       "tests/audit/audit-3/t8b.oven": {
@@ -1880,21 +1893,25 @@
         "warning_codes": []
       },
       "tests/audit/audit-3/t9.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_TYPE_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/use_lib.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_IMPORT_NOT_FOUND"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/use_lib2.oven": {
@@ -1916,12 +1933,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-3/use_missing.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_IMPORT_NOT_FOUND"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-3/use_std.oven": {
@@ -1993,6 +2012,7 @@
       },
       "tests/audit/audit-4/iso.oven": {
         "error_codes": [
+          "E_NAME_UNDEFINED",
           "E_TYPE_CROSS_PARTY_READ"
         ],
         "exit_code": 1,
@@ -2478,12 +2498,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-5/t_induct.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_NAME_UNDEFINED"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-5/t_is_it.oven": {
@@ -2673,6 +2695,8 @@
       },
       "tests/audit/audit-5/t_sloppy.oven": {
         "error_codes": [
+          "E_NAME_UNDEFINED",
+          "E_PROVER_UNKNOWN_ASSUMPTION",
           "E_THREAT_INVALID"
         ],
         "exit_code": 1,
@@ -2768,12 +2792,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-6/imports.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_DUPLICATE_DECL"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-6/imports2.oven": {
@@ -2956,12 +2982,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-7/noplugin_layer.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_PLUGIN_INVALID_SCHEMA"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-7/oracle_model.oven": {
@@ -2976,12 +3004,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-7/plugins.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_PLUGIN_INVALID_SCHEMA"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": [
           "W_BROKEN_PRIMITIVE"
         ]
@@ -3027,12 +3057,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-7/sev.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_PLUGIN_INVALID_SCHEMA"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-7/tests.oven": {
@@ -3047,12 +3079,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-7/warnplugin.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_PLUGIN_INVALID_SCHEMA"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-7/weird.oven": {
@@ -3336,12 +3370,14 @@
         "warning_codes": []
       },
       "benchmarks/v2/b10_formal_symbolic/b10_protocols.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_ADEQ_QUANTUM_BROKEN_ASSUMP"
+        ],
+        "exit_code": 5,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Burnt",
         "warning_codes": []
       },
       "benchmarks/v2/correctness_suite/cases/broken/b01_caesar_cipher.oven": {
@@ -3766,21 +3802,25 @@
         "warning_codes": []
       },
       "benchmarks/v2/correctness_suite/cases/strong/a02_shamir_3of5_it.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_ADEQ_STATE_MISMATCH"
+        ],
+        "exit_code": 3,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Underbaked",
         "warning_codes": []
       },
       "benchmarks/v2/correctness_suite/cases/strong/a03_vigenere_onetime_it.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_TYPE_NONCE_REUSE"
+        ],
+        "exit_code": 5,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Burnt",
         "warning_codes": []
       },
       "benchmarks/v2/correctness_suite/cases/strong/a04_feistel_4r_luby_rackoff.oven": {
@@ -3880,7 +3920,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_MISSING_ZKP_VFY"
+        ]
       },
       "benchmarks/v2/correctness_suite/cases/strong/a14_cgks_it_pir.oven": {
         "error_codes": [],
@@ -3916,9 +3958,193 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_UNUSED_ASSUMPTION"
+        ]
       },
       "benchmarks/v2/correctness_suite/cases/weak/c04_multiuser_hybrid_loss.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b01_classics/b01.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b02_aes128/b02.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b03_aead_hash/b03.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b04_math_ec_shamir/b04.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b05_psi_ca/b05.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b06_mlkem/b06.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b07_bls_frost/b07.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b08_traitor_ipfe/b08.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b09_vdf_oram/b09.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b10_formal_v3/elgamal_ind_cpa_v3.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b10_formal_v3/hybrid_pke_kem_dem_v3.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b10_formal_v3/otp_f_smt_sim_v3.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b10_formal_v3/prf_mac_euf_cma_v3.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b10_formal_v3/shamir_2of3_sim_v3.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b10_formal_v3/xor_otp_symenc.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "benchmarks/v3/b11_symbolic_live/krack_wpa2_nonce_reset.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b11_symbolic_live/missing_replay_guard.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b11_symbolic_live/nslpk_fixed.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b11_symbolic_live/nspk_no_lowe.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "benchmarks/v3/b11_symbolic_live/unauth_dh_mitm.oven": {
         "error_codes": [],
         "exit_code": 0,
         "ok": true,
@@ -4154,15 +4380,13 @@
         "warning_codes": []
       },
       "docs/guide/03-protocols-and-scenarios.md#block04": {
-        "error_codes": [
-          "E_ADEQ_UNKNOWN_REALIZES"
-        ],
-        "exit_code": 3,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
+        "status": "ok",
         "tag": "oven",
-        "verdict": "Underbaked",
+        "verdict": null,
         "warning_codes": []
       },
       "docs/guide/03-protocols-and-scenarios.md#block05": {
@@ -4283,7 +4507,9 @@
         "status": "ok",
         "tag": "oven",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_UNUSED_ASSUMPTION"
+        ]
       },
       "docs/guide/05-proofs-and-baking.md#block04": {
         "error_codes": [],
@@ -4316,39 +4542,33 @@
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block07": {
-        "error_codes": [
-          "E_ADEQ_UNKNOWN_REALIZES"
-        ],
-        "exit_code": 3,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
+        "status": "ok",
         "tag": "oven",
-        "verdict": "Underbaked",
+        "verdict": null,
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block08": {
-        "error_codes": [
-          "E_ADEQ_UNKNOWN_REALIZES"
-        ],
-        "exit_code": 3,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
+        "status": "ok",
         "tag": "oven",
-        "verdict": "Underbaked",
+        "verdict": null,
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block09": {
-        "error_codes": [
-          "E_ADEQ_UNKNOWN_REALIZES"
-        ],
-        "exit_code": 3,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
+        "status": "ok",
         "tag": "oven",
-        "verdict": "Underbaked",
+        "verdict": null,
         "warning_codes": []
       },
       "docs/guide/05-proofs-and-baking.md#block10": {
@@ -4465,15 +4685,13 @@
         "warning_codes": []
       },
       "docs/guide/06-cryptanalysis-and-bench.md#block03": {
-        "error_codes": [
-          "E_NAME_UNDEFINED"
-        ],
-        "exit_code": 1,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
-        "tag": "oven",
-        "verdict": "Raw",
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
         "warning_codes": []
       },
       "docs/guide/06-cryptanalysis-and-bench.md#block04": {
@@ -4482,7 +4700,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -4492,7 +4710,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
@@ -4630,15 +4848,13 @@
         "warning_codes": []
       },
       "docs/stdlib/assumptions.md#block01": {
-        "error_codes": [
-          "E_ADEQ_UNDECLARED_ASSUMPTION"
-        ],
-        "exit_code": 3,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
+        "status": "ok",
         "tag": "oven",
-        "verdict": "Underbaked",
+        "verdict": null,
         "warning_codes": []
       },
       "docs/stdlib/assumptions.md#block02": {
@@ -5008,27 +5224,23 @@
         "warning_codes": []
       },
       "docs/stdlib/mpc-2pc-and-garbling.md#block02": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 2,
-        "status": "fail",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
         "tag": "oven",
-        "verdict": "Raw",
+        "verdict": null,
         "warning_codes": []
       },
       "docs/stdlib/mpc-2pc-and-garbling.md#block03": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 2,
-        "status": "fail",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
         "tag": "oven",
-        "verdict": "Raw",
+        "verdict": null,
         "warning_codes": []
       },
       "docs/stdlib/mpc-2pc-and-garbling.md#block04": {
@@ -5392,21 +5604,27 @@
         "warning_codes": []
       },
       "examples/06_multi_round_protocol.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_TYPE_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
-        "warning_codes": []
+        "status": "fail",
+        "verdict": "Raw",
+        "warning_codes": [
+          "W_MISSING_ZKP_VFY"
+        ]
       },
       "examples/07_defining_a_functionality.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_ADEQ_STATE_MISMATCH"
+        ],
+        "exit_code": 3,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Underbaked",
         "warning_codes": []
       },
       "examples/08_scenarios.oven": {
@@ -5466,12 +5684,14 @@
         "warning_codes": []
       },
       "examples/14_simulation_based_proof.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_ADEQ_STATE_MISMATCH"
+        ],
+        "exit_code": 3,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Underbaked",
         "warning_codes": []
       },
       "examples/15_scheme_security_notions.oven": {
@@ -5627,6 +5847,3734 @@
         "tag": "planned"
       },
       "specs/16-soundness-remediation/plan.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Claude_Opus_5_5_Findings_G-A.md#block19": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block19": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block20": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md#block21": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block19": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block20": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block21": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block22": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block23": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block24": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block25": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block26": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block27": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block28": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block29": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block30": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block31": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block32": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block33": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block34": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block35": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Gemini_Carbon_Findings_G-A.md#block36": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block100": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block101": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block102": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block103": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block104": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block105": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block106": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block107": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block108": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block109": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block110": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block111": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block112": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block113": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block114": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block115": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block116": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block117": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block118": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block119": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block120": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block121": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block122": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block123": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block124": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block125": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block126": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block127": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block128": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block129": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block130": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block131": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block132": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block133": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block134": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block135": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block136": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block137": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block138": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block139": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block140": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block141": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block142": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block143": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block144": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block145": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block146": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block147": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block148": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block149": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block150": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block151": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block152": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block153": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block154": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block155": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block156": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block157": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block158": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block159": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block160": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block161": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block162": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block163": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block164": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block165": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block166": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block167": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block168": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block169": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block170": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block171": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block172": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block173": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block174": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block175": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block176": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block177": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block178": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block179": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block180": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block181": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block182": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block183": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block184": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block185": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block186": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block187": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block188": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block189": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block19": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block190": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block191": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block192": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block193": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block194": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block195": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block196": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block197": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block198": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block199": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block20": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block200": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block201": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block202": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block203": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block204": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block205": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block206": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block207": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block208": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block209": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block21": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block210": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block211": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block212": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block213": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block214": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block215": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block216": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block217": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block218": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block219": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block22": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block220": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block221": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block222": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block223": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block224": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block225": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block226": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block227": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block228": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block229": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block23": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block230": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block231": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block232": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block233": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block234": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block235": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block236": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block237": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block238": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block239": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block24": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block240": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block241": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block25": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block26": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block27": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block28": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block29": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block30": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block31": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block32": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block33": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block34": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block35": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block36": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block37": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block38": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block39": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block40": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block41": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block42": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block43": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block44": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block45": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block46": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block47": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block48": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block49": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block50": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block51": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block52": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block53": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block54": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block55": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block56": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block57": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block58": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block59": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block60": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block61": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block62": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block63": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block64": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block65": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block66": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block67": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block68": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block69": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block70": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block71": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block72": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block73": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block74": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block75": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block76": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block77": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block78": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block79": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block80": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block81": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block82": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block83": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block84": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block85": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block86": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block87": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block88": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block89": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block90": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block91": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block92": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block93": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block94": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block95": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block96": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block97": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block98": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/auditor/Kimi_K3_2_Flash_Findings_G-A.md#block99": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_cryptanalysis_aux.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block19": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block20": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block21": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block22": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block23": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block24": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block25": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block26": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block27": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_eval_stdlib.md#block28": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_kernel_rewrite.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_lattice_estimators.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_lattice_estimators.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_lattice_estimators.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_lattice_estimators.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_lattice_estimators.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_lattice_estimators.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_lattice_estimators.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_solver_zk.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block19": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block20": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block21": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block22": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block23": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/deep_syntax_ir.md#block24": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block19": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block20": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_advanced_stdlib_kats.md#block21": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_compiler_lsp_kitchen.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_compiler_lsp_kitchen.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_compiler_lsp_kitchen.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_compiler_lsp_kitchen.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_compiler_lsp_kitchen.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_compiler_lsp_kitchen.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_compiler_lsp_kitchen.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_compiler_lsp_kitchen.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_compiler_lsp_kitchen.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_compiler_lsp_kitchen.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_cryptographer_workflows.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_cryptographer_workflows.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_cryptographer_workflows.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_cryptographer_workflows.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_rust_security_robustness.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_rust_security_robustness.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_rust_security_robustness.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_rust_security_robustness.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_rust_security_robustness.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_rust_security_robustness.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_solver_lattice_internals.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r2_solver_lattice_internals.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_bake_bridge_parity.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_bake_bridge_parity.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_gpu_math_vm.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_invert_attrs_lower.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_invert_attrs_lower.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_invert_attrs_lower.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_invert_attrs_lower.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_invert_attrs_lower.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_invert_attrs_lower.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_invert_attrs_lower.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_invert_attrs_lower.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_pantry_cli_editors.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_pantry_cli_editors.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_pantry_cli_editors.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_pantry_cli_editors.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_rules_prover_audit.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_rules_prover_audit.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_rules_prover_audit.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_rules_prover_audit.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_rules_prover_audit.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_rules_prover_audit.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_rules_prover_audit.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r3_rules_prover_audit.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_cli_surfaces.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_pk_sym_extra.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_pk_sym_extra.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_pk_sym_extra.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_pk_sym_extra.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_pk_sym_extra.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_pk_sym_extra.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_pk_sym_extra.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_pk_sym_extra.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_targeted_oven_keys.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_targeted_oven_keys.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_targeted_oven_keys.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_targeted_oven_keys.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_threat_names_resolve.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_threat_names_resolve.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_threat_names_resolve.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_threat_names_resolve.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_threat_names_resolve.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_threat_names_resolve.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_threat_names_resolve.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_threat_names_resolve.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_threat_names_resolve.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r4_threat_names_resolve.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_calc_vm_fuzz.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_calc_vm_fuzz.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_prover_kernel.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_prover_kernel.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_prover_kernel.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_prover_kernel.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_solver_estimator_fuzz.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_solver_estimator_fuzz.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_syntax_types.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_verdicts_attacks.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_verdicts_attacks.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/exploration/r5_core_verdicts_attacks.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W1.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W1.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W1_R2.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block19": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block20": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block21": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block22": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block23": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block24": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block25": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block26": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Claude_Opus_5_5_Findings_G-W5.md#block27": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W1.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W1.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block100": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block101": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block102": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block103": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block104": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block105": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block106": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block107": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block108": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block109": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block110": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block111": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block112": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block113": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block114": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block115": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block116": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block117": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block118": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block119": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block120": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block121": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block122": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block123": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block124": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block125": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block126": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block127": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block128": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block129": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block130": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block131": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block132": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block133": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block134": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block135": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block136": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block137": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block138": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block139": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block140": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block141": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block142": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block143": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block144": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block145": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block146": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block147": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block148": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block149": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block150": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block151": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block152": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block153": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block154": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block155": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block156": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block157": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block158": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block159": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block160": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block161": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block162": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block163": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block164": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block165": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block166": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block167": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block168": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block169": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block170": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block171": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block172": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block173": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block174": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block175": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block176": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block177": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block19": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block20": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block21": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block22": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block23": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block24": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block25": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block26": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block27": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block28": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block29": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block30": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block31": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block32": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block33": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block34": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block35": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block36": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block37": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block38": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block39": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block40": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block41": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block42": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block43": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block44": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block45": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block46": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block47": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block48": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block49": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block50": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block51": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block52": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block53": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block54": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block55": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block56": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block57": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block58": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block59": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block60": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block61": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block62": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block63": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block64": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block65": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block66": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block67": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block68": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block69": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block70": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block71": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block72": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block73": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block74": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block75": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block76": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block77": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block78": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block79": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block80": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block81": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block82": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block83": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block84": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block85": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block86": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block87": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block88": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block89": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block90": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block91": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block92": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block93": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block94": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block95": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block96": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block97": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block98": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/DeepSeek_V4_1_Flash_1214_Findings_G-W5.md#block99": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1_R2.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1_R2.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1_R2.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1_R2.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1_R2.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1_R3.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1_R3.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1_R3.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1_R3.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Gemini_Carbon_Findings_G-W1_R3.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block100": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block101": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block102": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block103": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block104": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block105": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block106": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block107": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block108": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block109": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block110": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block111": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block112": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block113": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block114": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block115": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block116": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block117": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block118": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block119": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block120": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block121": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block122": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block123": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block124": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block125": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block16": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block17": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block18": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block19": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block20": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block21": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block22": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block23": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block24": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block25": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block26": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block27": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block28": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block29": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block30": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block31": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block32": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block33": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block34": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block35": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block36": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block37": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block38": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block39": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block40": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block41": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block42": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block43": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block44": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block45": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block46": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block47": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block48": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block49": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block50": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block51": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block52": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block53": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block54": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block55": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block56": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block57": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block58": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block59": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block60": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block61": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block62": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block63": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block64": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block65": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block66": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block67": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block68": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block69": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block70": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block71": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block72": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block73": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block74": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block75": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block76": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block77": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block78": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block79": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block80": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block81": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block82": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block83": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block84": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block85": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block86": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block87": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block88": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block89": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block90": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block91": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block92": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block93": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block94": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block95": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block96": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block97": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block98": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Kimi_K3_2_Flash_Findings_G-W5.md#block99": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block07": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block08": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block09": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block10": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block11": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block12": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block13": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block14": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen3_8_Max_Findings_G-W5.md#block15": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen4_Max_Findings_G-W5.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen4_Max_Findings_G-W5.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen4_Max_Findings_G-W5.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/red_team/Qwen4_Max_Findings_G-W5.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/reports/redteam-W1-W4-internal.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/reports/redteam-W1-W4-internal.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/reports/redteam-W1-W4-internal.md#block03": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/reports/redteam-W1-W4-internal.md#block04": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/reports/redteam-W1-W4-internal.md#block05": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/reports/redteam-W1-W4-internal.md#block06": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/reports/redteam-W1-internal.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/reports/redteam-W1-internal.md#block02": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/17-verified-reliability/reports/redteam-W1-internal.md#block03": {
         "status": "planned",
         "tag": "planned"
       },
@@ -5980,7 +9928,8 @@
         "status": "ok",
         "verdict": null,
         "warning_codes": [
-          "W_ADEQ_MISSING_PARTIES"
+          "W_ADEQ_MISSING_PARTIES",
+          "W_MISSING_ZKP_VFY"
         ]
       },
       "tests/phase01/syntax/01_blocks_keywords_precedence.oven": {
@@ -6121,12 +10070,14 @@
         "warning_codes": []
       },
       "tests/phase03b/custom_detector_plugin.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_PLUGIN_INVALID_SCHEMA"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/phase03b/zk_underconstrained.oven": {
@@ -6175,12 +10126,14 @@
         "warning_codes": []
       },
       "tests/phase05/basic_01_otp_shamir_it.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_ADEQ_STATE_MISMATCH"
+        ],
+        "exit_code": 3,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Underbaked",
         "warning_codes": []
       },
       "tests/phase05/basic_02_elgamal_schnorr_fs.oven": {
@@ -6193,12 +10146,14 @@
         "warning_codes": []
       },
       "tests/phase05/basic_03_psi_ca_and_mlkem768.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_ADEQ_STATE_MISMATCH"
+        ],
+        "exit_code": 3,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Underbaked",
         "warning_codes": []
       },
       "tests/phase05/basic_04_traitor_tracing_and_broadcast.oven": {
@@ -6327,7 +10282,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_MISSING_ZKP_VFY"
+        ]
       },
       "tests/phase05/ex13_garbled_ram.oven": {
         "error_codes": [],
@@ -6392,7 +10349,9 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_MISSING_ZKP_VFY"
+        ]
       },
       "tests/phase05/ex19_frost_musig2.oven": {
         "error_codes": [],
@@ -6784,12 +10743,15 @@
         "warning_codes": []
       },
       "tests/phase11_wave5/analyzers/aead_clears_warning.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
+        "error_codes": [
+          "E_SCHEME_CONTRACT_MISSING_PARAM",
+          "E_SCHEME_CONTRACT_TYPE_MISMATCH"
+        ],
+        "exit_code": 1,
+        "ok": false,
         "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": [
           "W_SCHEME_DETERMINISTIC_ENCRYPT"
         ]
@@ -7133,7 +11095,9 @@
         "parse_error_count": 0,
         "status": "fail",
         "verdict": "Raw",
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_SHORT_NONCE"
+        ]
       },
       "tests/phase11_wave5/inverses/sbox_inverse.oven": {
         "error_codes": [],
@@ -7509,6 +11473,16 @@
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#Codec": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "fragment",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "website/src/lib/keyword-reference.ts#Commitment": {
         "error_codes": [],
         "exit_code": 0,
         "ok": true,
@@ -8497,15 +12471,13 @@
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#phase": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 2,
-        "status": "fail",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
         "tag": "fragment",
-        "verdict": "Raw",
+        "verdict": null,
         "warning_codes": []
       },
       "website/src/lib/keyword-reference.ts#plot": {
@@ -9171,22 +13143,22 @@
     "by_corpus": {
       "audit_repros": {
         "checked": 320,
-        "failed": 125,
-        "ok": 195,
+        "failed": 139,
+        "ok": 181,
         "planned": 0,
         "total": 320
       },
       "benchmarks": {
-        "checked": 79,
-        "failed": 5,
-        "ok": 74,
+        "checked": 99,
+        "failed": 8,
+        "ok": 91,
         "planned": 0,
-        "total": 79
+        "total": 99
       },
       "docs": {
         "checked": 137,
-        "failed": 8,
-        "ok": 129,
+        "failed": 0,
+        "ok": 137,
         "planned": 0,
         "total": 137
       },
@@ -9199,8 +13171,8 @@
       },
       "examples": {
         "checked": 22,
-        "failed": 0,
-        "ok": 22,
+        "failed": 3,
+        "ok": 19,
         "planned": 0,
         "total": 22
       },
@@ -9208,8 +13180,8 @@
         "checked": 0,
         "failed": 0,
         "ok": 0,
-        "planned": 22,
-        "total": 22
+        "planned": 954,
+        "total": 954
       },
       "stdlib": {
         "checked": 13,
@@ -9220,23 +13192,23 @@
       },
       "tests": {
         "checked": 177,
-        "failed": 10,
-        "ok": 167,
+        "failed": 14,
+        "ok": 163,
         "planned": 0,
         "total": 177
       },
       "website": {
-        "checked": 161,
-        "failed": 20,
-        "ok": 141,
+        "checked": 162,
+        "failed": 19,
+        "ok": 143,
         "planned": 0,
-        "total": 161
+        "total": 162
       }
     },
-    "checked": 910,
-    "failed": 169,
-    "ok": 741,
-    "planned": 22,
-    "total": 932
+    "checked": 931,
+    "failed": 184,
+    "ok": 747,
+    "planned": 954,
+    "total": 1885
   }
 }

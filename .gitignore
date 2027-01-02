@@ -18,6 +18,7 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+.scratch/
 
 # Website (TanStack Start + Bun + WASM Playground)
 website/node_modules/

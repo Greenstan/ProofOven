@@ -89,11 +89,10 @@ pub(crate) fn emit_verify_cert_sarif(
 /// `✓ BAKED` additionally requires:
 ///   1. an L3 run,
 ///   2. a verified V3 semantic certificate (`v3_semantic_certified == true`), and
-///   3. a verified Lean 4 certificate (with clean `#print axioms`) or certified Rust checker
-///      parity once V3 lands.
+///   3. live Lean 4 verification (`v3_live_lean_verified == true` or verified clean
+///      `lean` cert with `0` forbidden axioms).
 ///
-/// Until Spec 15 Slice 1 (V3 semantic Core certificates) lands, `v3_semantic_certified` is
-/// `false` and `oven bake` MUST NOT award `OvenVerdict::Baked` for V1/V2 certificates —
+/// Pure-Rust `proofoven-certcheck` is a fast pre-filter only — without live Lean 4,
 /// clean L3 runs downgrade to `OvenVerdict::Proofed` (`◌ PROOFED`).
 /// Non-`Baked` verdicts pass through unchanged.
 pub(super) fn certify_verdict(
@@ -103,6 +102,7 @@ pub(super) fn certify_verdict(
     rust_certified: bool,
     only_default_scheme_notions: bool,
     v3_semantic_certified: bool,
+    v3_live_lean_verified: bool,
     no_certify: bool,
 ) -> (OvenVerdict, Option<String>) {
     if verdict != OvenVerdict::Baked {
@@ -135,8 +135,10 @@ pub(super) fn certify_verdict(
             "structurally checked; Baked verdict is reserved for V3 semantic certificates (Spec 15 F1)"
                 .to_string()
         }
-    } else if rust_certified {
+    } else if v3_live_lean_verified {
         return (OvenVerdict::Baked, None);
+    } else if rust_certified {
+        "Rust-checked via proofoven-certcheck pre-filter only; live Lean 4 certification did not run (--certify-lean / --certify-both required for Baked)".to_string()
     } else {
         match lean {
             Some(c) if c.verified && c.axiom_audit_clean => return (OvenVerdict::Baked, None),

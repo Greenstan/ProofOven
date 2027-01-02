@@ -1,0 +1,3118 @@
+{
+  "schema": "ProofOvenBenchmarksV3",
+  "meta": {
+    "timestamp_utc": "2027-01-02T06:49:51.759804+00:00",
+    "git_head": "75b71e8",
+    "cpu_model": "AMD EPYC 7282 16-Core Processor",
+    "cpu_count": "6",
+    "platform": "Linux-6.8.0-163-generic-x86_64-with-glibc2.39",
+    "oven": "oven 0.5.2",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "gcc": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+    "python": "Python 3.12.3",
+    "bun": "1.5.0",
+    "lean": "Lean (version 4.16.0, x86_64-unknown-linux-gnu, commit 128a1e6b0a82, Release)",
+    "tamarin": "tamarin-prover 1.12.0",
+    "maude": "3.5.1",
+    "proverif": "Proverif 2.05. Cryptographic protocol verifier, by Bruno Blanchet, Vincent Cheval, and Marc Sylvestre",
+    "z3": "Z3 version 5.5.0 - 64 bit - build hashcode b79f20fc61d045371c3130208c5599d36b771be7"
+  },
+  "integrity_gates": [
+    {
+      "id": "B1",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B2",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B3",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B4",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B5",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B6",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B7",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B8",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B9",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B10:ElGamal IND-CPA (CoreV3)",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B10:PRF-MAC EUF-CMA (CoreV3Mac)",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B10:OTP Simulation (CoreV3Sim)",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B10:Shamir 2-of-3 Sim (CoreV3Sim)",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B10:Hybrid KEM-DEM (CoreV3Hybrid)",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B10:XorOtp Correctness (CoreV3Correct)",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B11:NSLPK fixed",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B11:NSPK no Lowe",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B11:Unauth DH MitM",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B11:Missing replay guard",
+      "check_ok": true,
+      "check_rc": 0
+    },
+    {
+      "id": "B11:KRACK WPA2 nonce reset",
+      "check_ok": true,
+      "check_rc": 0
+    }
+  ],
+  "workloads": [
+    {
+      "id": "B1",
+      "title": "Classical Ciphers (Caesar + Vigenere + 4r Feistel)",
+      "tier": "Starter",
+      "param_label": "N encryptions",
+      "sweeps": [
+        {
+          "param": "N=50",
+          "n_ops": 50,
+          "rows": [
+            {
+              "tool": "ProofOven VM (roast)",
+              "raw_loc": 63,
+              "norm_loc": 51,
+              "raw_chars": 1983,
+              "norm_chars": 1757,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 80.65,
+              "wall_p95_ms": 81.63,
+              "cpu_med_ms": 70.0,
+              "peak_rss_mib": 30.66
+            },
+            {
+              "tool": "ProofOven AOT (cook --to bin)",
+              "raw_loc": 63,
+              "norm_loc": 51,
+              "raw_chars": 1983,
+              "norm_chars": 1757,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.59,
+              "wall_p95_ms": 3.79,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 73,
+              "norm_loc": 51,
+              "raw_chars": 2238,
+              "norm_chars": 1856,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 40.49,
+              "wall_p95_ms": 51.88,
+              "cpu_med_ms": 30.0,
+              "peak_rss_mib": 10.62
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 86,
+              "norm_loc": 72,
+              "raw_chars": 2448,
+              "norm_chars": 1962,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 4.1,
+              "wall_p95_ms": 5.15,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 96,
+              "norm_loc": 81,
+              "raw_chars": 3218,
+              "norm_chars": 2702,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.18,
+              "wall_p95_ms": 5.14,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.25
+            },
+            {
+              "tool": "Bun (JS)",
+              "raw_loc": 86,
+              "norm_loc": 73,
+              "raw_chars": 2294,
+              "norm_chars": 2020,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 15.81,
+              "wall_p95_ms": 16.04,
+              "cpu_med_ms": 10.0,
+              "peak_rss_mib": 20.5
+            }
+          ]
+        },
+        {
+          "param": "N=250",
+          "n_ops": 250,
+          "rows": [
+            {
+              "tool": "ProofOven VM (roast)",
+              "raw_loc": 63,
+              "norm_loc": 51,
+              "raw_chars": 1983,
+              "norm_chars": 1757,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 105.29,
+              "wall_p95_ms": 110.32,
+              "cpu_med_ms": 90.0,
+              "peak_rss_mib": 31.04
+            },
+            {
+              "tool": "ProofOven AOT (cook --to bin)",
+              "raw_loc": 63,
+              "norm_loc": 51,
+              "raw_chars": 1983,
+              "norm_chars": 1757,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.76,
+              "wall_p95_ms": 3.81,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 73,
+              "norm_loc": 51,
+              "raw_chars": 2238,
+              "norm_chars": 1856,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 45.84,
+              "wall_p95_ms": 46.36,
+              "cpu_med_ms": 40.0,
+              "peak_rss_mib": 10.5
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 86,
+              "norm_loc": 72,
+              "raw_chars": 2448,
+              "norm_chars": 1962,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.64,
+              "wall_p95_ms": 3.68,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 96,
+              "norm_loc": 81,
+              "raw_chars": 3218,
+              "norm_chars": 2702,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.2,
+              "wall_p95_ms": 3.23,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.25
+            },
+            {
+              "tool": "Bun (JS)",
+              "raw_loc": 86,
+              "norm_loc": 73,
+              "raw_chars": 2294,
+              "norm_chars": 2020,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 18.88,
+              "wall_p95_ms": 19.66,
+              "cpu_med_ms": 20.0,
+              "peak_rss_mib": 23.12
+            }
+          ]
+        },
+        {
+          "param": "N=1000",
+          "n_ops": 1000,
+          "rows": [
+            {
+              "tool": "ProofOven VM (roast)",
+              "raw_loc": 63,
+              "norm_loc": 51,
+              "raw_chars": 1983,
+              "norm_chars": 1757,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 193.72,
+              "wall_p95_ms": 197.53,
+              "cpu_med_ms": 180.0,
+              "peak_rss_mib": 30.79
+            },
+            {
+              "tool": "ProofOven AOT (cook --to bin)",
+              "raw_loc": 63,
+              "norm_loc": 51,
+              "raw_chars": 1983,
+              "norm_chars": 1757,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 4.27,
+              "wall_p95_ms": 4.38,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 73,
+              "norm_loc": 51,
+              "raw_chars": 2238,
+              "norm_chars": 1856,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 69.07,
+              "wall_p95_ms": 69.4,
+              "cpu_med_ms": 60.0,
+              "peak_rss_mib": 10.5
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 86,
+              "norm_loc": 72,
+              "raw_chars": 2448,
+              "norm_chars": 1962,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.83,
+              "wall_p95_ms": 3.88,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 96,
+              "norm_loc": 81,
+              "raw_chars": 3218,
+              "norm_chars": 2702,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.44,
+              "wall_p95_ms": 3.49,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.25
+            },
+            {
+              "tool": "Bun (JS)",
+              "raw_loc": 86,
+              "norm_loc": 73,
+              "raw_chars": 2294,
+              "norm_chars": 2020,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 25.11,
+              "wall_p95_ms": 25.92,
+              "cpu_med_ms": 30.0,
+              "peak_rss_mib": 25.75
+            }
+          ]
+        },
+        {
+          "param": "N=5000",
+          "n_ops": 5000,
+          "rows": [
+            {
+              "tool": "ProofOven VM (roast)",
+              "raw_loc": 63,
+              "norm_loc": 51,
+              "raw_chars": 1983,
+              "norm_chars": 1757,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 385.66,
+              "wall_p95_ms": 628.77,
+              "cpu_med_ms": 380.0,
+              "peak_rss_mib": 30.79
+            },
+            {
+              "tool": "ProofOven AOT (cook --to bin)",
+              "raw_loc": 63,
+              "norm_loc": 51,
+              "raw_chars": 1983,
+              "norm_chars": 1757,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 4.81,
+              "wall_p95_ms": 7.0,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 73,
+              "norm_loc": 51,
+              "raw_chars": 2238,
+              "norm_chars": 1856,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 141.54,
+              "wall_p95_ms": 143.1,
+              "cpu_med_ms": 120.0,
+              "peak_rss_mib": 10.62
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 86,
+              "norm_loc": 72,
+              "raw_chars": 2448,
+              "norm_chars": 1962,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 5.17,
+              "wall_p95_ms": 5.75,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 96,
+              "norm_loc": 81,
+              "raw_chars": 3218,
+              "norm_chars": 2702,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.98,
+              "wall_p95_ms": 4.74,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.25
+            },
+            {
+              "tool": "Bun (JS)",
+              "raw_loc": 86,
+              "norm_loc": 73,
+              "raw_chars": 2294,
+              "norm_chars": 2020,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 43.04,
+              "wall_p95_ms": 43.79,
+              "cpu_med_ms": 60.0,
+              "peak_rss_mib": 33.75
+            }
+          ]
+        }
+      ],
+      "spec_refs": [
+        {
+          "tool": "Cryptol (spec ref)",
+          "file": "benchmarks/v2/b01_classics/b01.cry",
+          "raw_loc": 55,
+          "norm_loc": 41,
+          "raw_chars": 1838,
+          "norm_chars": 1653
+        }
+      ]
+    },
+    {
+      "id": "B2",
+      "title": "From-Scratch AES-128 (Full FIPS 197)",
+      "tier": "Symmetric",
+      "param_label": "N blocks",
+      "sweeps": [
+        {
+          "param": "N=5",
+          "n_ops": 5,
+          "rows": [
+            {
+              "tool": "ProofOven VM (roast)",
+              "raw_loc": 112,
+              "norm_loc": 98,
+              "raw_chars": 2778,
+              "norm_chars": 2309,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 131.02,
+              "wall_p95_ms": 174.62,
+              "cpu_med_ms": 120.0,
+              "peak_rss_mib": 30.75
+            },
+            {
+              "tool": "ProofOven AOT (cook --to bin)",
+              "raw_loc": 112,
+              "norm_loc": 98,
+              "raw_chars": 2778,
+              "norm_chars": 2309,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.62,
+              "wall_p95_ms": 3.78,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.0
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 112,
+              "norm_loc": 87,
+              "raw_chars": 2989,
+              "norm_chars": 2332,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 80.55,
+              "wall_p95_ms": 83.31,
+              "cpu_med_ms": 70.0,
+              "peak_rss_mib": 10.75
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 135,
+              "norm_loc": 123,
+              "raw_chars": 3433,
+              "norm_chars": 2534,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.83,
+              "wall_p95_ms": 3.88,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 117,
+              "norm_loc": 104,
+              "raw_chars": 3837,
+              "norm_chars": 3152,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.31,
+              "wall_p95_ms": 3.42,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.25
+            },
+            {
+              "tool": "Bun (JS)",
+              "raw_loc": 122,
+              "norm_loc": 108,
+              "raw_chars": 3404,
+              "norm_chars": 2970,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 17.42,
+              "wall_p95_ms": 18.18,
+              "cpu_med_ms": 10.0,
+              "peak_rss_mib": 21.88
+            }
+          ]
+        },
+        {
+          "param": "N=25",
+          "n_ops": 25,
+          "rows": [
+            {
+              "tool": "ProofOven VM (roast)",
+              "raw_loc": 112,
+              "norm_loc": 98,
+              "raw_chars": 2778,
+              "norm_chars": 2309,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 276.27,
+              "wall_p95_ms": 294.46,
+              "cpu_med_ms": 270.0,
+              "peak_rss_mib": 30.75
+            },
+            {
+              "tool": "ProofOven AOT (cook --to bin)",
+              "raw_loc": 112,
+              "norm_loc": 98,
+              "raw_chars": 2778,
+              "norm_chars": 2309,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.78,
+              "wall_p95_ms": 3.81,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.0
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 112,
+              "norm_loc": 87,
+              "raw_chars": 2989,
+              "norm_chars": 2332,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 242.73,
+              "wall_p95_ms": 243.91,
+              "cpu_med_ms": 230.0,
+              "peak_rss_mib": 10.75
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 135,
+              "norm_loc": 123,
+              "raw_chars": 3433,
+              "norm_chars": 2534,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 5.0,
+              "wall_p95_ms": 5.18,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 117,
+              "norm_loc": 104,
+              "raw_chars": 3837,
+              "norm_chars": 3152,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 4.29,
+              "wall_p95_ms": 4.34,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.25
+            },
+            {
+              "tool": "Bun (JS)",
+              "raw_loc": 122,
+              "norm_loc": 108,
+              "raw_chars": 3404,
+              "norm_chars": 2970,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 20.58,
+              "wall_p95_ms": 27.74,
+              "cpu_med_ms": 20.0,
+              "peak_rss_mib": 23.0
+            }
+          ]
+        },
+        {
+          "param": "N=100",
+          "n_ops": 100,
+          "rows": [
+            {
+              "tool": "ProofOven VM (roast)",
+              "raw_loc": 112,
+              "norm_loc": 98,
+              "raw_chars": 2778,
+              "norm_chars": 2309,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 869.97,
+              "wall_p95_ms": 875.72,
+              "cpu_med_ms": 860.0,
+              "peak_rss_mib": 30.78
+            },
+            {
+              "tool": "ProofOven AOT (cook --to bin)",
+              "raw_loc": 112,
+              "norm_loc": 98,
+              "raw_chars": 2778,
+              "norm_chars": 2309,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.82,
+              "wall_p95_ms": 3.88,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.0
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 112,
+              "norm_loc": 87,
+              "raw_chars": 2989,
+              "norm_chars": 2332,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 864.47,
+              "wall_p95_ms": 870.25,
+              "cpu_med_ms": 850.0,
+              "peak_rss_mib": 10.75
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 135,
+              "norm_loc": 123,
+              "raw_chars": 3433,
+              "norm_chars": 2534,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 8.05,
+              "wall_p95_ms": 8.24,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 117,
+              "norm_loc": 104,
+              "raw_chars": 3837,
+              "norm_chars": 3152,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 6.44,
+              "wall_p95_ms": 6.56,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.25
+            },
+            {
+              "tool": "Bun (JS)",
+              "raw_loc": 122,
+              "norm_loc": 108,
+              "raw_chars": 3404,
+              "norm_chars": 2970,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 49.04,
+              "wall_p95_ms": 53.3,
+              "cpu_med_ms": 60.0,
+              "peak_rss_mib": 24.5
+            }
+          ]
+        },
+        {
+          "param": "N=500",
+          "n_ops": 500,
+          "rows": [
+            {
+              "tool": "ProofOven VM (roast)",
+              "raw_loc": 112,
+              "norm_loc": 98,
+              "raw_chars": 2778,
+              "norm_chars": 2309,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3072.04,
+              "wall_p95_ms": 3102.61,
+              "cpu_med_ms": 3060.0,
+              "peak_rss_mib": 30.63
+            },
+            {
+              "tool": "ProofOven AOT (cook --to bin)",
+              "raw_loc": 112,
+              "norm_loc": 98,
+              "raw_chars": 2778,
+              "norm_chars": 2309,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 4.36,
+              "wall_p95_ms": 4.95,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 112,
+              "norm_loc": 87,
+              "raw_chars": 2989,
+              "norm_chars": 2332,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3205.11,
+              "wall_p95_ms": 3287.95,
+              "cpu_med_ms": 3190.0,
+              "peak_rss_mib": 10.75
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 135,
+              "norm_loc": 123,
+              "raw_chars": 3433,
+              "norm_chars": 2534,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 15.18,
+              "wall_p95_ms": 29.0,
+              "cpu_med_ms": 10.0,
+              "peak_rss_mib": 1.88
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 117,
+              "norm_loc": 104,
+              "raw_chars": 3837,
+              "norm_chars": 3152,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 21.15,
+              "wall_p95_ms": 23.59,
+              "cpu_med_ms": 10.0,
+              "peak_rss_mib": 1.25
+            },
+            {
+              "tool": "Bun (JS)",
+              "raw_loc": 122,
+              "norm_loc": 108,
+              "raw_chars": 3404,
+              "norm_chars": 2970,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 160.69,
+              "wall_p95_ms": 165.18,
+              "cpu_med_ms": 170.0,
+              "peak_rss_mib": 26.25
+            }
+          ]
+        }
+      ],
+      "spec_refs": [
+        {
+          "tool": "Cryptol (spec ref)",
+          "file": "benchmarks/v2/b02_aes128/b02.cry",
+          "raw_loc": 71,
+          "norm_loc": 57,
+          "raw_chars": 2247,
+          "norm_chars": 1960
+        }
+      ]
+    },
+    {
+      "id": "B3",
+      "title": "Modern AEAD + Hash (AES-128-GCM + ChaCha20-Poly1305 + SHA-256)",
+      "tier": "Modern Stdlib",
+      "param_label": "N rounds",
+      "sweeps": [
+        {
+          "param": "N=100",
+          "n_ops": 100,
+          "rows": [
+            {
+              "tool": "ProofOven VM (stdlib)",
+              "raw_loc": 25,
+              "norm_loc": 20,
+              "raw_chars": 1154,
+              "norm_chars": 1024,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 86.05,
+              "wall_p95_ms": 88.95,
+              "cpu_med_ms": 70.0,
+              "peak_rss_mib": 31.89
+            },
+            {
+              "tool": "Python 3 (PyCA cryptography)",
+              "raw_loc": 39,
+              "norm_loc": 29,
+              "raw_chars": 1472,
+              "norm_chars": 1203,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 172.06,
+              "wall_p95_ms": 180.78,
+              "cpu_med_ms": 160.0,
+              "peak_rss_mib": 23.62
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 322,
+              "norm_loc": 285,
+              "raw_chars": 12190,
+              "norm_chars": 10359,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 4.7,
+              "wall_p95_ms": 4.83,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.0
+            },
+            {
+              "tool": "Bun (node:crypto + JS)",
+              "raw_loc": 138,
+              "norm_loc": 117,
+              "raw_chars": 5166,
+              "norm_chars": 4733,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 38.57,
+              "wall_p95_ms": 39.03,
+              "cpu_med_ms": 50.0,
+              "peak_rss_mib": 31.62
+            }
+          ]
+        },
+        {
+          "param": "N=500",
+          "n_ops": 500,
+          "rows": [
+            {
+              "tool": "ProofOven VM (stdlib)",
+              "raw_loc": 25,
+              "norm_loc": 20,
+              "raw_chars": 1154,
+              "norm_chars": 1024,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 125.77,
+              "wall_p95_ms": 128.23,
+              "cpu_med_ms": 110.0,
+              "peak_rss_mib": 32.14
+            },
+            {
+              "tool": "Python 3 (PyCA cryptography)",
+              "raw_loc": 39,
+              "norm_loc": 29,
+              "raw_chars": 1472,
+              "norm_chars": 1203,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 211.39,
+              "wall_p95_ms": 214.44,
+              "cpu_med_ms": 200.0,
+              "peak_rss_mib": 23.62
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 322,
+              "norm_loc": 285,
+              "raw_chars": 12190,
+              "norm_chars": 10359,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 9.07,
+              "wall_p95_ms": 9.35,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.0
+            },
+            {
+              "tool": "Bun (node:crypto + JS)",
+              "raw_loc": 138,
+              "norm_loc": 117,
+              "raw_chars": 5166,
+              "norm_chars": 4733,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 70.27,
+              "wall_p95_ms": 73.26,
+              "cpu_med_ms": 100.0,
+              "peak_rss_mib": 37.88
+            }
+          ]
+        },
+        {
+          "param": "N=2000",
+          "n_ops": 2000,
+          "rows": [
+            {
+              "tool": "ProofOven VM (stdlib)",
+              "raw_loc": 25,
+              "norm_loc": 20,
+              "raw_chars": 1154,
+              "norm_chars": 1024,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 276.3,
+              "wall_p95_ms": 276.59,
+              "cpu_med_ms": 270.0,
+              "peak_rss_mib": 32.02
+            },
+            {
+              "tool": "Python 3 (PyCA cryptography)",
+              "raw_loc": 39,
+              "norm_loc": 29,
+              "raw_chars": 1472,
+              "norm_chars": 1203,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 294.9,
+              "wall_p95_ms": 348.11,
+              "cpu_med_ms": 280.0,
+              "peak_rss_mib": 23.62
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 322,
+              "norm_loc": 285,
+              "raw_chars": 12190,
+              "norm_chars": 10359,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 14.29,
+              "wall_p95_ms": 14.33,
+              "cpu_med_ms": 10.0,
+              "peak_rss_mib": 2.0
+            },
+            {
+              "tool": "Bun (node:crypto + JS)",
+              "raw_loc": 138,
+              "norm_loc": 117,
+              "raw_chars": 5166,
+              "norm_chars": 4733,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 103.97,
+              "wall_p95_ms": 154.46,
+              "cpu_med_ms": 160.0,
+              "peak_rss_mib": 40.88
+            }
+          ]
+        },
+        {
+          "param": "N=5000",
+          "n_ops": 5000,
+          "rows": [
+            {
+              "tool": "ProofOven VM (stdlib)",
+              "raw_loc": 25,
+              "norm_loc": 20,
+              "raw_chars": 1154,
+              "norm_chars": 1024,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 573.06,
+              "wall_p95_ms": 573.98,
+              "cpu_med_ms": 560.0,
+              "peak_rss_mib": 31.89
+            },
+            {
+              "tool": "Python 3 (PyCA cryptography)",
+              "raw_loc": 39,
+              "norm_loc": 29,
+              "raw_chars": 1472,
+              "norm_chars": 1203,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 614.34,
+              "wall_p95_ms": 659.03,
+              "cpu_med_ms": 600.0,
+              "peak_rss_mib": 23.62
+            },
+            {
+              "tool": "Rust (release)",
+              "raw_loc": 322,
+              "norm_loc": 285,
+              "raw_chars": 12190,
+              "norm_chars": 10359,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 55.07,
+              "wall_p95_ms": 63.04,
+              "cpu_med_ms": 50.0,
+              "peak_rss_mib": 2.0
+            },
+            {
+              "tool": "Bun (node:crypto + JS)",
+              "raw_loc": 138,
+              "norm_loc": 117,
+              "raw_chars": 5166,
+              "norm_chars": 4733,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 321.7,
+              "wall_p95_ms": 327.22,
+              "cpu_med_ms": 410.0,
+              "peak_rss_mib": 41.62
+            }
+          ]
+        }
+      ],
+      "spec_refs": []
+    },
+    {
+      "id": "B4",
+      "title": "Math (CRT/egcd/inv/prime) + P-256 ECC + Shamir (3,5) SS",
+      "tier": "Math & ECC",
+      "param_label": "N iterations",
+      "sweeps": [
+        {
+          "param": "N=10",
+          "n_ops": 10,
+          "rows": [
+            {
+              "tool": "ProofOven VM (stdlib)",
+              "raw_loc": 19,
+              "norm_loc": 16,
+              "raw_chars": 651,
+              "norm_chars": 528,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 112.35,
+              "wall_p95_ms": 113.47,
+              "cpu_med_ms": 100.0,
+              "peak_rss_mib": 33.27
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 134,
+              "norm_loc": 112,
+              "raw_chars": 3733,
+              "norm_chars": 2873,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 118.52,
+              "wall_p95_ms": 121.4,
+              "cpu_med_ms": 110.0,
+              "peak_rss_mib": 15.12
+            },
+            {
+              "tool": "Rust (num-bigint release)",
+              "raw_loc": 157,
+              "norm_loc": 145,
+              "raw_chars": 5777,
+              "norm_chars": 4751,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 62.87,
+              "wall_p95_ms": 78.16,
+              "cpu_med_ms": 50.0,
+              "peak_rss_mib": 2.5
+            },
+            {
+              "tool": "Bun (BigInt JS)",
+              "raw_loc": 177,
+              "norm_loc": 161,
+              "raw_chars": 4613,
+              "norm_chars": 3973,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 69.42,
+              "wall_p95_ms": 73.54,
+              "cpu_med_ms": 80.0,
+              "peak_rss_mib": 32.5
+            }
+          ]
+        },
+        {
+          "param": "N=50",
+          "n_ops": 50,
+          "rows": [
+            {
+              "tool": "ProofOven VM (stdlib)",
+              "raw_loc": 19,
+              "norm_loc": 16,
+              "raw_chars": 651,
+              "norm_chars": 528,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 263.29,
+              "wall_p95_ms": 294.57,
+              "cpu_med_ms": 250.0,
+              "peak_rss_mib": 33.14
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 134,
+              "norm_loc": 112,
+              "raw_chars": 3733,
+              "norm_chars": 2873,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 367.17,
+              "wall_p95_ms": 400.96,
+              "cpu_med_ms": 350.0,
+              "peak_rss_mib": 15.25
+            },
+            {
+              "tool": "Rust (num-bigint release)",
+              "raw_loc": 157,
+              "norm_loc": 145,
+              "raw_chars": 5777,
+              "norm_chars": 4751,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 262.33,
+              "wall_p95_ms": 274.04,
+              "cpu_med_ms": 250.0,
+              "peak_rss_mib": 2.5
+            },
+            {
+              "tool": "Bun (BigInt JS)",
+              "raw_loc": 177,
+              "norm_loc": 161,
+              "raw_chars": 4613,
+              "norm_chars": 3973,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 201.76,
+              "wall_p95_ms": 210.09,
+              "cpu_med_ms": 230.0,
+              "peak_rss_mib": 36.25
+            }
+          ]
+        },
+        {
+          "param": "N=200",
+          "n_ops": 200,
+          "rows": [
+            {
+              "tool": "ProofOven VM (stdlib)",
+              "raw_loc": 19,
+              "norm_loc": 16,
+              "raw_chars": 651,
+              "norm_chars": 528,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 766.92,
+              "wall_p95_ms": 808.6,
+              "cpu_med_ms": 760.0,
+              "peak_rss_mib": 33.39
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 134,
+              "norm_loc": 112,
+              "raw_chars": 3733,
+              "norm_chars": 2873,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 739.25,
+              "wall_p95_ms": 1316.26,
+              "cpu_med_ms": 720.0,
+              "peak_rss_mib": 15.12
+            },
+            {
+              "tool": "Rust (num-bigint release)",
+              "raw_loc": 157,
+              "norm_loc": 145,
+              "raw_chars": 5777,
+              "norm_chars": 4751,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 654.22,
+              "wall_p95_ms": 1147.25,
+              "cpu_med_ms": 640.0,
+              "peak_rss_mib": 2.62
+            },
+            {
+              "tool": "Bun (BigInt JS)",
+              "raw_loc": 177,
+              "norm_loc": 161,
+              "raw_chars": 4613,
+              "norm_chars": 3973,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 425.52,
+              "wall_p95_ms": 638.72,
+              "cpu_med_ms": 470.0,
+              "peak_rss_mib": 37.62
+            }
+          ]
+        },
+        {
+          "param": "N=500",
+          "n_ops": 500,
+          "rows": [
+            {
+              "tool": "ProofOven VM (stdlib)",
+              "raw_loc": 19,
+              "norm_loc": 16,
+              "raw_chars": 651,
+              "norm_chars": 528,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 1525.11,
+              "wall_p95_ms": 1648.24,
+              "cpu_med_ms": 1510.0,
+              "peak_rss_mib": 33.39
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 134,
+              "norm_loc": 112,
+              "raw_chars": 3733,
+              "norm_chars": 2873,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 2280.24,
+              "wall_p95_ms": 2615.9,
+              "cpu_med_ms": 2270.0,
+              "peak_rss_mib": 15.12
+            },
+            {
+              "tool": "Rust (num-bigint release)",
+              "raw_loc": 157,
+              "norm_loc": 145,
+              "raw_chars": 5777,
+              "norm_chars": 4751,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 1930.56,
+              "wall_p95_ms": 2363.11,
+              "cpu_med_ms": 1920.0,
+              "peak_rss_mib": 2.62
+            },
+            {
+              "tool": "Bun (BigInt JS)",
+              "raw_loc": 177,
+              "norm_loc": 161,
+              "raw_chars": 4613,
+              "norm_chars": 3973,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 1443.13,
+              "wall_p95_ms": 1445.56,
+              "cpu_med_ms": 1590.0,
+              "peak_rss_mib": 41.45
+            }
+          ]
+        }
+      ],
+      "spec_refs": []
+    },
+    {
+      "id": "B5",
+      "title": "Multi-Round Reactive PSI-CA (Ristretto255 RFC 9496)",
+      "tier": "Reactive MPC",
+      "param_label": "(|X|, delta)",
+      "sweeps": [
+        {
+          "param": "|X|=8, delta=1",
+          "n_ops": 8,
+          "rows": [
+            {
+              "tool": "ProofOven (roast)",
+              "raw_loc": 127,
+              "norm_loc": 108,
+              "raw_chars": 4730,
+              "norm_chars": 4140,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 106.75,
+              "wall_p95_ms": 107.43,
+              "cpu_med_ms": 90.0,
+              "peak_rss_mib": 36.03
+            },
+            {
+              "tool": "Python 3 (PyCA X25519)",
+              "raw_loc": 52,
+              "norm_loc": 38,
+              "raw_chars": 2037,
+              "norm_chars": 1725,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 165.11,
+              "wall_p95_ms": 167.4,
+              "cpu_med_ms": 150.0,
+              "peak_rss_mib": 23.5
+            },
+            {
+              "tool": "Rust (X25519 release)",
+              "raw_loc": 271,
+              "norm_loc": 236,
+              "raw_chars": 9065,
+              "norm_chars": 6769,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 7.81,
+              "wall_p95_ms": 7.95,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.0
+            }
+          ]
+        },
+        {
+          "param": "|X|=32, delta=2",
+          "n_ops": 64,
+          "rows": [
+            {
+              "tool": "ProofOven (roast)",
+              "raw_loc": 127,
+              "norm_loc": 108,
+              "raw_chars": 4730,
+              "norm_chars": 4140,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 173.6,
+              "wall_p95_ms": 174.52,
+              "cpu_med_ms": 160.0,
+              "peak_rss_mib": 39.66
+            },
+            {
+              "tool": "Python 3 (PyCA X25519)",
+              "raw_loc": 52,
+              "norm_loc": 38,
+              "raw_chars": 2037,
+              "norm_chars": 1725,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 177.38,
+              "wall_p95_ms": 182.08,
+              "cpu_med_ms": 160.0,
+              "peak_rss_mib": 23.61
+            },
+            {
+              "tool": "Rust (X25519 release)",
+              "raw_loc": 271,
+              "norm_loc": 236,
+              "raw_chars": 9065,
+              "norm_chars": 6769,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 28.12,
+              "wall_p95_ms": 28.36,
+              "cpu_med_ms": 20.0,
+              "peak_rss_mib": 2.12
+            }
+          ]
+        },
+        {
+          "param": "|X|=64, delta=2",
+          "n_ops": 128,
+          "rows": [
+            {
+              "tool": "ProofOven (roast)",
+              "raw_loc": 127,
+              "norm_loc": 108,
+              "raw_chars": 4730,
+              "norm_chars": 4140,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 243.05,
+              "wall_p95_ms": 246.21,
+              "cpu_med_ms": 230.0,
+              "peak_rss_mib": 43.72
+            },
+            {
+              "tool": "Python 3 (PyCA X25519)",
+              "raw_loc": 52,
+              "norm_loc": 38,
+              "raw_chars": 2037,
+              "norm_chars": 1725,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 204.05,
+              "wall_p95_ms": 205.18,
+              "cpu_med_ms": 190.0,
+              "peak_rss_mib": 23.62
+            },
+            {
+              "tool": "Rust (X25519 release)",
+              "raw_loc": 271,
+              "norm_loc": 236,
+              "raw_chars": 9065,
+              "norm_chars": 6769,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 60.69,
+              "wall_p95_ms": 63.46,
+              "cpu_med_ms": 50.0,
+              "peak_rss_mib": 2.12
+            }
+          ]
+        },
+        {
+          "param": "|X|=128, delta=4",
+          "n_ops": 512,
+          "rows": [
+            {
+              "tool": "ProofOven (roast)",
+              "raw_loc": 127,
+              "norm_loc": 108,
+              "raw_chars": 4730,
+              "norm_chars": 4140,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 579.86,
+              "wall_p95_ms": 772.06,
+              "cpu_med_ms": 570.0,
+              "peak_rss_mib": 59.28
+            },
+            {
+              "tool": "Python 3 (PyCA X25519)",
+              "raw_loc": 52,
+              "norm_loc": 38,
+              "raw_chars": 2037,
+              "norm_chars": 1725,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 183.31,
+              "wall_p95_ms": 244.22,
+              "cpu_med_ms": 170.0,
+              "peak_rss_mib": 23.69
+            },
+            {
+              "tool": "Rust (X25519 release)",
+              "raw_loc": 271,
+              "norm_loc": 236,
+              "raw_chars": 9065,
+              "norm_chars": 6769,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 103.9,
+              "wall_p95_ms": 115.26,
+              "cpu_med_ms": 90.0,
+              "peak_rss_mib": 2.12
+            }
+          ]
+        }
+      ],
+      "spec_refs": [
+        {
+          "tool": "EasyCrypt (spec ref)",
+          "file": "benchmarks/v2/b05_psi_ca/b05.ec",
+          "raw_loc": 101,
+          "norm_loc": 90,
+          "raw_chars": 2658,
+          "norm_chars": 2235
+        },
+        {
+          "tool": "ProVerif (spec ref)",
+          "file": "benchmarks/v2/b05_psi_ca/b05.pv",
+          "raw_loc": 63,
+          "norm_loc": 53,
+          "raw_chars": 2141,
+          "norm_chars": 1927
+        },
+        {
+          "tool": "ProofFrog (spec ref)",
+          "file": "benchmarks/v2/b05_psi_ca/b05.game",
+          "raw_loc": 117,
+          "norm_loc": 100,
+          "raw_chars": 2957,
+          "norm_chars": 2258
+        }
+      ]
+    },
+    {
+      "id": "B6",
+      "title": "NIST FIPS 203 ML-KEM-768 (Negacyclic NTT)",
+      "tier": "Post-Quantum",
+      "param_label": "N KEM round-trips",
+      "sweeps": [
+        {
+          "param": "N=5",
+          "n_ops": 5,
+          "rows": [
+            {
+              "tool": "ProofOven VM (MLKEM-768)",
+              "raw_loc": 13,
+              "norm_loc": 8,
+              "raw_chars": 339,
+              "norm_chars": 185,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 50.59,
+              "wall_p95_ms": 55.44,
+              "cpu_med_ms": 40.0,
+              "peak_rss_mib": 31.72
+            },
+            {
+              "tool": "Python 3 (pure FIPS 203)",
+              "raw_loc": 249,
+              "norm_loc": 200,
+              "raw_chars": 7349,
+              "norm_chars": 6118,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 105.1,
+              "wall_p95_ms": 126.89,
+              "cpu_med_ms": 100.0,
+              "peak_rss_mib": 15.12
+            },
+            {
+              "tool": "Rust (release FIPS 203)",
+              "raw_loc": 503,
+              "norm_loc": 456,
+              "raw_chars": 14923,
+              "norm_chars": 11378,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 5.52,
+              "wall_p95_ms": 6.55,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.12
+            }
+          ]
+        },
+        {
+          "param": "N=25",
+          "n_ops": 25,
+          "rows": [
+            {
+              "tool": "ProofOven VM (MLKEM-768)",
+              "raw_loc": 13,
+              "norm_loc": 8,
+              "raw_chars": 339,
+              "norm_chars": 185,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 74.03,
+              "wall_p95_ms": 94.86,
+              "cpu_med_ms": 50.0,
+              "peak_rss_mib": 31.47
+            },
+            {
+              "tool": "Python 3 (pure FIPS 203)",
+              "raw_loc": 249,
+              "norm_loc": 200,
+              "raw_chars": 7349,
+              "norm_chars": 6118,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 528.43,
+              "wall_p95_ms": 612.35,
+              "cpu_med_ms": 520.0,
+              "peak_rss_mib": 15.12
+            },
+            {
+              "tool": "Rust (release FIPS 203)",
+              "raw_loc": 503,
+              "norm_loc": 456,
+              "raw_chars": 14923,
+              "norm_chars": 11378,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 14.09,
+              "wall_p95_ms": 18.13,
+              "cpu_med_ms": 10.0,
+              "peak_rss_mib": 2.12
+            }
+          ]
+        },
+        {
+          "param": "N=100",
+          "n_ops": 100,
+          "rows": [
+            {
+              "tool": "ProofOven VM (MLKEM-768)",
+              "raw_loc": 13,
+              "norm_loc": 8,
+              "raw_chars": 339,
+              "norm_chars": 185,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 89.88,
+              "wall_p95_ms": 91.74,
+              "cpu_med_ms": 80.0,
+              "peak_rss_mib": 31.81
+            },
+            {
+              "tool": "Python 3 (pure FIPS 203)",
+              "raw_loc": 249,
+              "norm_loc": 200,
+              "raw_chars": 7349,
+              "norm_chars": 6118,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 1612.37,
+              "wall_p95_ms": 2160.4,
+              "cpu_med_ms": 1600.0,
+              "peak_rss_mib": 15.25
+            },
+            {
+              "tool": "Rust (release FIPS 203)",
+              "raw_loc": 503,
+              "norm_loc": 456,
+              "raw_chars": 14923,
+              "norm_chars": 11378,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 48.09,
+              "wall_p95_ms": 48.31,
+              "cpu_med_ms": 40.0,
+              "peak_rss_mib": 2.12
+            }
+          ]
+        },
+        {
+          "param": "N=250",
+          "n_ops": 250,
+          "rows": [
+            {
+              "tool": "ProofOven VM (MLKEM-768)",
+              "raw_loc": 13,
+              "norm_loc": 8,
+              "raw_chars": 339,
+              "norm_chars": 185,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 150.26,
+              "wall_p95_ms": 209.14,
+              "cpu_med_ms": 140.0,
+              "peak_rss_mib": 31.59
+            },
+            {
+              "tool": "Python 3 (pure FIPS 203)",
+              "raw_loc": 249,
+              "norm_loc": 200,
+              "raw_chars": 7349,
+              "norm_chars": 6118,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3933.21,
+              "wall_p95_ms": 4854.78,
+              "cpu_med_ms": 3920.0,
+              "peak_rss_mib": 15.12
+            },
+            {
+              "tool": "Rust (release FIPS 203)",
+              "raw_loc": 503,
+              "norm_loc": 456,
+              "raw_chars": 14923,
+              "norm_chars": 11378,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 112.92,
+              "wall_p95_ms": 228.67,
+              "cpu_med_ms": 100.0,
+              "peak_rss_mib": 2.12
+            }
+          ]
+        }
+      ],
+      "spec_refs": [
+        {
+          "tool": "EasyCrypt/Jasmin (spec ref)",
+          "file": "benchmarks/v2/b06_mlkem/b06.ec",
+          "raw_loc": 130,
+          "norm_loc": 117,
+          "raw_chars": 3481,
+          "norm_chars": 2980
+        }
+      ]
+    },
+    {
+      "id": "B7",
+      "title": "BLS12-381 (RFC 9380 _NUL_ DST) + FROST (t, N)",
+      "tier": "Pairings & Threshold",
+      "param_label": "N signers",
+      "sweeps": [
+        {
+          "param": "signers=3",
+          "n_ops": 3,
+          "rows": [
+            {
+              "tool": "ProofOven VM (BLS+FROST)",
+              "raw_loc": 48,
+              "norm_loc": 36,
+              "raw_chars": 1507,
+              "norm_chars": 1131,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 77.03,
+              "wall_p95_ms": 78.35,
+              "cpu_med_ms": 60.0,
+              "peak_rss_mib": 36.33
+            },
+            {
+              "tool": "Python 3 (ref)",
+              "raw_loc": 217,
+              "norm_loc": 160,
+              "raw_chars": 7505,
+              "norm_chars": 5483,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 1323.07,
+              "wall_p95_ms": 1984.87,
+              "cpu_med_ms": 1310.0,
+              "peak_rss_mib": 14.75
+            },
+            {
+              "tool": "Rust (ark-bls12-381 release)",
+              "raw_loc": 152,
+              "norm_loc": 134,
+              "raw_chars": 4876,
+              "norm_chars": 3683,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 26.56,
+              "wall_p95_ms": 51.58,
+              "cpu_med_ms": 20.0,
+              "peak_rss_mib": 2.75
+            }
+          ]
+        },
+        {
+          "param": "signers=5",
+          "n_ops": 5,
+          "rows": [
+            {
+              "tool": "ProofOven VM (BLS+FROST)",
+              "raw_loc": 48,
+              "norm_loc": 36,
+              "raw_chars": 1507,
+              "norm_chars": 1131,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 84.38,
+              "wall_p95_ms": 143.2,
+              "cpu_med_ms": 80.0,
+              "peak_rss_mib": 36.33
+            },
+            {
+              "tool": "Python 3 (ref)",
+              "raw_loc": 217,
+              "norm_loc": 160,
+              "raw_chars": 7505,
+              "norm_chars": 5483,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 2384.02,
+              "wall_p95_ms": 2776.49,
+              "cpu_med_ms": 2370.0,
+              "peak_rss_mib": 14.75
+            },
+            {
+              "tool": "Rust (ark-bls12-381 release)",
+              "raw_loc": 152,
+              "norm_loc": 134,
+              "raw_chars": 4876,
+              "norm_chars": 3683,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 62.98,
+              "wall_p95_ms": 72.93,
+              "cpu_med_ms": 50.0,
+              "peak_rss_mib": 2.75
+            }
+          ]
+        },
+        {
+          "param": "signers=10",
+          "n_ops": 10,
+          "rows": [
+            {
+              "tool": "ProofOven VM (BLS+FROST)",
+              "raw_loc": 48,
+              "norm_loc": 36,
+              "raw_chars": 1507,
+              "norm_chars": 1131,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 118.79,
+              "wall_p95_ms": 141.85,
+              "cpu_med_ms": 100.0,
+              "peak_rss_mib": 36.33
+            },
+            {
+              "tool": "Python 3 (ref)",
+              "raw_loc": 217,
+              "norm_loc": 160,
+              "raw_chars": 7505,
+              "norm_chars": 5483,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3505.42,
+              "wall_p95_ms": 4456.74,
+              "cpu_med_ms": 3490.0,
+              "peak_rss_mib": 14.75
+            },
+            {
+              "tool": "Rust (ark-bls12-381 release)",
+              "raw_loc": 152,
+              "norm_loc": 134,
+              "raw_chars": 4876,
+              "norm_chars": 3683,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 51.71,
+              "wall_p95_ms": 52.19,
+              "cpu_med_ms": 40.0,
+              "peak_rss_mib": 2.75
+            }
+          ]
+        },
+        {
+          "param": "signers=20",
+          "n_ops": 20,
+          "rows": [
+            {
+              "tool": "ProofOven VM (BLS+FROST)",
+              "raw_loc": 48,
+              "norm_loc": 36,
+              "raw_chars": 1507,
+              "norm_chars": 1131,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 150.61,
+              "wall_p95_ms": 153.59,
+              "cpu_med_ms": 140.0,
+              "peak_rss_mib": 36.46
+            },
+            {
+              "tool": "Python 3 (ref)",
+              "raw_loc": 217,
+              "norm_loc": 160,
+              "raw_chars": 7505,
+              "norm_chars": 5483,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 11240.41,
+              "wall_p95_ms": 11940.39,
+              "cpu_med_ms": 11220.0,
+              "peak_rss_mib": 14.75
+            },
+            {
+              "tool": "Rust (ark-bls12-381 release)",
+              "raw_loc": 152,
+              "norm_loc": 134,
+              "raw_chars": 4876,
+              "norm_chars": 3683,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 115.13,
+              "wall_p95_ms": 128.92,
+              "cpu_med_ms": 110.0,
+              "peak_rss_mib": 2.75
+            }
+          ]
+        }
+      ],
+      "spec_refs": [
+        {
+          "tool": "EasyCrypt (spec ref)",
+          "file": "benchmarks/v2/b07_bls_frost/b07.ec",
+          "raw_loc": 87,
+          "norm_loc": 75,
+          "raw_chars": 2328,
+          "norm_chars": 1971
+        }
+      ]
+    },
+    {
+      "id": "B8",
+      "title": "Traitor Tracing (PLBE) + BroadcastEnc (NNL01) + IPFE (ABDP15)",
+      "tier": "Frontier Research",
+      "param_label": "N users",
+      "sweeps": [
+        {
+          "param": "users=8",
+          "n_ops": 8,
+          "rows": [
+            {
+              "tool": "ProofOven VM (std.adv)",
+              "raw_loc": 61,
+              "norm_loc": 46,
+              "raw_chars": 2318,
+              "norm_chars": 1871,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 143.98,
+              "wall_p95_ms": 146.87,
+              "cpu_med_ms": 120.0,
+              "peak_rss_mib": 39.66
+            },
+            {
+              "tool": "Python 3 (pure ref)",
+              "raw_loc": 278,
+              "norm_loc": 209,
+              "raw_chars": 10218,
+              "norm_chars": 7905,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 153.38,
+              "wall_p95_ms": 170.15,
+              "cpu_med_ms": 140.0,
+              "peak_rss_mib": 15.25
+            },
+            {
+              "tool": "Rust (arkworks release)",
+              "raw_loc": 284,
+              "norm_loc": 255,
+              "raw_chars": 10067,
+              "norm_chars": 7827,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 29.31,
+              "wall_p95_ms": 30.75,
+              "cpu_med_ms": 20.0,
+              "peak_rss_mib": 2.75
+            }
+          ]
+        },
+        {
+          "param": "users=16",
+          "n_ops": 16,
+          "rows": [
+            {
+              "tool": "ProofOven VM (std.adv)",
+              "raw_loc": 61,
+              "norm_loc": 46,
+              "raw_chars": 2318,
+              "norm_chars": 1871,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 159.05,
+              "wall_p95_ms": 181.29,
+              "cpu_med_ms": 140.0,
+              "peak_rss_mib": 39.78
+            },
+            {
+              "tool": "Python 3 (pure ref)",
+              "raw_loc": 278,
+              "norm_loc": 209,
+              "raw_chars": 10218,
+              "norm_chars": 7905,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 257.38,
+              "wall_p95_ms": 260.62,
+              "cpu_med_ms": 240.0,
+              "peak_rss_mib": 15.25
+            },
+            {
+              "tool": "Rust (arkworks release)",
+              "raw_loc": 284,
+              "norm_loc": 255,
+              "raw_chars": 10067,
+              "norm_chars": 7827,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 45.05,
+              "wall_p95_ms": 45.98,
+              "cpu_med_ms": 40.0,
+              "peak_rss_mib": 2.75
+            }
+          ]
+        },
+        {
+          "param": "users=32",
+          "n_ops": 32,
+          "rows": [
+            {
+              "tool": "ProofOven VM (std.adv)",
+              "raw_loc": 61,
+              "norm_loc": 46,
+              "raw_chars": 2318,
+              "norm_chars": 1871,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 244.12,
+              "wall_p95_ms": 253.54,
+              "cpu_med_ms": 230.0,
+              "peak_rss_mib": 40.41
+            },
+            {
+              "tool": "Python 3 (pure ref)",
+              "raw_loc": 278,
+              "norm_loc": 209,
+              "raw_chars": 10218,
+              "norm_chars": 7905,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 349.92,
+              "wall_p95_ms": 425.73,
+              "cpu_med_ms": 340.0,
+              "peak_rss_mib": 15.25
+            },
+            {
+              "tool": "Rust (arkworks release)",
+              "raw_loc": 284,
+              "norm_loc": 255,
+              "raw_chars": 10067,
+              "norm_chars": 7827,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 72.26,
+              "wall_p95_ms": 76.25,
+              "cpu_med_ms": 60.0,
+              "peak_rss_mib": 2.75
+            }
+          ]
+        },
+        {
+          "param": "users=64",
+          "n_ops": 64,
+          "rows": [
+            {
+              "tool": "ProofOven VM (std.adv)",
+              "raw_loc": 61,
+              "norm_loc": 46,
+              "raw_chars": 2318,
+              "norm_chars": 1871,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 428.32,
+              "wall_p95_ms": 459.32,
+              "cpu_med_ms": 410.0,
+              "peak_rss_mib": 43.03
+            },
+            {
+              "tool": "Python 3 (pure ref)",
+              "raw_loc": 278,
+              "norm_loc": 209,
+              "raw_chars": 10218,
+              "norm_chars": 7905,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 648.66,
+              "wall_p95_ms": 709.63,
+              "cpu_med_ms": 640.0,
+              "peak_rss_mib": 15.25
+            },
+            {
+              "tool": "Rust (arkworks release)",
+              "raw_loc": 284,
+              "norm_loc": 255,
+              "raw_chars": 10067,
+              "norm_chars": 7827,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 98.61,
+              "wall_p95_ms": 140.46,
+              "cpu_med_ms": 90.0,
+              "peak_rss_mib": 2.75
+            }
+          ]
+        }
+      ],
+      "spec_refs": [
+        {
+          "tool": "ProofFrog (spec ref)",
+          "file": "benchmarks/v2/b08_traitor_ipfe/b08.game",
+          "raw_loc": 105,
+          "norm_loc": 84,
+          "raw_chars": 2171,
+          "norm_chars": 1541
+        }
+      ]
+    },
+    {
+      "id": "B9",
+      "title": "Wesolowski VDF + RSW TLP + Stefanov Path ORAM",
+      "tier": "Exotic Timed & ORAM",
+      "param_label": "Delay T squarings",
+      "sweeps": [
+        {
+          "param": "T=64",
+          "n_ops": 64,
+          "rows": [
+            {
+              "tool": "ProofOven VM (std.adv)",
+              "raw_loc": 36,
+              "norm_loc": 24,
+              "raw_chars": 1300,
+              "norm_chars": 857,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 103.8,
+              "wall_p95_ms": 110.67,
+              "cpu_med_ms": 90.0,
+              "peak_rss_mib": 38.17
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 201,
+              "norm_loc": 162,
+              "raw_chars": 6222,
+              "norm_chars": 4802,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 52.07,
+              "wall_p95_ms": 57.39,
+              "cpu_med_ms": 40.0,
+              "peak_rss_mib": 15.0
+            },
+            {
+              "tool": "Rust (num-bigint release)",
+              "raw_loc": 256,
+              "norm_loc": 231,
+              "raw_chars": 7828,
+              "norm_chars": 5764,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.91,
+              "wall_p95_ms": 4.37,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.62
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 264,
+              "norm_loc": 225,
+              "raw_chars": 7755,
+              "norm_chars": 5895,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 6.91,
+              "wall_p95_ms": 7.14,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.25
+            }
+          ]
+        },
+        {
+          "param": "T=256",
+          "n_ops": 256,
+          "rows": [
+            {
+              "tool": "ProofOven VM (std.adv)",
+              "raw_loc": 36,
+              "norm_loc": 24,
+              "raw_chars": 1300,
+              "norm_chars": 857,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 103.74,
+              "wall_p95_ms": 113.11,
+              "cpu_med_ms": 70.0,
+              "peak_rss_mib": 38.3
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 201,
+              "norm_loc": 162,
+              "raw_chars": 6222,
+              "norm_chars": 4802,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 38.22,
+              "wall_p95_ms": 43.72,
+              "cpu_med_ms": 20.0,
+              "peak_rss_mib": 15.0
+            },
+            {
+              "tool": "Rust (num-bigint release)",
+              "raw_loc": 256,
+              "norm_loc": 231,
+              "raw_chars": 7828,
+              "norm_chars": 5764,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 3.33,
+              "wall_p95_ms": 5.23,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.62
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 264,
+              "norm_loc": 225,
+              "raw_chars": 7755,
+              "norm_chars": 5895,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 7.21,
+              "wall_p95_ms": 8.11,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 1.25
+            }
+          ]
+        },
+        {
+          "param": "T=1024",
+          "n_ops": 1024,
+          "rows": [
+            {
+              "tool": "ProofOven VM (std.adv)",
+              "raw_loc": 36,
+              "norm_loc": 24,
+              "raw_chars": 1300,
+              "norm_chars": 857,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 81.25,
+              "wall_p95_ms": 82.47,
+              "cpu_med_ms": 70.0,
+              "peak_rss_mib": 37.92
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 201,
+              "norm_loc": 162,
+              "raw_chars": 6222,
+              "norm_chars": 4802,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 34.45,
+              "wall_p95_ms": 40.81,
+              "cpu_med_ms": 20.0,
+              "peak_rss_mib": 15.12
+            },
+            {
+              "tool": "Rust (num-bigint release)",
+              "raw_loc": 256,
+              "norm_loc": 231,
+              "raw_chars": 7828,
+              "norm_chars": 5764,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 4.62,
+              "wall_p95_ms": 4.68,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.62
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 264,
+              "norm_loc": 225,
+              "raw_chars": 7755,
+              "norm_chars": 5895,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 13.49,
+              "wall_p95_ms": 13.52,
+              "cpu_med_ms": 10.0,
+              "peak_rss_mib": 1.25
+            }
+          ]
+        },
+        {
+          "param": "T=4096",
+          "n_ops": 4096,
+          "rows": [
+            {
+              "tool": "ProofOven VM (std.adv)",
+              "raw_loc": 36,
+              "norm_loc": 24,
+              "raw_chars": 1300,
+              "norm_chars": 857,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 77.99,
+              "wall_p95_ms": 92.22,
+              "cpu_med_ms": 60.0,
+              "peak_rss_mib": 38.04
+            },
+            {
+              "tool": "Python 3 (pure)",
+              "raw_loc": 201,
+              "norm_loc": 162,
+              "raw_chars": 6222,
+              "norm_chars": 4802,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 38.92,
+              "wall_p95_ms": 41.72,
+              "cpu_med_ms": 20.0,
+              "peak_rss_mib": 15.12
+            },
+            {
+              "tool": "Rust (num-bigint release)",
+              "raw_loc": 256,
+              "norm_loc": 231,
+              "raw_chars": 7828,
+              "norm_chars": 5764,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 8.52,
+              "wall_p95_ms": 9.11,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 2.62
+            },
+            {
+              "tool": "C (gcc -O3)",
+              "raw_loc": 264,
+              "norm_loc": 225,
+              "raw_chars": 7755,
+              "norm_chars": 5895,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 48.02,
+              "wall_p95_ms": 48.31,
+              "cpu_med_ms": 40.0,
+              "peak_rss_mib": 1.25
+            }
+          ]
+        }
+      ],
+      "spec_refs": []
+    },
+    {
+      "id": "B10",
+      "title": "Formal Computational Proofs (5 V3 Kernels + Live Lean 4)",
+      "tier": "Formal Computational",
+      "param_label": "V3 Cert Suite",
+      "sweeps": [
+        {
+          "param": "6 proofs (rust vs dual Lean 4)",
+          "n_ops": 6,
+          "rows": [
+            {
+              "tool": "ElGamal IND-CPA (CoreV3) [--certify-rust]",
+              "raw_loc": 37,
+              "norm_loc": 31,
+              "raw_chars": 996,
+              "norm_chars": 765,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 90.35,
+              "wall_p95_ms": 92.0,
+              "cpu_med_ms": 80.0,
+              "peak_rss_mib": 43.93
+            },
+            {
+              "tool": "ElGamal IND-CPA (CoreV3) [--certify-both, live Lean 4]",
+              "raw_loc": 37,
+              "norm_loc": 31,
+              "raw_chars": 996,
+              "norm_chars": 765,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 1961.75,
+              "wall_p95_ms": 1967.35,
+              "cpu_med_ms": 1970.0,
+              "peak_rss_mib": 270.48
+            },
+            {
+              "tool": "PRF-MAC EUF-CMA (CoreV3Mac) [--certify-rust]",
+              "raw_loc": 38,
+              "norm_loc": 32,
+              "raw_chars": 990,
+              "norm_chars": 765,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 210.26,
+              "wall_p95_ms": 211.51,
+              "cpu_med_ms": 200.0,
+              "peak_rss_mib": 44.43
+            },
+            {
+              "tool": "PRF-MAC EUF-CMA (CoreV3Mac) [--certify-both, live Lean 4]",
+              "raw_loc": 38,
+              "norm_loc": 32,
+              "raw_chars": 990,
+              "norm_chars": 765,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 762.96,
+              "wall_p95_ms": 765.78,
+              "cpu_med_ms": 780.0,
+              "peak_rss_mib": 221.54
+            },
+            {
+              "tool": "OTP Simulation (CoreV3Sim) [--certify-rust]",
+              "raw_loc": 43,
+              "norm_loc": 34,
+              "raw_chars": 994,
+              "norm_chars": 728,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 75.62,
+              "wall_p95_ms": 76.76,
+              "cpu_med_ms": 70.0,
+              "peak_rss_mib": 37.64
+            },
+            {
+              "tool": "OTP Simulation (CoreV3Sim) [--certify-both, live Lean 4]",
+              "raw_loc": 43,
+              "norm_loc": 34,
+              "raw_chars": 994,
+              "norm_chars": 728,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 677.83,
+              "wall_p95_ms": 679.23,
+              "cpu_med_ms": 680.0,
+              "peak_rss_mib": 220.48
+            },
+            {
+              "tool": "Shamir 2-of-3 Sim (CoreV3Sim) [--certify-rust]",
+              "raw_loc": 52,
+              "norm_loc": 42,
+              "raw_chars": 1223,
+              "norm_chars": 878,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 75.81,
+              "wall_p95_ms": 76.66,
+              "cpu_med_ms": 70.0,
+              "peak_rss_mib": 37.65
+            },
+            {
+              "tool": "Shamir 2-of-3 Sim (CoreV3Sim) [--certify-both, live Lean 4]",
+              "raw_loc": 52,
+              "norm_loc": 42,
+              "raw_chars": 1223,
+              "norm_chars": 878,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 730.71,
+              "wall_p95_ms": 735.24,
+              "cpu_med_ms": 730.0,
+              "peak_rss_mib": 221.54
+            },
+            {
+              "tool": "Hybrid KEM-DEM (CoreV3Hybrid) [--certify-rust]",
+              "raw_loc": 62,
+              "norm_loc": 52,
+              "raw_chars": 1713,
+              "norm_chars": 1276,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 91.25,
+              "wall_p95_ms": 92.41,
+              "cpu_med_ms": 80.0,
+              "peak_rss_mib": 43.66
+            },
+            {
+              "tool": "Hybrid KEM-DEM (CoreV3Hybrid) [--certify-both, live Lean 4]",
+              "raw_loc": 62,
+              "norm_loc": 52,
+              "raw_chars": 1713,
+              "norm_chars": 1276,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 652.22,
+              "wall_p95_ms": 654.68,
+              "cpu_med_ms": 660.0,
+              "peak_rss_mib": 210.88
+            },
+            {
+              "tool": "XorOtp Correctness (CoreV3Correct) [--certify-rust]",
+              "raw_loc": 13,
+              "norm_loc": 9,
+              "raw_chars": 398,
+              "norm_chars": 289,
+              "status": "OK",
+              "rc": 0,
+              "trials": 5,
+              "wall_med_ms": 207.77,
+              "wall_p95_ms": 210.47,
+              "cpu_med_ms": 200.0,
+              "peak_rss_mib": 41.61
+            },
+            {
+              "tool": "XorOtp Correctness (CoreV3Correct) [--certify-both, live Lean 4]",
+              "raw_loc": 13,
+              "norm_loc": 9,
+              "raw_chars": 398,
+              "norm_chars": 289,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 1167.94,
+              "wall_p95_ms": 1171.97,
+              "cpu_med_ms": 1180.0,
+              "peak_rss_mib": 248.3
+            },
+            {
+              "tool": "Lean 4.16.0 Direct (exported CoreV3 .v3.lean)",
+              "raw_loc": 85,
+              "norm_loc": 79,
+              "raw_chars": 3071,
+              "norm_chars": 2760,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 1558.42,
+              "wall_p95_ms": 1871.64,
+              "cpu_med_ms": 1560.0,
+              "peak_rss_mib": 270.45
+            }
+          ]
+        }
+      ],
+      "spec_refs": [
+        {
+          "tool": "EasyCrypt (spec ref)",
+          "file": "benchmarks/v2/b10_formal_symbolic/b10_elgamal_psi.ec",
+          "raw_loc": 102,
+          "norm_loc": 88,
+          "raw_chars": 2516,
+          "norm_chars": 2095
+        },
+        {
+          "tool": "Lean 4 direct v2 (ref, rejected under Spec 17)",
+          "file": "benchmarks/v2/b10_formal_symbolic/b10_lean_cert.lean",
+          "raw_loc": 186,
+          "norm_loc": 162,
+          "raw_chars": 6249,
+          "norm_chars": 5681
+        }
+      ]
+    },
+    {
+      "id": "B11",
+      "title": "Live Symbolic Protocol Verification (Tamarin 1.12.0 & ProVerif 2.05)",
+      "tier": "Symbolic Live",
+      "param_label": "Protocol Suite",
+      "sweeps": [
+        {
+          "param": "5 .oven (3 engine modes) vs 6 raw specs",
+          "n_ops": 5,
+          "rows": [
+            {
+              "tool": "ProofOven NSLPK fixed (tamarin)",
+              "raw_loc": 31,
+              "norm_loc": 25,
+              "raw_chars": 865,
+              "norm_chars": 432,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 2543.49,
+              "wall_p95_ms": 2607.14,
+              "cpu_med_ms": 6330.0,
+              "peak_rss_mib": 93.21
+            },
+            {
+              "tool": "ProofOven NSLPK fixed (proverif)",
+              "raw_loc": 31,
+              "norm_loc": 25,
+              "raw_chars": 865,
+              "norm_chars": 432,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 216.85,
+              "wall_p95_ms": 217.0,
+              "cpu_med_ms": 160.0,
+              "peak_rss_mib": 31.88
+            },
+            {
+              "tool": "ProofOven NSLPK fixed (both+shadow)",
+              "raw_loc": 31,
+              "norm_loc": 25,
+              "raw_chars": 865,
+              "norm_chars": 432,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 2654.58,
+              "wall_p95_ms": 2655.17,
+              "cpu_med_ms": 6340.0,
+              "peak_rss_mib": 92.83
+            },
+            {
+              "tool": "ProofOven NSPK no Lowe (tamarin)",
+              "raw_loc": 31,
+              "norm_loc": 25,
+              "raw_chars": 823,
+              "norm_chars": 427,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 3143.32,
+              "wall_p95_ms": 3248.54,
+              "cpu_med_ms": 8200.0,
+              "peak_rss_mib": 100.08
+            },
+            {
+              "tool": "ProofOven NSPK no Lowe (proverif)",
+              "raw_loc": 31,
+              "norm_loc": 25,
+              "raw_chars": 823,
+              "norm_chars": 427,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 221.17,
+              "wall_p95_ms": 225.87,
+              "cpu_med_ms": 180.0,
+              "peak_rss_mib": 32.38
+            },
+            {
+              "tool": "ProofOven NSPK no Lowe (both+shadow)",
+              "raw_loc": 31,
+              "norm_loc": 25,
+              "raw_chars": 823,
+              "norm_chars": 427,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 3426.23,
+              "wall_p95_ms": 3547.34,
+              "cpu_med_ms": 8310.0,
+              "peak_rss_mib": 100.38
+            },
+            {
+              "tool": "ProofOven Unauth DH MitM (tamarin)",
+              "raw_loc": 28,
+              "norm_loc": 23,
+              "raw_chars": 625,
+              "norm_chars": 293,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 842.9,
+              "wall_p95_ms": 843.36,
+              "cpu_med_ms": 1200.0,
+              "peak_rss_mib": 55.0
+            },
+            {
+              "tool": "ProofOven Unauth DH MitM (proverif)",
+              "raw_loc": 28,
+              "norm_loc": 23,
+              "raw_chars": 625,
+              "norm_chars": 293,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 156.14,
+              "wall_p95_ms": 156.71,
+              "cpu_med_ms": 100.0,
+              "peak_rss_mib": 32.5
+            },
+            {
+              "tool": "ProofOven Unauth DH MitM (both+shadow)",
+              "raw_loc": 28,
+              "norm_loc": 23,
+              "raw_chars": 625,
+              "norm_chars": 293,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 924.84,
+              "wall_p95_ms": 928.31,
+              "cpu_med_ms": 1260.0,
+              "peak_rss_mib": 55.5
+            },
+            {
+              "tool": "ProofOven Missing replay guard (tamarin)",
+              "raw_loc": 19,
+              "norm_loc": 14,
+              "raw_chars": 614,
+              "norm_chars": 272,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 782.17,
+              "wall_p95_ms": 802.09,
+              "cpu_med_ms": 1210.0,
+              "peak_rss_mib": 56.38
+            },
+            {
+              "tool": "ProofOven Missing replay guard (proverif)",
+              "raw_loc": 19,
+              "norm_loc": 14,
+              "raw_chars": 614,
+              "norm_chars": 272,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 156.96,
+              "wall_p95_ms": 157.4,
+              "cpu_med_ms": 100.0,
+              "peak_rss_mib": 32.11
+            },
+            {
+              "tool": "ProofOven Missing replay guard (both+shadow)",
+              "raw_loc": 19,
+              "norm_loc": 14,
+              "raw_chars": 614,
+              "norm_chars": 272,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 868.74,
+              "wall_p95_ms": 889.28,
+              "cpu_med_ms": 1260.0,
+              "peak_rss_mib": 56.5
+            },
+            {
+              "tool": "ProofOven KRACK WPA2 nonce reset (tamarin)",
+              "raw_loc": 36,
+              "norm_loc": 28,
+              "raw_chars": 1057,
+              "norm_chars": 530,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 1169.68,
+              "wall_p95_ms": 1170.98,
+              "cpu_med_ms": 1910.0,
+              "peak_rss_mib": 57.38
+            },
+            {
+              "tool": "ProofOven KRACK WPA2 nonce reset (proverif)",
+              "raw_loc": 36,
+              "norm_loc": 28,
+              "raw_chars": 1057,
+              "norm_chars": 530,
+              "status": "OK",
+              "rc": 2,
+              "trials": 3,
+              "wall_med_ms": 94.09,
+              "wall_p95_ms": 95.17,
+              "cpu_med_ms": 70.0,
+              "peak_rss_mib": 32.02
+            },
+            {
+              "tool": "ProofOven KRACK WPA2 nonce reset (both+shadow)",
+              "raw_loc": 36,
+              "norm_loc": 28,
+              "raw_chars": 1057,
+              "norm_chars": 530,
+              "status": "OK",
+              "rc": 5,
+              "trials": 3,
+              "wall_med_ms": 1209.6,
+              "wall_p95_ms": 1228.4,
+              "cpu_med_ms": 1940.0,
+              "peak_rss_mib": 57.25
+            },
+            {
+              "tool": "Standalone Tamarin NSLPK fixed (.spthy)",
+              "raw_loc": 42,
+              "norm_loc": 34,
+              "raw_chars": 1181,
+              "norm_chars": 1093,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 2574.71,
+              "wall_p95_ms": 2582.21,
+              "cpu_med_ms": 6200.0,
+              "peak_rss_mib": 84.18
+            },
+            {
+              "tool": "Standalone Tamarin NSPK no Lowe (.spthy)",
+              "raw_loc": 38,
+              "norm_loc": 31,
+              "raw_chars": 1023,
+              "norm_chars": 943,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 3139.43,
+              "wall_p95_ms": 3142.95,
+              "cpu_med_ms": 7170.0,
+              "peak_rss_mib": 87.97
+            },
+            {
+              "tool": "Standalone Tamarin Unauth DH (.spthy)",
+              "raw_loc": 22,
+              "norm_loc": 18,
+              "raw_chars": 365,
+              "norm_chars": 323,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 1735.44,
+              "wall_p95_ms": 1745.23,
+              "cpu_med_ms": 820.0,
+              "peak_rss_mib": 55.38
+            },
+            {
+              "tool": "Standalone ProVerif NSLPK fixed (.pv)",
+              "raw_loc": 36,
+              "norm_loc": 33,
+              "raw_chars": 1221,
+              "norm_chars": 1151,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 17.81,
+              "wall_p95_ms": 17.96,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 9.5
+            },
+            {
+              "tool": "Standalone ProVerif NSPK no Lowe (.pv)",
+              "raw_loc": 29,
+              "norm_loc": 26,
+              "raw_chars": 963,
+              "norm_chars": 904,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 14.86,
+              "wall_p95_ms": 14.95,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 9.5
+            },
+            {
+              "tool": "Standalone ProVerif Unauth DH (.pv)",
+              "raw_loc": 23,
+              "norm_loc": 20,
+              "raw_chars": 547,
+              "norm_chars": 510,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 12.8,
+              "wall_p95_ms": 12.85,
+              "cpu_med_ms": 0.0,
+              "peak_rss_mib": 9.12
+            }
+          ]
+        }
+      ],
+      "spec_refs": [
+        {
+          "tool": "Tamarin multi-proto ref (v2)",
+          "file": "benchmarks/v2/b10_formal_symbolic/b10_nspk_tls_signal.spthy",
+          "raw_loc": 85,
+          "norm_loc": 61,
+          "raw_chars": 2765,
+          "norm_chars": 2283
+        },
+        {
+          "tool": "ProVerif multi-proto ref (v2)",
+          "file": "benchmarks/v2/b10_formal_symbolic/b10_nspk_tls_signal.pv",
+          "raw_loc": 98,
+          "norm_loc": 83,
+          "raw_chars": 2975,
+          "norm_chars": 2695
+        }
+      ]
+    },
+    {
+      "id": "B12",
+      "title": "Compiler & Verifier Throughput Gates (KI-02 / Audit / Mutate / Corpus)",
+      "tier": "Throughput Gates",
+      "param_label": "Gate",
+      "sweeps": [
+        {
+          "param": "Live Verification Gates",
+          "n_ops": 4,
+          "rows": [
+            {
+              "tool": "KI-02 verify-artifact (stdlib, <1000ms gate; fail-closed rc=3)",
+              "raw_loc": 0,
+              "norm_loc": 0,
+              "raw_chars": 0,
+              "norm_chars": 0,
+              "status": "OK",
+              "rc": 3,
+              "trials": 5,
+              "wall_med_ms": 364.19,
+              "wall_p95_ms": 418.62,
+              "cpu_med_ms": 1390.0,
+              "peak_rss_mib": 101.28
+            },
+            {
+              "tool": "Lean axiom audit (153/153, 878 thms)",
+              "raw_loc": 0,
+              "norm_loc": 0,
+              "raw_chars": 0,
+              "norm_chars": 0,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 70256.66,
+              "wall_p95_ms": 71887.81,
+              "cpu_med_ms": 70150.0,
+              "peak_rss_mib": 2511.12
+            },
+            {
+              "tool": "Soundness mutant suite (22/22 KILLED)",
+              "raw_loc": 0,
+              "norm_loc": 0,
+              "raw_chars": 0,
+              "norm_chars": 0,
+              "status": "OK",
+              "rc": 0,
+              "trials": 3,
+              "wall_med_ms": 367.28,
+              "wall_p95_ms": 370.5,
+              "cpu_med_ms": 350.0,
+              "peak_rss_mib": 41.86
+            },
+            {
+              "tool": "Spec 17 full corpus (1,263 cases, run.py)",
+              "raw_loc": 0,
+              "norm_loc": 0,
+              "raw_chars": 0,
+              "norm_chars": 0,
+              "status": "OK",
+              "rc": 0,
+              "trials": 1,
+              "wall_med_ms": 23289.46,
+              "wall_p95_ms": 23289.46,
+              "cpu_med_ms": 128550.0,
+              "peak_rss_mib": 102.32
+            }
+          ]
+        }
+      ],
+      "spec_refs": []
+    }
+  ]
+}

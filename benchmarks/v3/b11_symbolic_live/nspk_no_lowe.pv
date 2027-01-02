@@ -1,0 +1,29 @@
+free c : channel.
+type host. type skey. type pkey. type nonce.
+fun pk(skey) : pkey.
+fun n2b(nonce) : bitstring [data, typeConverter].
+fun aenc(bitstring, pkey) : bitstring.
+reduc forall m: bitstring, k: skey; adec(aenc(m, pk(k)), k) = m.
+free secret_nb : nonce [private].
+query attacker(secret_nb).
+
+let Init(A: host, X: host, skA: skey, pkX: pkey) =
+  new na: nonce;
+  out(c, aenc((na, A), pkX));
+  in(c, m2: bitstring);
+  let (=na, nb: nonce) = adec(m2, skA) in
+  out(c, aenc(n2b(nb), pkX)).
+
+let Resp(B: host, A: host, skB: skey, pkA: pkey) =
+  in(c, m1: bitstring);
+  let (na: nonce, =A) = adec(m1, skB) in
+  let nb = secret_nb in
+  out(c, aenc((na, nb), pkA));
+  in(c, m3: bitstring);
+  if adec(m3, skB) = n2b(nb) then 0.
+
+process
+  new A: host; new B: host; new I: host;
+  new skA: skey; new skB: skey; new skI: skey;
+  out(c, (A, B, I, pk(skA), pk(skB), pk(skI), skI));
+  (!Init(A, I, skA, pk(skI)) | !Init(A, B, skA, pk(skB)) | !Resp(B, A, skB, pk(skA)))

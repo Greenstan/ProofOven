@@ -1,7 +1,7 @@
 use super::expr_eval::eval_expr;
 use super::types::{merge_elem_uses, DomainPadTracker, FlowVal, FunctionFlowSummary, ParamFlow};
 use proofoven_syntax::{BinOp, Expr, Pattern, Span, Spanned, Stmt, UnaryOp};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn eval_const_int(expr: &Expr) -> Option<i64> {
     match expr {
@@ -121,16 +121,18 @@ pub(super) fn merge_param_flows(dst: &mut [ParamFlow], branches: &[Vec<ParamFlow
     }
 }
 
-fn pattern_is_irrefutable_simple(pat: &Pattern) -> bool {
+fn pattern_is_irrefutable_simple(pat: &Pattern, enum_variants: &BTreeSet<String>) -> bool {
     match pat {
         Pattern::Wildcard => true,
-        Pattern::Ident(s) => !s.chars().next().is_some_and(|c| c.is_ascii_uppercase()),
-        Pattern::Tuple(ps) => ps.iter().all(pattern_is_irrefutable_simple),
+        Pattern::Ident(s) => {
+            !enum_variants.contains(s) && !s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        }
+        Pattern::Tuple(ps) => ps.iter().all(|p| pattern_is_irrefutable_simple(p, enum_variants)),
         _ => false,
     }
 }
 
-fn stmts_definitely_exit(stmts: &[Spanned<Stmt>]) -> bool {
+fn stmts_definitely_exit(stmts: &[Spanned<Stmt>], enum_variants: &BTreeSet<String>) -> bool {
     stmts.iter().any(|s| match &s.node {
         Stmt::Return(_) | Stmt::Abort(_) | Stmt::Break(_) | Stmt::Continue => true,
         Stmt::If {
@@ -138,17 +140,17 @@ fn stmts_definitely_exit(stmts: &[Spanned<Stmt>]) -> bool {
             then_branch,
             else_branch,
         } => match eval_const_bool(&cond.node) {
-            Some(true) => stmts_definitely_exit(then_branch),
-            Some(false) => else_branch.as_deref().is_some_and(stmts_definitely_exit),
+            Some(true) => stmts_definitely_exit(then_branch, enum_variants),
+            Some(false) => else_branch.as_deref().is_some_and(|b| stmts_definitely_exit(b, enum_variants)),
             None => {
-                stmts_definitely_exit(then_branch)
-                    && else_branch.as_deref().is_some_and(stmts_definitely_exit)
+                stmts_definitely_exit(then_branch, enum_variants)
+                    && else_branch.as_deref().is_some_and(|b| stmts_definitely_exit(b, enum_variants))
             }
         },
         Stmt::Match { arms, .. } => {
             !arms.is_empty()
-                && arms.iter().any(|(pat, _)| pattern_is_irrefutable_simple(pat))
-                && arms.iter().all(|(_, body)| stmts_definitely_exit(body))
+                && arms.iter().any(|(pat, _)| pattern_is_irrefutable_simple(pat, enum_variants))
+                && arms.iter().all(|(_, body)| stmts_definitely_exit(body, enum_variants))
         }
         _ => false,
     })
@@ -164,6 +166,7 @@ pub(super) fn eval_stmts(
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
     suffix_index: &BTreeMap<String, Option<String>>,
+    enum_variants: &BTreeSet<String>,
 ) {
     for idx in 0..stmts.len() {
         let s = &stmts[idx];
@@ -181,6 +184,7 @@ pub(super) fn eval_stmts(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             break;
         }
@@ -191,8 +195,8 @@ pub(super) fn eval_stmts(
         } = &s.node
         {
             if eval_const_bool(&cond.node).is_none() && idx + 1 < stmts.len() {
-                let then_exits = stmts_definitely_exit(then_branch);
-                let else_exits = else_branch.as_deref().is_some_and(stmts_definitely_exit);
+                let then_exits = stmts_definitely_exit(then_branch, enum_variants);
+                let else_exits = else_branch.as_deref().is_some_and(|b| stmts_definitely_exit(b, enum_variants));
                 if then_exits || else_exits {
                     let cv = eval_expr(
                         &cond.node,
@@ -202,6 +206,7 @@ pub(super) fn eval_stmts(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     );
                     pads.invalidate(&cv.deferred_pads);
                     let tail = &stmts[idx + 1..];
@@ -218,6 +223,7 @@ pub(super) fn eval_stmts(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     );
                     if !then_exits {
                         eval_stmts(
@@ -229,6 +235,7 @@ pub(super) fn eval_stmts(
                             scope,
                             summaries,
                             suffix_index,
+                            enum_variants,
                         );
                     }
 
@@ -246,6 +253,7 @@ pub(super) fn eval_stmts(
                             scope,
                             summaries,
                             suffix_index,
+                            enum_variants,
                         );
                     }
                     if !else_exits {
@@ -258,6 +266,7 @@ pub(super) fn eval_stmts(
                             scope,
                             summaries,
                             suffix_index,
+                            enum_variants,
                         );
                     }
 
@@ -278,6 +287,7 @@ pub(super) fn eval_stmts(
             scope,
             summaries,
             suffix_index,
+            enum_variants,
         );
     }
 }
@@ -348,6 +358,7 @@ fn eval_stmt(
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
     suffix_index: &BTreeMap<String, Option<String>>,
+    enum_variants: &BTreeSet<String>,
 ) {
     match stmt {
         Stmt::Assign { pattern, value, .. } => {
@@ -359,6 +370,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             if !matches!(pattern, Pattern::Ident(n) if n != "_") {
                 pads.invalidate(&val.deferred_pads);
@@ -375,6 +387,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&val.deferred_pads);
             val.deferred_pads.clear();
@@ -392,6 +405,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&val.deferred_pads);
             val.deferred_pads.clear();
@@ -406,6 +420,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&v.deferred_pads);
         }
@@ -419,6 +434,7 @@ fn eval_stmt(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
                 pads.invalidate(&v.deferred_pads);
             }
@@ -432,6 +448,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&v.deferred_pads);
             output.union_assign(&v);
@@ -445,6 +462,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&v.deferred_pads);
         }
@@ -458,6 +476,7 @@ fn eval_stmt(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
                 pads.invalidate(&v.deferred_pads);
             }
@@ -471,6 +490,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&v.deferred_pads);
             output.union_assign(&v);
@@ -486,6 +506,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&it.deferred_pads);
             it.deferred_pads.clear();
@@ -505,6 +526,7 @@ fn eval_stmt(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
             }
         }
@@ -521,6 +543,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&cv.deferred_pads);
             if let Some(it) = expected_iters {
@@ -532,6 +555,7 @@ fn eval_stmt(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
                 pads.invalidate(&iv.deferred_pads);
             }
@@ -548,6 +572,7 @@ fn eval_stmt(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
             }
         }
@@ -562,6 +587,7 @@ fn eval_stmt(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
             }
         }
@@ -578,6 +604,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&cv.deferred_pads);
             match eval_const_bool(&cond.node) {
@@ -591,6 +618,7 @@ fn eval_stmt(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     );
                 }
                 Some(false) => {
@@ -604,6 +632,7 @@ fn eval_stmt(
                             scope,
                             summaries,
                             suffix_index,
+                            enum_variants,
                         );
                     }
                 }
@@ -620,6 +649,7 @@ fn eval_stmt(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     );
                     let mut else_env = env.clone();
                     let mut else_flows = param_flows.to_vec();
@@ -635,6 +665,7 @@ fn eval_stmt(
                             scope,
                             summaries,
                             suffix_index,
+                            enum_variants,
                         );
                     }
                     merge_param_flows(param_flows, &[then_flows, else_flows]);
@@ -644,7 +675,7 @@ fn eval_stmt(
             }
         }
         Stmt::Match { scrutinee, arms } => {
-            let sv = eval_expr(
+            let mut sv = eval_expr(
                 &scrutinee.node,
                 env,
                 param_flows,
@@ -652,8 +683,10 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&sv.deferred_pads);
+            sv.deferred_pads.clear();
             let mut merged: Option<BTreeMap<String, FlowVal>> = None;
             let mut arm_flows = Vec::with_capacity(arms.len());
             let mut arm_pads = Vec::with_capacity(arms.len());
@@ -663,7 +696,7 @@ fn eval_stmt(
                 let mut af = param_flows.to_vec();
                 let mut ap = pads.clone();
                 ap.next_id = next_pad_id;
-                bind_pattern(pat, &FlowVal::default(), &mut arm_env);
+                bind_pattern(pat, &sv, &mut arm_env);
                 eval_stmts(
                     body,
                     &mut arm_env,
@@ -673,6 +706,7 @@ fn eval_stmt(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
                 next_pad_id = ap.next_id;
                 arm_flows.push(af);
@@ -699,6 +733,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&v.deferred_pads);
         }
@@ -711,6 +746,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&v.deferred_pads);
             if let Some(it) = iters {
@@ -722,6 +758,7 @@ fn eval_stmt(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
                 pads.invalidate(&iv.deferred_pads);
             }
@@ -735,6 +772,7 @@ fn eval_stmt(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&tv.deferred_pads);
             for (_, e) in vary {
@@ -746,6 +784,7 @@ fn eval_stmt(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
                 pads.invalidate(&ev.deferred_pads);
             }

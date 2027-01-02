@@ -66,8 +66,10 @@ pub(super) fn eval_expr(
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
     suffix_index: &BTreeMap<String, Option<String>>,
+    enum_variants: &BTreeSet<String>,
 ) -> FlowVal {
-    eval_expr_inner(expr, env, param_flows, pads, scope, summaries, suffix_index, None)
+    eval_expr_inner(expr, env, param_flows, pads, scope, summaries, suffix_index,
+ enum_variants, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -79,6 +81,7 @@ fn eval_expr_inner(
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
     suffix_index: &BTreeMap<String, Option<String>>,
+    enum_variants: &BTreeSet<String>,
     mod_ctx: Option<i64>,
 ) -> FlowVal {
     match expr {
@@ -91,6 +94,7 @@ fn eval_expr_inner(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             pads.invalidate(&iv.deferred_pads);
             FlowVal {
@@ -109,6 +113,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -136,6 +141,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             )
@@ -157,6 +163,7 @@ fn eval_expr_inner(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
                 child_mod,
             );
             let rv = eval_expr_inner(
@@ -167,6 +174,7 @@ fn eval_expr_inner(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
                 None,
             );
             if matches!(op, BinOp::Xor) {
@@ -298,7 +306,7 @@ fn eval_expr_inner(
         } => {
             for (_, e) in using {
                 let uv =
-                    eval_expr(&e.node, env, param_flows, pads, scope, summaries, suffix_index);
+                    eval_expr(&e.node, env, param_flows, pads, scope, summaries, suffix_index, enum_variants);
                 pads.invalidate(&uv.deferred_pads);
             }
             let mut out = if let Some(path) = expr_path(&callee.node) {
@@ -312,6 +320,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 )
             } else {
                 let cv = eval_expr(
@@ -322,6 +331,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
                 pads.invalidate(&cv.deferred_pads);
                 let mut out = FlowVal::default();
@@ -335,6 +345,7 @@ fn eval_expr_inner(
                             scope,
                             summaries,
                             suffix_index,
+                            enum_variants,
                         ),
                         pads,
                     );
@@ -357,6 +368,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -388,6 +400,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -400,6 +413,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -433,6 +447,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -446,6 +461,7 @@ fn eval_expr_inner(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     ),
                     pads,
                 ));
@@ -460,6 +476,7 @@ fn eval_expr_inner(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     ),
                     pads,
                 ));
@@ -476,6 +493,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -488,6 +506,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -506,6 +525,7 @@ fn eval_expr_inner(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     ),
                     pads,
                 );
@@ -528,6 +548,7 @@ fn eval_expr_inner(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     ),
                     pads,
                 ));
@@ -546,6 +567,7 @@ fn eval_expr_inner(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     ),
                     pads,
                 ));
@@ -558,6 +580,7 @@ fn eval_expr_inner(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     ),
                     pads,
                 ));
@@ -579,6 +602,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -591,6 +615,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             ));
@@ -604,6 +629,7 @@ fn eval_expr_inner(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     ),
                     pads,
                 ));
@@ -620,6 +646,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             ),
@@ -635,6 +662,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 );
                 clear_deferred(out, pads)
             }
@@ -645,7 +673,7 @@ fn eval_expr_inner(
             else_expr,
         } => {
             let cv =
-                eval_expr(&cond.node, env, param_flows, pads, scope, summaries, suffix_index);
+                eval_expr(&cond.node, env, param_flows, pads, scope, summaries, suffix_index, enum_variants);
             pads.invalidate(&cv.deferred_pads);
             match eval_const_bool(&cond.node) {
                 Some(true) => eval_expr(
@@ -656,6 +684,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 Some(false) => eval_expr(
                     &else_expr.node,
@@ -665,6 +694,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 None => {
                     let mut then_flows = param_flows.to_vec();
@@ -677,6 +707,7 @@ fn eval_expr_inner(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     );
                     let mut else_flows = param_flows.to_vec();
                     let mut else_pads = pads.clone();
@@ -689,6 +720,7 @@ fn eval_expr_inner(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     );
                     merge_param_flows(param_flows, &[then_flows, else_flows]);
                     pads.merge_branches(&[then_pads, else_pads]);
@@ -706,6 +738,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -718,6 +751,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -737,6 +771,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             );
@@ -749,6 +784,7 @@ fn eval_expr_inner(
                     scope,
                     summaries,
                     suffix_index,
+                    enum_variants,
                 ),
                 pads,
             ));
@@ -762,6 +798,7 @@ fn eval_expr_inner(
                         scope,
                         summaries,
                         suffix_index,
+                        enum_variants,
                     ),
                     pads,
                 ));

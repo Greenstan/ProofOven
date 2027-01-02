@@ -344,7 +344,7 @@ fn run_full_e2e_pipeline_for_fixture(spec: &SliceFixtureSpec) {
     let mut_j = parse_json(&mut_out);
     assert_eq!(mut_j["ok"], true, "[{}] mutate ok", spec.file);
     assert_eq!(mut_j["mode"], "source");
-    assert_eq!(mut_j["baseline_verdict"], "Baked");
+    assert_eq!(mut_j["baseline_verdict"], "Proofed");
     let total = mut_j["total"].as_u64().expect("total");
     let killed = mut_j["killed"].as_u64().expect("killed");
     let survived = mut_j["survived"].as_u64().expect("survived");
@@ -395,7 +395,9 @@ fn slice4_hybrid_pke_kem_dem_v3_cli_e2e() {
 fn slices234_bake_plain_output_no_lean_keeps_rust_check_and_no_certify_downgrades() {
     for spec in SLICE234_FIXTURES {
         let fixture = fixture_path(spec.file);
-        // Plain output without --no-lean reaches `✓ BAKED`
+        // Plain output without `--certify-both` / `--certify-lean` runs the Rust V3 pre-filter
+        // only and therefore downgrades to `◌ PROOFED` (Spec 17 minimal-TCB contract: `✓ BAKED`
+        // requires live Lean 4 verification).
         let plain_out = run_oven(&["bake", fixture.to_str().unwrap(), "--format", "plain"]);
         let plain_stdout = String::from_utf8_lossy(&plain_out.stdout);
         assert_eq!(
@@ -406,13 +408,13 @@ fn slices234_bake_plain_output_no_lean_keeps_rust_check_and_no_certify_downgrade
             String::from_utf8_lossy(&plain_out.stderr)
         );
         assert!(
-            plain_stdout.contains("✓ BAKED"),
-            "[{}] expected ✓ BAKED in plain output:\n{plain_stdout}",
+            plain_stdout.contains("◌ PROOFED"),
+            "[{}] expected ◌ PROOFED in plain output without live Lean 4:\n{plain_stdout}",
             spec.file
         );
 
-        // `--no-lean` skips ONLY Lean: the pure-Rust V3 certificate check still runs and
-        // therefore still reaches `✓ BAKED` for these semantic-core certificates.
+        // `--no-lean` skips ONLY Lean: the pure-Rust V3 pre-filter still runs and
+        // returns `Proofed` (`v3_semantic_certified: true`, `certification_backend: "Uncertified"`).
         let no_lean_out = run_oven(&[
             "bake",
             fixture.to_str().unwrap(),
@@ -423,15 +425,23 @@ fn slices234_bake_plain_output_no_lean_keeps_rust_check_and_no_certify_downgrade
         assert_eq!(
             no_lean_out.status.code(),
             Some(0),
-            "[{}] --no-lean must still pass the Rust V3 check:\nstdout:\n{}\nstderr:\n{}",
+            "[{}] --no-lean must still pass the Rust V3 pre-filter:\nstdout:\n{}\nstderr:\n{}",
             spec.file,
             String::from_utf8_lossy(&no_lean_out.stdout),
             String::from_utf8_lossy(&no_lean_out.stderr)
         );
         let nl_j = parse_json(&no_lean_out);
         assert_eq!(
-            nl_j["verdict"], "Baked",
-            "[{}] --no-lean must keep the Rust V3 check, got: {nl_j}",
+            nl_j["verdict"], "Proofed",
+            "[{}] --no-lean must downgrade to Proofed without live Lean 4, got: {nl_j}",
+            spec.file
+        );
+        assert_eq!(nl_j["certification_backend"], "Uncertified", "[{}]", spec.file);
+        assert!(
+            nl_j["uncertified_reason"]
+                .as_str()
+                .is_some_and(|s| s.contains("live Lean 4")),
+            "[{}] expected uncertified_reason mentioning live Lean 4, got: {nl_j}",
             spec.file
         );
         assert_eq!(nl_j["v3_semantic_certified"], true, "[{}]", spec.file);

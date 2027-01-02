@@ -216,12 +216,18 @@ inv = if x == F(0) then F(0) else F(x)^-1
 `.oven` is **fully Turing complete** — supporting `if`/`else`, `match`, `for`, `while`, `loop` (`break`/`continue`), mutable local state, and general/mutual recursion:
 
 ```oven
+enum Mode:
+  ECB
+  CTR
+  GCM
+
 // If / else & match
 fn mode_iv_bits(m: Mode) -> Nat:
   match m:
     Mode.ECB => 0
     Mode.CTR => 128
     Mode.GCM => 96
+    _ => 0
 
 // General recursion (optional `decreases` measure for L3 totality)
 fn gcd_rec(a: Nat, b: Nat) -> Nat decreases b:

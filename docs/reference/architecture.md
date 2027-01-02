@@ -2,7 +2,7 @@
 
 ## Core Design Principles
 
-1. **Build on Lean 4, don't re-invent a theorem-prover kernel (with a fast independent Rust mirror).** Lean 4 provides a tiny trusted kernel for finite probability/measure theory, algebra, polynomials, and groups, with **251 audited kernel theorems** across `ProofOven.Kernel`, Layer-2 **`ProofOven.DensitySem`** (**97 theorems** discharging semi-classical SC-O2H & Unruh O2H quantum random-oracle bounds), **`ProofOven.Kernel.AsyncUC`** (**24 theorems** for asynchronous universal composability), `ProofOven.Metatheory` (**152/152** `RewriteSoundness`), and `ProofOven.Interop` compiling cleanly over pure `Init` with zero `sorry`. In Phase 7, **`proofoven-certcheck`** (the 14th workspace crate: zero internal `proofoven-*` dependencies, `#![forbid(unsafe_code)]`, `wasm32`-clean) mirrors `ProofOven.Kernel` 1-to-1 as the default L3 verifier in `oven bake` (`39 µs` kernel check, no Lean install required), backed by live differential parity against Lean 4 across **304 all-152-rule checks** and **77 corpus certificates**.
+1. **Build on Lean 4, don't re-invent a theorem-prover kernel (with a fast independent Rust pre-filter).** Lean 4 (`v4.16.0`) provides a tiny trusted kernel over pure `Init` (zero Mathlib) with **878 audited theorems** (`oven audit-axioms --lean-root lean`, 0 forbidden axioms, 0 `sorry`) across `ProofOven.Kernel` (including `CoreV3`, `CoreV3Mac`, `CoreV3Sim`, `CoreV3Hybrid`, `CoreV3Correct`, `Lrat`, `PRHL`, `CryptoExpr`, and `AsyncUC`), Layer-2 `ProofOven.DensitySem`, `ProofOven.Metatheory` (**153/153** `RewriteSoundness` and `GameIrSoundness`), and `ProofOven.Interop`. **`proofoven-certcheck`** (zero internal `proofoven-*` dependencies, `#![forbid(unsafe_code)]`, `wasm32`-clean) mirrors the kernel as a fast pure-Rust **pre-filter** in `oven bake` (`~39 µs` V1 kernel check, no Lean install required), but **Lean-kernel trust requires live Lean 4 verification (`--certify-lean` / `--certify-both`)**.
 2. **One core abstraction for game-based, simulation-based, and IT security:**
    - Reactive stateful **Packages** (oracle interfaces + persistent state + optional cost/query grading).
    - A **game** is a closed composition of packages.
@@ -13,10 +13,10 @@
      - Statistical security: `TVD(Real, Ideal) <= eps`
 3. **First-class adequacy checking:** Instead of letting authors define ad-hoc games, the user specifies `(F, Pi, ThreatModel)` and ProofOven deterministically synthesizes the required theorem statement via **Adequacy Gates 1–6** (including multi-round reactive simulation and Mobile/Cohort adversary checks).
 4. **Deterministic, LLM-free proof & attack search:**
-   - **E-graphs / equality saturation (`egg`)** for commuting independent samples, lazy/eager RO sampling, bijective blinding, and assumption matching (backed by **152/152 Lean-verified rewrite rules** with zero-`sorry` `RewriteSoundness` theorems in Lean 4).
+   - **E-graphs / equality saturation (`egg`)** for commuting independent samples, lazy/eager RO sampling, bijective blinding, and assumption matching (backed by **153/153 Lean-verified rewrite rules** with zero-`sorry` `RewriteSoundness` theorems in Lean 4).
    - **`Owl`-style static info-flow pre-pass** for rapid detection of un-blinded secret leaks before heavy proof search.
    - **Template-based CEGIS** for canonical simulator synthesis.
-   - **Tier-0 Clean-Room Symbolic Protocol Engine (`symbolic_msr`):** Pure-Rust Horn-Clause saturation + Stateful Multiset Rewriting (MSR) engine for unbounded-session secrecy, injective agreement, and stateful protocol counterexamples (no GPL dependencies).
+   - **Reference Symbolic Protocol Engines (`proofoven-engines`, GPL subprocess-isolated):** **Tamarin `1.12.0` + Maude `3.5.1`** (primary `REFERENCE` default) and **ProVerif `2.05`** (secondary `REFERENCE` cross-check) invoked strictly as external subprocesses with O12 vacuity/duality/symmetry guards and no silent fallback when absent. Pure-Rust Horn-Clause + Stateful Multiset Rewriting (`symbolic_msr`) and `trace_equiv` run as **`EXPERIMENTAL` (`--engine native`) / `SHADOW`** only.
    - **Bounded Model Checking + SMT + Pure-Rust `proofoven-solver` (CDCL/1-UIP/LRAT/`QF_BV`)** for protocol attack traces (replay, missing `zkpVfy`, Frozen Heart, concurrent ROS, under-constrained ZK circuits).
    - **MILP (`HiGHS`) / SAT (`CaDiCaL` + `rustsat`) / CP** for symmetric cryptanalysis (differential/linear trails, boomerang, active S-box lower bounds with LRAT certification).
 5. **Four representations per built-in primitive:**
@@ -37,43 +37,51 @@ Layer 1: Specification, Info-Flow & Model Adequacy Checker (Gates 1–6)
                        |
                        v
 Layer 2: Deterministic Search, Symbolic & Solver Backends (Rust)
-         (152/152 Lean-verified E-graph rewrites, hybrid lifting, CEGIS
-          simulator synthesis, Tier-0 Horn-Clause + Stateful MSR symbolic
-          engine `symbolic_msr`, trace equivalence `--pillar equiv`,
-          SMT/ZK/ROS falsification, pure-Rust proofoven-solver CDCL/QF_BV/AC4,
-          bundled CaDiCaL/HiGHS cryptanalysis)
-                       | emits canonical ProofCertificateV1 / ProofCertificateV2 JSON
+         (153/153 Lean-verified E-graph rewrites, hybrid lifting, CEGIS
+          simulator synthesis, `proofoven-engines` subprocess-isolated
+          REFERENCE adapters [Tamarin 1.12.0 + Maude 3.5.1, ProVerif 2.05,
+          Z3 5.5.0], EXPERIMENTAL/SHADOW native `symbolic_msr` &
+          `trace_equiv`, SMT/ZK/ROS falsification, pure-Rust
+          proofoven-solver CDCL/QF_BV/AC4, bundled CaDiCaL/HiGHS)
+                       | emits canonical V1 / V2 / V3 ProofCertificate JSON
                        v
-Layer 3: Dual L3 Certification Core (Rust Default + Opt-In Lean 4)
-         - Default: `proofoven-certcheck` (independent 14th crate, zero
-           internal `proofoven-*` deps, `#![forbid(unsafe_code)]`, `wasm32`,
-           39 us kernel check, V1 + V2 `GameIr`/pRHL verification,
-           standalone `oven verify-cert`)
-         - Opt-in (`--certify-lean` / `--certify-both`): live Lean 4 kernel
-           (251+ audited theorems, 152/152 `RewriteSoundness`, V2 `GameIr` /
-           `HopProofV2` / `GameIrSoundness`, `AeneasCertCheck` refinement
-           contract, Layer-2 `ProofOven.DensitySem` [97 theorems], `AsyncUC`
-           [24 theorems], `#print axioms` hygiene; 1-to-1 differential parity)
+Layer 3: Dual L3 Certification Core (Rust Pre-Filter + Live Lean 4)
+         - Fast pre-filter: `proofoven-certcheck` (zero internal
+           `proofoven-*` deps, `#![forbid(unsafe_code)]`, `wasm32`,
+           V1/V2/V3 verification, standalone `oven verify-cert`)
+         - Kernel trust (`--certify-lean` / `--certify-both`): live Lean 4
+           v4.16.0 (878 audited theorems, 0 forbidden axioms, 0 `sorry`,
+           153/153 `RewriteSoundness`, V3 kernels `CoreV3`, `CoreV3Mac`,
+           `CoreV3Sim`, `CoreV3Hybrid`, `CoreV3Correct`, `Lrat`, `PRHL`,
+           `CryptoExpr`, V2 `GameIr`/`GameIrSoundness`, `AsyncUC`,
+           `DensitySem`; pure-Rust certcheck alone is a pre-filter)
 ```
 
-## 14-Crate Workspace & Phase 7–10 Architecture
+## 16-Crate Workspace & Spec 17 Architecture
 
-The Rust compiler workspace (`compiler/`) comprises **14 crates**: `syntax`, `ir`, `eval`, `rewrite`, `solver`, `estimators`, `lattice`, `prover`, `certcheck`, `lean-bridge`, `cryptanalysis`, `latex`, `cli` (`oven`), and `proofoven-wasm`.
+The Rust compiler workspace (`compiler/`, `v0.5.2`) comprises **16 crates**: `syntax`, `ir`, `eval`, `rewrite`, `solver`, `estimators`, `lattice`, `prover`, `certcheck`, `lean-bridge`, `cryptanalysis`, **`engines` (`proofoven-engines`)**, `latex`, **`pipeline` (`proofoven-pipeline`)**, `cli` (`oven`), and `proofoven-wasm`.
 
-- **Phase 7 (Independent `proofoven-certcheck` Verifier):** `proofoven-certcheck` depends on zero internal `proofoven-*` crates, enforces `#![forbid(unsafe_code)]`, compiles cleanly to `wasm32`, and checks a `ProofCertificateV1` in `39 µs` (strict RFC 8259 duplicate-key rejection, `deny_unknown_fields`, 152-rule `CryptoExpr` replay, exact `RatBound` dominance, axiom-cone check, and LRAT UNSAT proofs). It runs by default in `oven bake` (`--certify-rust`) and standalone via `oven verify-cert`; pass `--certify-lean` for live Lean 4 verification or `--certify-both` to enforce 1-to-1 Rust + Lean 4 differential agreement (verified across 304 all-152-rule checks and 77 corpus certificates).
-- **Phase 8 (2-Layer Self-Hosted `.oven` Stdlib):** Higher-level constructions and protocol templates live in embedded `.oven` modules (`compiler/crates/proofoven-eval/stdlib/*.oven`: `HMAC_SHA256`, `AES_{CTR,OFB,CFB,CMAC}`, `Shamir`, `ElGamal`, `Rabin`, `GoldwasserMicali`, `Paillier`, `RSA_{OAEP,PSS}`, `VDF`, `TLP`, `AdaptorSig`, `BroadcastEnc`, `TraitorTracing`, and `std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13}`) layered over `#![forbid(unsafe_code)]` Layer-0 Rust kernels. Phase 8 validates **12,298 1-to-1 Rust parity checks** and **8/8 L3 `--certify-both` certifications**.
-- **Phase 9 (VM/AOT Optimizations & Cryptanalysis):** Safe VM/AOT optimizations (`O1`–`O6`), Benchmarks v2 modernization (`B1`–`B14`), and advanced cryptanalysis tracks (multivariate Coppersmith, bounded protocol symbolic checker, generic symmetric front-end, SIQS); see [`specs/11-phase9-vm-optimizations-and-cryptanalysis/plan.md`](https://github.com/Greenstan/ProofOven/blob/main/specs/11-phase9-vm-optimizations-and-cryptanalysis/plan.md).
-- **Phase 10 (`ProofCertificateV2` Kernel Soundness):** Deep-embeds stateful `GameIr` programs with `FinSPMF` semantics and 8 replayable `PrhlStep` rules across both Lean 4 and `proofoven-certcheck`, replacing V1 boolean-trusted fields with structural AST checks (`is_identical_until_bad`, reduction/simulator private-state isolation, `PrBadProof`, `StatRuleV2`, `HybridLiftV2`, and live-audited `LeanWitnessV2`), backed by zero-`sorry` `GameIrSoundness` and the `AeneasCertCheck` refinement contract.
+- **Shared Pure Core (`proofoven-pipeline`):** Pure, WASM-compatible verification pipeline crate shared across `oven bake`, `oven verify-artifact`, and `proofoven-wasm` to eliminate frontend verdict/stage drift.
+- **External Reference Adapters (`proofoven-engines`):** Unified `EngineRegistry` with trust tiers (`KERNEL`, `REFERENCE`, `EXPERIMENTAL`, `SHADOW`), pinning Tamarin `1.12.0` + Maude `3.5.1`, ProVerif `2.05`, and Z3 `5.5.0` behind GPL/external subprocess isolation, with O12 vacuity/duality guards, `ENGINE-DISAGREEMENT` (exit `6`), and no silent fallback to `EXPERIMENTAL` native engines. See [Engines & Trust](engines-and-trust.md).
+- **Explicit Claim Provenance (`ClaimProvenance`):** Every reported claim in `proofoven-ir/src/provenance.rs` carries an explicit provenance tag distinguishing **`Lean-Certified`** (`LeanKernelV3` / `lean-kernel-v3`), **`Externally-Verified`** (`ExternalEngine` / `external-engine`), **`Heuristic/Estimated`** (`HeuristicEstimate` / `heuristic-estimate`), and **`Assumed/Unchecked`** (`AssumedOrUnchecked` / `assumed-or-unchecked`). See [Verdicts & Output](verdicts-and-output.md).
+- **Modularity & Anti-Gimmick Invariants:** Production Rust files obey a strict **`<= 1,000` LOC ceiling** (`scripts/check_loc_ceiling.py`, `1,263/1,263` compliant) enforced by `compiler/crates/proofoven-ir/tests/arch_anti_gimmick_tests.rs` (**9/9 invariants**: no `allow_unbound_v1_reduction`, no synthetic internal prefixes, no string-prefix estimator status checks, no Pattern C substring heuristics, zero `.unwrap()`/`.expect()`/`panic!()` in 12 core crates, no `unsafe` in `src/`, no bare `#[ignore]` without `// IGNORED(SPEC17-`, no `HashMap`/`HashSet` in 12 deterministic crates, and no production Rust `src/` file `> 1,000` LOC).
+- **Independent `proofoven-certcheck` Pre-Filter (Phase 7 + Spec 17):** Depends on zero internal `proofoven-*` crates, enforces `#![forbid(unsafe_code)]`, compiles cleanly to `wasm32`, and checks `ProofCertificateV1`/`V2`/`V3` (strict RFC 8259 duplicate-key rejection, `deny_unknown_fields`, 153-rule `CryptoExpr` replay, width-checked OTP/masking rules, exact `RatBound` dominance, and LRAT UNSAT proofs). It acts as a **fast pure-Rust pre-filter**; pass `--certify-lean` or `--certify-both` for live Lean 4 kernel trust (verified via Wave C3 32-case bidirectional Rust↔Lean parity and `O6` 12/12 verifier self-mutation).
+- **Phase 8 (2-Layer Self-Hosted `.oven` Stdlib):** Higher-level constructions and protocol templates live in embedded `.oven` modules (`compiler/crates/proofoven-eval/stdlib/*.oven`) layered over `#![forbid(unsafe_code)]` Layer-0 Rust kernels.
+- **Phase 9 (VM/AOT Optimizations & Cryptanalysis):** Safe VM/AOT optimizations, Benchmarks v2 modernization, and advanced cryptanalysis tracks; see [`specs/11-phase9-vm-optimizations-and-cryptanalysis/plan.md`](https://github.com/Greenstan/ProofOven/blob/main/specs/11-phase9-vm-optimizations-and-cryptanalysis/plan.md).
+- **Phase 10–11 & Spec 17 (`ProofCertificateV2` & V3 Semantic Core):** Deep-embeds stateful `GameIr` programs with `FinSPMF` semantics and 8 replayable `PrhlStep` rules (V2), plus 5 V3 semantic Core kernels (`CoreV3`, `CoreV3Mac`, `CoreV3Sim`, `CoreV3Hybrid`, `CoreV3Correct`) with strict `--source` binding, `VerifiedSourceBinding`, and recursive `hop_evidence_has_reduction` checks.
 
-### Kernel & Certificate Verifier Module Map
+### Kernel, Pipeline & Engine Module Map
 
 | Layer / Crate | Module | Role |
 | :--- | :--- | :--- |
-| **`proofoven-certcheck`** | `cert.rs`, `hop.rs`, `crypto_expr.rs`, `rat.rs`, `lrat.rs` | Pure-Rust V1 certificate schema, 152-rule `CryptoExpr` replayer, exact `RatBound` arithmetic, and LRAT UNSAT checker |
-| **`proofoven-certcheck`** | `game_ir.rs`, `hop_v2.rs`, `cert_v2.rs` | Pure-Rust `GameIr` AST, 8-step `PrhlStep` replayer, 12-rule `HopEvidenceV2` validator, and `ProofCertificateV2` verifier mirroring Lean 4 1-to-1 |
-| **`lean/ProofOven/Kernel/`** | `Cert.lean`, `HopProof.lean`, `CryptoExpr.lean`, `PRHL.lean`, `Lrat.lean`, `HCoeff.lean`, `Indiff.lean`, `Agm.lean`, `TreeForking.lean`, `AsyncUC.lean`, `StatePkg.lean`, `CostExpr.lean` | Pure-`Init` Tier-A Lean 4 kernel modules for V1 certificates, pRHL couplings, presampling, LRAT, UC, and specialized proof paradigms |
-| **`lean/ProofOven/Kernel/`** | `GameIr.lean`, `HopProofV2.lean` | Deep-embedded stateful `GameIr`, `FinSPMF` semantics, 8 `PrhlStep` transitions, and `ProofCertificateV2.check` / `checkHopChainV2` |
-| **`lean/ProofOven/Metatheory/`** | `RewriteSoundness.lean`, `GameIrSoundness.lean`, `AxiomAudit.lean` | Zero-`sorry` 152/152 rewrite soundness, V2 `GameIr`/`checkHopChainV2_sound` metatheory, and compile-time `#print axioms` audit (`[propext, Classical.choice, Quot.sound]`) |
+| **`proofoven-certcheck`** | `cert/`, `hop.rs`, `crypto_expr/`, `rat.rs`, `lrat.rs` | Pure-Rust V1 pre-filter schema, 153-rule `CryptoExpr` replayer, exact `RatBound` arithmetic, and LRAT UNSAT checker |
+| **`proofoven-certcheck`** | `game_ir/`, `hop_v2/`, `cert_v2.rs` | Pure-Rust `GameIr` AST, 8-step `PrhlStep` replayer, 12-rule `HopEvidenceV2` validator, and `ProofCertificateV2` pre-filter mirroring Lean 4 |
+| **`proofoven-certcheck`** | `core_v3/`, `core_v3_mac.rs`, `core_v3_sim/`, `core_v3_hybrid.rs`, `core_v3_correct/` | Pure-Rust V3 pre-filter checkers for `ind_cpa_ddh`, `euf_cma`, `simulation`, `hybrid_kem_dem`, and `"correctness"` |
+| **`proofoven-pipeline`** | `stage_runner.rs`, `stage_steps.rs`, `claim_*`, `coverage.rs`, `zk_checks.rs`, `diags.rs` | Pure-core WASM-compatible verification pipeline shared across `bake`, `verify-artifact`, and `proofoven-wasm` |
+| **`proofoven-engines`** | `registry.rs`, `tamarin/`, `proverif/`, `ir_model/`, `combine/`, `replay/`, `status/` | Subprocess-isolated `REFERENCE` adapters (Tamarin `1.12.0`, Maude `3.5.1`, ProVerif `2.05`), O12 guards, `ToolchainAudit`, and replay checks |
+| **`lean/ProofOven/Kernel/`** | `CoreV3.lean`, `CoreV3Mac.lean`, `CoreV3Sim.lean`, `CoreV3Hybrid.lean`, `CoreV3Correct.lean`, `Lrat.lean`, `PRHL.lean`, `CryptoExpr.lean` | Pure-`Init` Tier-A Lean 4 V3 semantic Core kernels, pRHL couplings, presampling, LRAT, and expression replay |
+| **`lean/ProofOven/Kernel/`** | `Cert.lean`, `HopProof.lean`, `GameIr.lean`, `HopProofV2.lean`, `HCoeff.lean`, `Indiff.lean`, `Agm.lean`, `TreeForking.lean`, `AsyncUC.lean`, `StatePkg.lean`, `CostExpr.lean` | Pure-`Init` Tier-A V1/V2 certificates, deep-embedded stateful `GameIr`, UC, and specialized proof paradigms |
+| **`lean/ProofOven/Metatheory/`** | `RewriteSoundness.lean`, `GameIrSoundness.lean`, `AxiomAudit.lean` | Zero-`sorry` 153/153 rewrite soundness, V2 `GameIr`/`checkHopChainV2_sound` metatheory, and compile-time `#print axioms` audit (`[propext, Classical.choice, Quot.sound]`) |
 | **`lean/ProofOven/Interop/`** | `EcosystemBridges.lean`, `AeneasCertCheck.lean` | Bridges to `VCVio`/`SampCert`/`CompPoly`/`ArkLib`, plus `CertCheckV2Refinement` / `refinement_soundness` paired with `scripts/verify_certcheck_aeneas.sh` |
 
 ## Runtime Execution & Memory-Safety Architecture
@@ -104,6 +112,7 @@ ProofOven strictly separates **fast concrete execution** (`proofoven-eval`, `ove
 
 ## Further Reading
 
+- [Scope & Guarantees](scope-and-guarantees.md) · [Verdicts & Output](verdicts-and-output.md) · [Engines & Trust](engines-and-trust.md)
 - [Lean 4 — The Lean Theorem Prover & Programming Language](https://lean-lang.org/)
 - [Brzuska et al. — State-Separating Proofs (ePrint 2018/306)](https://eprint.iacr.org/2018/306)
 - [Willsey et al. — egg: Fast and Extensible Equality Saturation (POPL 2021)](https://egraphs-good.github.io/)

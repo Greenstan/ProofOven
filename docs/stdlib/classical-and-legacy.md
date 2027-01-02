@@ -179,7 +179,7 @@ test "Feistel involution sanity":
 #### Runnable Example *(Policy detector blocking MD5)*
 
 ```oven
-attack_model NoBrokenHash:
+attack_model NoBrokenHash on all:
   code = "E_ATK_BROKEN_HASH"
   severity = "error"
   forbid = ["MD5", "SHA1"]

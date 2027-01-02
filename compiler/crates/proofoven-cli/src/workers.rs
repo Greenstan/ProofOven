@@ -162,7 +162,7 @@ pub fn cmd_workers(action: &str, cfg: &RenderConfig) -> i32 {
     ];
 
     let toolchains = vec![
-        ("lean", &["--version"][..], Some("lean"), "Live L3 ProofCertificateV1 kernel"),
+        ("lean", &["--version"][..], Some("lean"), "Live L3 ProofCertificateV1/V2/V3 kernel"),
         ("z3", &["--version"][..], Some("smt"), "External SMT/QF_BV/QF_LIA solver"),
         ("tectonic", &["--version"][..], None, "Self-contained XeTeX PDF compiler"),
     ]

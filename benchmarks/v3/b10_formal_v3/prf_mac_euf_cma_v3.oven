@@ -1,0 +1,38 @@
+// Spec 15 Slice 2 canonical benchmark (Gate G-S2): PRF-MAC EUF-CMA
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module PrfMacDemo(secparam lambda = 128):
+  stub F: (Bits(128), Bytes) -> Bits(128)
+
+  scheme PrfMac is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bytes) -> Bits(128):
+      return F(k, m)
+    verify(k: Bits(128), m: Bytes, t: Bits(128)) -> Bool:
+      return t == F(k, m)
+
+  reduction R_Mac(A) for PRF(F):
+    distinguish(f):
+      Q = {}
+      m_q <- A.query()
+      Q = Q union {m_q}
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)
+
+  theorem prf_mac_euf_cma
+    assuming PRF(F)
+    threat chosen-message adversary (PPT)
+    claim: PrfMac is EUF_CMA
+    bound: Adv(PRF(F)) + q_V / 2^128
+  proof:
+    by reduce PRF(F) using R_Mac
+    by bad_event(forge_guess) | loss: q_V / 2^128
+
+  refine prf_mac_euf_cma:
+    profile: q_T = 16, q_V = 16
+    target: classical 123 bits

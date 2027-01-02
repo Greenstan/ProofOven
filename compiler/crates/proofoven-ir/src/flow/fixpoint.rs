@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub(super) fn solve_fixpoint(
     defs: &[CallableDef<'_>],
     base: &BTreeMap<String, FunctionFlowSummary>,
+    enum_variants: &BTreeSet<String>,
 ) -> BTreeMap<String, FunctionFlowSummary> {
     let mut summaries: BTreeMap<String, FunctionFlowSummary> = base.clone();
     let mut name_to_idx: BTreeMap<String, usize> = BTreeMap::new();
@@ -61,7 +62,7 @@ pub(super) fn solve_fixpoint(
             let idx = scc[0];
             let is_self_rec = callees[idx].contains(&idx);
             if !is_self_rec {
-                let computed = analyze_callable(&defs[idx], &summaries, &suffix_index);
+                let computed = analyze_callable(&defs[idx], &summaries, &suffix_index, enum_variants);
                 summaries.insert(defs[idx].qualified.clone(), computed);
                 continue;
             }
@@ -86,7 +87,7 @@ pub(super) fn solve_fixpoint(
             }
             steps += 1;
             let def = &defs[idx];
-            let mut computed = analyze_callable(def, &summaries, &suffix_index);
+            let mut computed = analyze_callable(def, &summaries, &suffix_index, enum_variants);
             if let Some(prev) = summaries.get(&def.qualified) {
                 merge_summary_monotone(&mut computed, prev);
             }
@@ -429,6 +430,7 @@ fn analyze_callable(
     def: &CallableDef<'_>,
     summaries: &BTreeMap<String, FunctionFlowSummary>,
     suffix_index: &BTreeMap<String, Option<String>>,
+    enum_variants: &BTreeSet<String>,
 ) -> FunctionFlowSummary {
     let mut env: BTreeMap<String, FlowVal> = BTreeMap::new();
     for (i, p) in def.params.iter().enumerate() {
@@ -446,6 +448,7 @@ fn analyze_callable(
         &def.scope,
         summaries,
         suffix_index,
+        enum_variants,
     );
     // Finalize deferred constant-XOR pads: keep exempt only if domain-separated,
     // consumed exactly once by cryptographic hash/MAC/KDF/PRF primitives, not invalidated,

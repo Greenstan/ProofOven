@@ -1,0 +1,19 @@
+// Clean-room C13: Multi-round symmetric ticket protocol lacking timestamp or nonce replay guard (NS-78 style).
+// Ground truth: Replaying an old valid ticket authenticates a stale session (Denning-Sacco 1981).
+level L1
+
+protocol StaleTicketProto
+  threat malicious static (1-of-2, PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice:
+      ticket = HMAC_SHA256(k_bs, k_ab || Alice)
+    Alice -> Bob: (k_ab, Alice, ticket)
+
+  round 2:
+    Bob:
+      // BUG: No nonce freshness or timestamp check on replayed ticket
+      expected = HMAC_SHA256(k_bs, k_ab || Alice)
+      assert(ticket == expected)
+      output k_ab

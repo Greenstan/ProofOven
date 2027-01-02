@@ -1,0 +1,36 @@
+free c : channel.
+type host. type skey. type pkey. type nonce.
+fun pk(skey) : pkey.
+fun n2b(nonce) : bitstring [data, typeConverter].
+fun aenc(bitstring, pkey) : bitstring.
+reduc forall m: bitstring, k: skey; adec(aenc(m, pk(k)), k) = m.
+event Running(host, host, nonce, nonce).
+event Commit(host, host, nonce, nonce).
+free secret_na : nonce [private].
+free secret_nb : nonce [private].
+query attacker(secret_na).
+query attacker(secret_nb).
+query a: host, b: host, na: nonce, nb: nonce;
+  inj-event(Commit(a, b, na, nb)) ==> inj-event(Running(b, a, na, nb)).
+
+let Init(A: host, B: host, skA: skey, pkB: pkey) =
+  let na = secret_na in
+  out(c, aenc((na, A), pkB));
+  in(c, m2: bitstring);
+  let (=na, nb: nonce, =B) = adec(m2, skA) in
+  event Commit(A, B, na, nb);
+  out(c, aenc(n2b(nb), pkB)).
+
+let Resp(B: host, A: host, skB: skey, pkA: pkey) =
+  in(c, m1: bitstring);
+  let (na: nonce, =A) = adec(m1, skB) in
+  let nb = secret_nb in
+  event Running(B, A, na, nb);
+  out(c, aenc((na, nb, B), pkA));
+  in(c, m3: bitstring);
+  if adec(m3, skB) = n2b(nb) then 0.
+
+process
+  new A: host; new B: host; new skA: skey; new skB: skey;
+  out(c, (A, B, pk(skA), pk(skB)));
+  (Init(A, B, skA, pk(skB)) | Resp(B, A, skB, pk(skA)))

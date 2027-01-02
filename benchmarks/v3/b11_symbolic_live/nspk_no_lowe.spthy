@@ -1,0 +1,38 @@
+theory NSPK_NoLowe
+begin
+builtins: asymmetric-encryption
+
+rule Register_PK:
+  [ Fr(~ltk) ]
+  -->
+  [ !Ltk($A, ~ltk), !Pk($A, pk(~ltk)), Out(pk(~ltk)) ]
+
+rule Reveal_Ltk:
+  [ !Ltk($A, ltk) ]
+  --[ Reveal($A) ]->
+  [ Out(ltk) ]
+
+rule Init_1:
+  [ Fr(~na), !Pk($B, pkB) ]
+  -->
+  [ St_Init_1($A, $B, ~na), Out(aenc(<'1', ~na, $A>, pkB)) ]
+
+rule Resp_1:
+  [ !Ltk($B, ltkB), !Pk($A, pkA), In(aenc(<'1', na, $A>, pk(ltkB))), Fr(~nb) ]
+  --[ Running($B, $A, <na, ~nb>) ]->
+  [ St_Resp_1($B, $A, na, ~nb), Out(aenc(<'2', na, ~nb>, pkA)) ]
+
+rule Init_2:
+  [ St_Init_1($A, $B, na), !Ltk($A, ltkA), !Pk($B, pkB),
+    In(aenc(<'2', na, nb>, pk(ltkA))) ]
+  --[ Commit($A, $B, <na, nb>), Secret($A, $B, nb) ]->
+  [ Out(aenc(<'3', nb>, pkB)) ]
+
+rule Resp_2:
+  [ St_Resp_1($B, $A, na, nb), !Ltk($B, ltkB), In(aenc(<'3', nb>, pk(ltkB))) ]
+  --[ Commit($B, $A, <na, nb>), Secret($B, $A, na) ]->
+  []
+
+lemma secrecy:
+  "All A B n #i. Secret(A, B, n) @ i & not (Ex #r. Reveal(A) @ r) & not (Ex #r. Reveal(B) @ r) ==> not (Ex #j. K(n) @ j)"
+end

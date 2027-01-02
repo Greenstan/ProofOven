@@ -76,10 +76,14 @@ test "Shamir (3-of-5) default prime and custom prime modulus":
 ```oven
 functionality F_OT:
   parties: S, R
+  state:   msg0 = 0, msg1 = 0
 
   on input(S, Msgs(m0, m1)):
-    on input(R, Choice(b)):
-      deliver(R, if b then m1 else m0)
+    msg0 = m0
+    msg1 = m1
+
+  on input(R, Choice(b)):
+    deliver(R, if b then msg1 else msg0)
 ```
 
 #### Further Reading
@@ -113,14 +117,17 @@ functionality F_OT:
 ```oven
 functionality F_PSI_SUM:
   parties: C, S
+  state:   server_map = {}
   leakage: sizes: (Nat, Nat)
 
   on input(S, ServerPairs(Y_map)):
-    on input(C, ClientSet(X)):
-      common = X inter keys(Y_map)
-      total  = sum([ Y_map[y] | y in common ])
-      leak(sizes = (|keys(Y_map)|, |X|))
-      deliver(C, (|common|, total))
+    server_map = Y_map
+
+  on input(C, ClientSet(X)):
+    common = X inter keys(server_map)
+    total  = sum([ server_map[y] | y in common ])
+    leak(sizes = (|keys(server_map)|, |X|))
+    deliver(C, (|common|, total))
 ```
 
 #### Further Reading

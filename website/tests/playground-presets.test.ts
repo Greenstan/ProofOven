@@ -85,11 +85,22 @@ describe('WASM playground presets', () => {
           throw new Error(`unknown defaultCmd for ${preset.id}: ${String(preset.defaultCmd)}`)
       }
       const result = parseJson<Record<string, any>>(`${label}:${preset.id}`, raw)
-      expect({ id: preset.id, cmd: label, ok: result.ok }).toEqual({
-        id: preset.id,
-        cmd: label,
-        ok: true,
-      })
+      if (label === 'attack' && preset.id === 'zk-underconstrained') {
+        // Post-Spec-17 fail-closed JSON invariant: `attack` finding BURNT witnesses sets ok=false.
+        expect({ id: preset.id, cmd: label, ok: result.ok, verdict: result.verdict }).toEqual({
+          id: preset.id,
+          cmd: label,
+          ok: false,
+          verdict: 'Burnt',
+        })
+        expect(Array.isArray(result.witnesses) && result.witnesses.length >= 1).toBe(true)
+      } else {
+        expect({ id: preset.id, cmd: label, ok: result.ok }).toEqual({
+          id: preset.id,
+          cmd: label,
+          ok: true,
+        })
+      }
       if (label === 'roast' && Array.isArray(result.tests)) {
         const failed = result.tests.filter((t: { passed?: boolean }) => t.passed === false)
         expect({ id: preset.id, failedTests: failed.map((t: { name?: string }) => t.name) }).toEqual({

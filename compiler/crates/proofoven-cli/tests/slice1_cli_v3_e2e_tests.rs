@@ -143,7 +143,7 @@ fn slice1_bake_elgamal_v3_certify_both_emit_cert_under_5s() {
     let core_b3 = cert_json["core_blake3"].as_str().expect("core_blake3");
     assert_eq!(core_b3.len(), 64);
 
-    // JSON output mode check
+    // JSON output mode check (without `--certify-both`, pure-Rust V3 pre-filter downgrades to `Proofed`)
     let j_out = run_oven(&[
         "bake",
         fixture.to_str().unwrap(),
@@ -153,7 +153,8 @@ fn slice1_bake_elgamal_v3_certify_both_emit_cert_under_5s() {
     assert_eq!(j_out.status.code(), Some(0));
     let j = parse_json(&j_out);
     assert_eq!(j["ok"], true);
-    assert_eq!(j["verdict"], "Baked");
+    assert_eq!(j["verdict"], "Proofed");
+    assert_eq!(j["certification_backend"], "Uncertified");
     assert_eq!(j["v3_semantic_certified"], true);
     assert_eq!(j["cert_schema_version"], 3);
     let verdicts = j["v3_verdicts"].as_array().expect("v3_verdicts array");
@@ -405,7 +406,7 @@ fn slice1_mutate_source_kills_all_six_mutants() {
     let j = parse_json(&json_out);
     assert_eq!(j["ok"], true);
     assert_eq!(j["mode"], "source");
-    assert_eq!(j["baseline_verdict"], "Baked");
+    assert_eq!(j["baseline_verdict"], "Proofed");
     assert_eq!(j["total"], 6);
     assert_eq!(j["killed"], 6);
     assert_eq!(j["survived"], 0);
@@ -415,6 +416,7 @@ fn slice1_mutate_source_kills_all_six_mutants() {
     for r in results {
         assert_eq!(r["killed"], true, "mutant survived: {r}");
         assert_ne!(r["observed_verdict"], "Baked", "mutant baked: {r}");
+        assert_ne!(r["observed_verdict"], "Proofed", "mutant proofed: {r}");
     }
 }
 

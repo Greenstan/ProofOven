@@ -50,7 +50,10 @@ Every primitive in `stdlib/` carries a **Security & Industry Profile Card** (sta
 
 ### Track 4: Architecture, Diagnostics & Case Studies (`reference/`)
 
-- [Architecture Overview](reference/architecture.md): Reactive packages, 4-representation primitive contract, 3-layer verification pipeline, and `#![forbid(unsafe_code)]` runtime
+- [Architecture Overview](reference/architecture.md): 16-crate workspace (incl. `proofoven-engines` and `proofoven-pipeline`), reactive packages, 4-representation primitive contract, 3-layer verification pipeline, and `#![forbid(unsafe_code)]` runtime
+- [Scope & Guarantees](reference/scope-and-guarantees.md): Post-Spec-17 proof coverage, V3 semantic kernel boundaries, fail-closed tactics, and known residual gaps
+- [Verdicts & Output](reference/verdicts-and-output.md): Verdict lattice, claim provenance tags, exit codes, JSON/SARIF invariants, and `bake` semantics
+- [Engines & Trust](reference/engines-and-trust.md): `proofoven-engines` trust tiers (`KERNEL`, `REFERENCE`, `EXPERIMENTAL`, `SHADOW`), GPL subprocess isolation, and promotion criteria
 - [Alternatives & Landscape](reference/alternatives.md): Comparison against VCVio, EasyCrypt, SSProve, Cryptol, CryptoVerif, Tamarin, and Jasmin/HACL\*
 - [Diagnostics Reference](reference/diagnostics.md): Index of `E_*`, `W_*` (including `W_BROKEN_PRIMITIVE` and `W_LEGACY_PRIMITIVE`), and `BRK-*` cryptanalysis codes
 - [Case Study: Multi-Round PSI-CA Proof Audit](reference/case-study-psi-ca.md): How ProofOven catches stateful single-round collapses, dropped advantage terms, and broken guessing reductions
@@ -85,12 +88,14 @@ oven doctor
 
 ### Optional Toolchains
 
-The core Rust runtime, VM, prover (L0–L2), SAT/LLL cryptanalysis engines, security estimators, and LaTeX exporter work out of the box with zero external dependencies. Install these only when you need them:
+The core Rust runtime, VM, prover (L0–L2), pure-core `proofoven-pipeline`, SAT/LLL cryptanalysis engines, security estimators, and LaTeX exporter work out of the box with zero external dependencies. External protocol and SMT adapters live behind subprocess isolation in `proofoven-engines` (no silent fallback when reference binaries are absent). Install these only when you need them:
 
 | Tool | Purpose | Setup |
 | :--- | :--- | :--- |
-| **Lean 4 (`v4.16.0`)** | Live **L3** kernel certificate verification (`oven bake --level L3`) | Install [`elan`](https://github.com/leanprover/elan), then run `cd lean && lake build` (`lean/lean-toolchain` pins `leanprover/lean4:v4.16.0`) |
-| **Z3 / cvc5** | Optional external SMT checks (`QF_FF` / replay) | Install via your OS package manager (`z3`, `cvc5`) or `oven pantry install @pack/smt` |
+| **Lean 4 (`v4.16.0`)** | Live **L3** kernel certificate verification (`oven bake --level L3 --certify-lean` / `--certify-both`) | Install [`elan`](https://github.com/leanprover/elan), then run `cd lean && lake build` (`lean/lean-toolchain` pins `leanprover/lean4:v4.16.0`) |
+| **Tamarin `1.12.0` + Maude `3.5.1`** | Default `REFERENCE` symbolic Dolev–Yao protocol verifier via `proofoven-engines` *(GPL-3.0, optional external subprocess — never bundled or linked)* | Install user-level binaries into `~/.local/bin/` with a `MAUDE_LIB` wrapper for `maude` (see `specs/17-verified-reliability/plan/toolchain.md`) |
+| **ProVerif `2.05`** | Secondary `REFERENCE` symbolic Dolev–Yao cross-check via `proofoven-engines` *(GPL-2.0+, optional external subprocess — never bundled or linked)* | Build user-level via `opam` (OCaml `4.14.2`) into `~/.local/bin/` (see `specs/17-verified-reliability/plan/toolchain.md`) |
+| **Z3 (`5.5.0`) / cvc5** | External SMT checks (`QF_BV`, `QF_LRA`, `QF_UFLIA` via `proofoven-engines`; `cvc5` optional) | Install via your OS package manager (`z3`, `cvc5`) or `oven pantry install @pack/smt` |
 | **Tectonic / TeX Live** | Local PDF compilation of `oven cook --to latex` output | Install `tectonic` or TeX Live with the `cryptocode` package |
 
 ### Editor Setup (VS Code)

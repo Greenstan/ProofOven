@@ -162,6 +162,15 @@ protocol PSI_SUM(G: PrimeOrderGroup(lambda))
 Ideal for parameterized `delta`-round reactive protocols or data-dependent stopping conditions:
 
 ```oven
+functionality F_MultiRound_PSI_CA(delta: Nat):
+  parties: C, S
+  state:   round_idx = 0
+  on input(S, InitSet(Y)):
+    round_idx = 0
+  on input(C, RoundUpdate(X_r)):
+    round_idx += 1
+    deliver(C, RoundCard(round_idx, |X_r|))
+
 protocol MultiRound_PSICA(ZKP: SigmaBullets, delta: Nat, m_max: Nat)
   realizes F_MultiRound_PSI_CA(delta)
   requires ZKP.KnowledgeSoundness, ZKP.HVZK

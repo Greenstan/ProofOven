@@ -1190,7 +1190,7 @@ Usage: verify-artifact [OPTIONS] <PATH>
 
 ### `oven verify-cert`
 
-Verify a standalone canonical `ProofCertificateV1` or `ProofCertificateV2` JSON file (auto-detected; pure-Rust + optional live Lean 4 parity)
+Verify a standalone canonical `ProofCertificateV1`, `ProofCertificateV2`, or `ProofCertificateV3` JSON file (auto-detected; pure-Rust + optional live Lean 4 parity)
 
 ```text
 Usage: verify-cert [OPTIONS] <CERT>

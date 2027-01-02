@@ -1,0 +1,63 @@
+// ProofOven B1: Classical Ciphers (Caesar + Vigenere + 4-Round Feistel from scratch)
+const N = 50
+const PT = [0, 19, 19, 0, 2, 10, 0, 19, 3, 0, 22, 13, 15, 17, 14, 14, 5, 14, 21, 4, 13, 1, 4, 13, 2, 7, 12, 0, 17, 10]
+const K_VIG = [11, 4, 12, 14, 13]
+const KS = [0x01020304, 0x11121314, 0x21222324, 0x31323334]
+
+fn caesar_enc(pt: Nat[*], k: Nat) -> Nat[*]:
+  [ (c + k) % 26 | c in pt ]
+
+fn caesar_dec(ct: Nat[*], k: Nat) -> Nat[*]:
+  [ (c + 26 - (k % 26)) % 26 | c in ct ]
+
+fn vigenere_enc(pt: Nat[*], key: Nat[*]) -> Nat[*]:
+  m = |key|
+  [ (pt[i] + key[i % m]) % 26 | i in 0..|pt| ]
+
+fn vigenere_dec(ct: Nat[*], key: Nat[*]) -> Nat[*]:
+  m = |key|
+  [ (ct[i] + 26 - (key[i % m] % 26)) % 26 | i in 0..|ct| ]
+
+fn rotl32(x: Nat, n: Nat) -> Nat:
+  (((x << n) | (x >> (32 - n))) & 0xFFFFFFFF)
+
+fn f_round(x: Nat, k: Nat) -> Nat:
+  v = (x xor k) & 0xFFFFFFFF
+  v = ((v + rotl32(v, 7)) xor rotl32(v, 13)) & 0xFFFFFFFF
+  v = (v * 0x045D9F3B) & 0xFFFFFFFF
+  (v xor (v >> 16)) & 0xFFFFFFFF
+
+fn feistel_enc(l: Nat, r: Nat, keys: Nat[*]) -> (Nat, Nat):
+  for k in keys:
+    (l, r) = (r, (l xor f_round(r, k)) & 0xFFFFFFFF)
+  return (l, r)
+
+fn feistel_dec(l: Nat, r: Nat, keys: Nat[*]) -> (Nat, Nat):
+  for idx in 0..|keys|:
+    k = keys[|keys| - 1 - idx]
+    (l, r) = ((r xor f_round(l, k)) & 0xFFFFFFFF, l)
+  return (l, r)
+
+pt = [ c | c in PT ]
+ks = [ k | k in KS ]
+l = 0x01234567
+r = 0x89ABCDEF
+
+for i in 0..N:
+  k = (3 + i) % 26
+  ct = caesar_enc(pt, k)
+  assert(caesar_dec(ct, k) == pt)
+  kv = [(K_VIG[0] + i) % 26, K_VIG[1], K_VIG[2], K_VIG[3], K_VIG[4]]
+  vct = vigenere_enc(pt, kv)
+  assert(vigenere_dec(vct, kv) == pt)
+  (cl, cr) = feistel_enc(l, r, ks)
+  (dl, dr) = feistel_dec(cl, cr, ks)
+  assert(dl == l and dr == r)
+  if i == 0:
+    assert(ct[0] == 3 and ct[1] == 22 and ct[29] == 13)
+    assert(vct[0] == 11 and vct[1] == 23 and vct[2] == 5)
+    assert(cl == 0xCE79DD78 and cr == 0x52F73CB3)
+  l = (cl xor ct[i % 30] xor vct[i % 30]) & 0xFFFFFFFF
+  r = cr
+
+assert((l | r) != 0)

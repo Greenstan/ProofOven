@@ -677,7 +677,7 @@ type Nonce = Bits(96)`,
     summary: 'Defines a custom cryptanalysis detector plugin run by oven attack.',
     whenToUse:
       'Use to encode project-specific invariants or custom attack heuristics alongside built-in pillars.',
-    example: `detector NoWeakSecParam:
+    example: `detector NoWeakSecParam on proto:
   code = "E_POLICY_NO_WEAK_SECPARAM"
   severity = "error"
   min_secparam = 128
@@ -693,7 +693,7 @@ type Nonce = Bits(96)`,
     summary: 'Defines a custom adversary capability model for oven attack.',
     whenToUse:
       'Use when specifying non-standard threat models (e.g., forbidden primitives or custom audit rules).',
-    example: `attack_model CustomAudit:
+    example: `attack_model CustomAudit on all:
   code = "E_ATK_CUSTOM_AUDIT"
   severity = "error"
   forbid = ["ECB_encrypt", "MD5"]
@@ -1079,6 +1079,21 @@ theorem shift_cpa
     return m`,
     guidePath: '/stdlib/hashing-and-kdf',
     guideLabel: 'Hashing & KDF',
+  },
+  Commitment: {
+    name: 'Commitment',
+    kind: 'contextual',
+    category: 'Declarations',
+    summary: 'Built-in scheme kind contract for hiding/binding commitment schemes (commit, open/verify).',
+    whenToUse:
+      'Write scheme S is Commitment: when defining a commitment scheme with randomized commit and verification/opening.',
+    example: `scheme ToyCommit is Commitment:
+  fn commit(m: Bits(128), r: Bits(128)) -> Bits(128):
+    return m xor r
+  fn verify(c: Bits(128), m: Bits(128), r: Bits(128)) -> Bool:
+    return c == (m xor r)`,
+    guidePath: '/stdlib/zkp-and-commitments',
+    guideLabel: 'ZKP & commitments',
   },
   Codec: {
     name: 'Codec',

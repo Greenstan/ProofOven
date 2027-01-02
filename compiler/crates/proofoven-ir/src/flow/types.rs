@@ -1,7 +1,8 @@
 use super::call_eval::{expr_path, resolve_callable};
 use super::fixpoint::solve_fixpoint;
 use super::stdlib_cache::{
-    collect_decl_defs, embedded_stdlib_asts, embedded_stdlib_summaries, same_callable, CallableDef,
+    collect_decl_defs, collect_enum_variants, embedded_stdlib_asts, embedded_stdlib_summaries,
+    same_callable, CallableDef,
 };
 use proofoven_syntax::{Expr, SourceFile};
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,6 +146,11 @@ impl ProgramFlowAnalysis {
         let mut user_defs_by_name: BTreeMap<String, CallableDef<'_>> = BTreeMap::new();
         collect_decl_defs(&ast.items, &[], false, &mut user_defs_by_name);
         let user_defs: Vec<CallableDef<'_>> = user_defs_by_name.into_values().collect();
+        let mut enum_variants = BTreeSet::new();
+        for embedded in embedded_stdlib_asts() {
+            collect_enum_variants(&embedded.items, &mut enum_variants);
+        }
+        collect_enum_variants(&ast.items, &mut enum_variants);
         let summaries = if user_defs.is_empty() {
             base.clone()
         } else if user_defs.iter().any(|d| base.contains_key(&d.qualified)) {
@@ -168,7 +174,7 @@ impl ProgramFlowAnalysis {
                 if fresh.is_empty() {
                     base.clone()
                 } else {
-                    solve_fixpoint(&fresh, base)
+                    solve_fixpoint(&fresh, base, &enum_variants)
                 }
             } else {
                 // Genuine user shadowing of an embedded stdlib callable: recompute the
@@ -177,10 +183,10 @@ impl ProgramFlowAnalysis {
                     by_name.insert(def.qualified.clone(), def);
                 }
                 let all: Vec<CallableDef<'_>> = by_name.into_values().collect();
-                solve_fixpoint(&all, &BTreeMap::new())
+                solve_fixpoint(&all, &BTreeMap::new(), &enum_variants)
             }
         } else {
-            solve_fixpoint(&user_defs, base)
+            solve_fixpoint(&user_defs, base, &enum_variants)
         };
         let suffix_index = build_suffix_index(summaries.keys().map(String::as_str));
         Self {

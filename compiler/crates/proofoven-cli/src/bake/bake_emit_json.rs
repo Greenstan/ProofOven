@@ -80,17 +80,6 @@ pub(super) fn emit_bake_final(ctx: BakeFinalCtx<'_>) -> i32 {
     let only_default_scheme_notions = ir.theorem_items.is_empty()
         && !claims.checked_default_notions.is_empty()
         && !claims.has_non_scheme_claims;
-    let (gated_verdict, uncertified_reason) = certify_verdict(
-        final_verdict,
-        eff_level,
-        lean_cert.as_ref(),
-        rust_certified,
-        only_default_scheme_notions,
-        v3_semantic_certified,
-        opts.no_certify,
-    );
-    let final_verdict = gated_verdict;
-
     // S17-A-01: Live Lean 4 was actually invoked & verified ONLY when `v3_lean_results`
     // is non-empty and every Lean 4 check succeeded with 0 forbidden axioms.
     let v3_live_lean_verified = !v3_lean_results.is_empty()
@@ -98,8 +87,20 @@ pub(super) fn emit_bake_final(ctx: BakeFinalCtx<'_>) -> i32 {
             .iter()
             .all(|r| r.accepted && r.forbidden_axioms.is_empty());
 
+    let (gated_verdict, uncertified_reason) = certify_verdict(
+        final_verdict,
+        eff_level,
+        lean_cert.as_ref(),
+        rust_certified,
+        only_default_scheme_notions,
+        v3_semantic_certified,
+        v3_live_lean_verified,
+        opts.no_certify,
+    );
+    let final_verdict = gated_verdict;
+
     let mut v3_verdicts: Vec<serde_json::Value> = Vec::new();
-    if v3_semantic_certified && final_verdict == OvenVerdict::Baked {
+    if v3_semantic_certified && matches!(final_verdict, OvenVerdict::Baked | OvenVerdict::Proofed) {
         for item in v3_outcomes {
             if let Some(ref cert) = item.outcome.certificate {
                 let est = prover_report
@@ -325,13 +326,22 @@ pub(super) fn emit_bake_final(ctx: BakeFinalCtx<'_>) -> i32 {
                         }
                     })
                 });
+                let effective_thm_verdict = if thm.verdict == OvenVerdict::Baked
+                    && final_verdict != OvenVerdict::Baked
+                    && v3_digest.is_none()
+                    && ext_engine.is_none()
+                {
+                    OvenVerdict::Proofed
+                } else {
+                    thm.verdict
+                };
                 ClaimAuditRecord {
                     target: thm.theorem_name.clone(),
                     claim: thm.claimed_bound.clone(),
-                    verdict: thm.verdict,
+                    verdict: effective_thm_verdict,
                     provenance: classify_theorem_provenance(
                         &thm.theorem_name,
-                        thm.verdict,
+                        effective_thm_verdict,
                         v3_digest,
                         ext_engine,
                     ),

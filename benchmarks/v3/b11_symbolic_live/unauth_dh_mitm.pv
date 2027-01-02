@@ -1,0 +1,23 @@
+free c : channel.
+type G. type exponent. type key.
+const g : G.
+fun exp(G, exponent) : G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+fun h(G) : key.
+fun senc(bitstring, key) : bitstring.
+reduc forall m: bitstring, k: key; sdec(senc(m, k), k) = m.
+free s_msg : bitstring [private].
+query attacker(s_msg).
+
+let Alice() =
+  new a: exponent;
+  out(c, exp(g, a));
+  in(c, gb: G);
+  out(c, senc(s_msg, h(exp(gb, a)))).
+
+let Bob() =
+  in(c, ga: G);
+  new b: exponent;
+  out(c, exp(g, b)).
+
+process (Alice() | Bob())

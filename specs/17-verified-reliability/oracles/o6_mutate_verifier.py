@@ -144,14 +144,14 @@ def build_selftest_mutants() -> List[MutantSpec]:
         ),
         MutantSpec(
             mutant_id="MUT-O6-03-V2-PRBAD-LE",
-            rel_path="compiler/crates/proofoven-certcheck/src/hop_v2.rs",
+            rel_path="compiler/crates/proofoven-certcheck/src/hop_v2/pr_bad.rs",
             target="if RatBound::of_rat(min_rat.clone()).le_bound(claimed) {",
             replacement="if true || RatBound::of_rat(min_rat.clone()).le_bound(claimed) {",
             description="Drop PrBadProof min_rat <= claimed check",
         ),
         MutantSpec(
             mutant_id="MUT-O6-04-CORRECT-LIMIT",
-            rel_path="compiler/crates/proofoven-certcheck/src/core_v3_correct.rs",
+            rel_path="compiler/crates/proofoven-certcheck/src/core_v3_correct/types.rs",
             target="pub const MAX_CORRECT_LIST_LEN: u64 = 10_000;",
             replacement="pub const MAX_CORRECT_LIST_LEN: u64 = 100_000_000;",
             description="Relax list_cartesian bound guard",

@@ -71,8 +71,6 @@ const DECL_WORDS = new Set([
 const KEYWORD_WORDS = new Set([
   'import',
   'fn',
-  'let',
-  'mut',
   'if',
   'then',
   'else',
@@ -88,6 +86,8 @@ const KEYWORD_WORDS = new Set([
   'abort',
   'send',
   'recv',
+  'let',
+  'mut',
   'round',
   'phase',
   'party',
@@ -160,7 +160,6 @@ const KEYWORD_WORDS = new Set([
   'as',
   'max',
   'threshold',
-  // word operators
   'and',
   'or',
   'not',
@@ -242,7 +241,7 @@ const STRATEGIES = new Set([
 
 const MODEL_WORDS = new Set(['ROM', 'QROM', 'AGM', 'GGM', 'LazyRO'])
 
-const SCHEME_KINDS = new Set(['SymEnc', 'PKE', 'KEM', 'Sig', 'MAC', 'Hash', 'Codec', 'BlockCipher'])
+const SCHEME_KINDS = new Set(['SymEnc', 'PKE', 'KEM', 'Sig', 'MAC', 'Hash', 'Codec', 'BlockCipher', 'Commitment'])
 
 const SHORTHAND_EXCLUDED = new Set([
   'if',

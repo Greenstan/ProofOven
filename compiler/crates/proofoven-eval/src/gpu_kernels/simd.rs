@@ -197,11 +197,10 @@ pub fn simd_batch_sub_mod3329(a: &[u16], b: &[u16]) -> Vec<u16> {
     out
 }
 
-/// Constant-time Boyar-Peralta (2010) 115-gate combinational AES S-box over SIMD `u64s`.
-///
-/// Bit ordering: `u[0]` = MSB (bit 7), `u[7]` = LSB (bit 0).
-/// Evaluates `64 * S::U64_LANES` independent S-box lookups in parallel with ZERO table lookups
-/// (256 bytes/step on AVX2, 512 bytes/step on AVX-512, 128 bytes/step on NEON/WASM128, 64 on Scalar).
+// Constant-time Boyar-Peralta (2010) 115-gate combinational AES S-box helper notes:
+// Bit ordering: `u[0]` = MSB (bit 7), `u[7]` = LSB (bit 0).
+// Evaluates `64 * S::U64_LANES` independent S-box lookups in parallel with ZERO table lookups
+// (256 bytes/step on AVX2, 512 bytes/step on AVX-512, 128 bytes/step on NEON/WASM128, 64 on Scalar).
 
 struct SimdWalshHadamard<'a> {
     data: &'a mut [i64],

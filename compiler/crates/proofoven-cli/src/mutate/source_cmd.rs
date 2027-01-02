@@ -21,7 +21,7 @@ fn evaluate_source_bake_verdict(
     path_label: &str,
     stem: &str,
     lean_root_opt: Option<&Path>,
-) -> (OvenVerdict, Vec<String>, String) {
+) -> (OvenVerdict, bool, Vec<String>, String) {
     let mut codes: Vec<String> = Vec::new();
     let ast = match proofoven_syntax::parse(source_text) {
         Ok(a) => a,
@@ -33,7 +33,7 @@ fn evaluate_source_bake_verdict(
                 .first()
                 .map(|e| format!("parse error: {}", e.message))
                 .unwrap_or_else(|| "parse error".to_string());
-            return (OvenVerdict::Raw, codes, detail);
+            return (OvenVerdict::Raw, false, codes, detail);
         }
     };
 
@@ -54,7 +54,7 @@ fn evaluate_source_bake_verdict(
             .find(|d| d.severity == Severity::Error)
             .map(|d| d.message.clone())
             .unwrap_or_else(|| "Stage 1 static check failed".to_string());
-        return (worst, codes, detail);
+        return (worst, false, codes, detail);
     }
 
     // Stage 2: L1 Falsifier + Legacy Primitive Guardrail (claim-gated)
@@ -64,6 +64,7 @@ fn evaluate_source_bake_verdict(
     if claims.claims.is_empty() {
         return (
             OvenVerdict::NoClaims,
+            false,
             vec!["W_BAKE_NO_CLAIMS".to_string()],
             "no security claims in file".to_string(),
         );
@@ -96,7 +97,7 @@ fn evaluate_source_bake_verdict(
             .first()
             .map(|w| format!("attack witness {}: {}", w.attack_id, w.summary))
             .unwrap_or_else(|| "Stage 2 falsifier rejected mutant".to_string());
-        return (v, codes, detail);
+        return (v, false, codes, detail);
     }
 
     // Stage 3: Game-Hop Prover & Bound Algebra
@@ -119,7 +120,7 @@ fn evaluate_source_bake_verdict(
             .find(|d| d.severity == Severity::Error)
             .map(|d| d.message.clone())
             .unwrap_or_else(|| format!("Stage 3 prover verdict: {:?}", prover_report.verdict));
-        return (prover_report.verdict, codes, detail);
+        return (prover_report.verdict, false, codes, detail);
     }
 
     // Stage 4: V3 / Kernel Certification (live Lean 4 when lean_root is explicitly provided, R4-PRV-09)
@@ -151,6 +152,11 @@ fn evaluate_source_bake_verdict(
             {
                 codes.push(d.code.clone());
             }
+            let v3_live_lean_verified = !s4.v3_lean_results.is_empty()
+                && s4
+                    .v3_lean_results
+                    .iter()
+                    .all(|r| r.accepted && r.forbidden_axioms.is_empty());
             let mut verdict = OvenVerdict::Baked;
             if let Some(impact) = s4.verdict_impact
                 && impact > verdict
@@ -158,7 +164,9 @@ fn evaluate_source_bake_verdict(
                 verdict = impact;
             }
             if verdict == OvenVerdict::Baked
-                && (!s4.v3_semantic_certified || compiled.ir.level != Level::L3)
+                && (!s4.v3_semantic_certified
+                    || compiled.ir.level != Level::L3
+                    || !v3_live_lean_verified)
             {
                 verdict = OvenVerdict::Proofed;
             }
@@ -168,9 +176,14 @@ fn evaluate_source_bake_verdict(
                 .find(|d| d.severity == Severity::Error)
                 .map(|d| d.message.clone())
                 .unwrap_or(s4.lean_stage_note);
-            (verdict, codes, detail)
+            (verdict, s4.v3_semantic_certified, codes, detail)
         }
-        Err((_tgt, err)) => (OvenVerdict::Underbaked, vec!["E_IO_OR_CLI".to_string()], err),
+        Err((_tgt, err)) => (
+            OvenVerdict::Underbaked,
+            false,
+            vec!["E_IO_OR_CLI".to_string()],
+            err,
+        ),
     }
 }
 
@@ -195,11 +208,22 @@ pub fn cmd_mutate_source(
         .and_then(|s| s.to_str())
         .unwrap_or("module");
 
-    // 1. Confirm baseline bakes cleanly to `✓ BAKED` via V3 semantic certification.
-    let (base_verdict, base_codes, base_detail) =
+    // 1. Confirm baseline passes V3 semantic certification (`Baked` with live Lean 4,
+    // `Proofed` under fast Rust V3 pre-filter when `--lean-root` is omitted).
+    let (base_verdict, base_v3_cert, base_codes, base_detail) =
         evaluate_source_bake_verdict(&source_text, &path_label, stem, lean_root_opt);
-    if base_verdict != OvenVerdict::Baked {
+    let expected_baseline = if lean_root_opt.is_some() {
+        OvenVerdict::Baked
+    } else {
+        OvenVerdict::Proofed
+    };
+    if base_verdict != expected_baseline || !base_v3_cert {
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let req_label = if lean_root_opt.is_some() {
+            "✓ BAKED via live Lean 4 V3"
+        } else {
+            "◌ PROOFED via Rust V3 pre-filter"
+        };
         if cfg.is_json() {
             cfg.print_json(&serde_json::json!({
                 "ok": false,
@@ -208,7 +232,7 @@ pub fn cmd_mutate_source(
                 "baseline_verdict": base_verdict,
                 "baseline_codes": base_codes,
                 "error": format!(
-                    "baseline `{}` did not bake to ✓ BAKED via V3 (got {:?}: {})",
+                    "baseline `{}` did not pass V3 baseline (expected {req_label}, got {:?}: {})",
                     path_label, base_verdict, base_detail
                 ),
                 "elapsed_ms": elapsed_ms,
@@ -216,7 +240,7 @@ pub fn cmd_mutate_source(
         } else {
             let lines = vec![
                 format!("Source    {}", cfg.bold(&path_label)),
-                format!("Baseline  {} (required: ✓ BAKED via V3)", base_verdict.label()),
+                format!("Baseline  {} (required: {req_label})", base_verdict.label()),
                 format!("Reason    {base_detail}"),
             ];
             print!(
@@ -262,10 +286,11 @@ pub fn cmd_mutate_source(
 
     let mut rows: Vec<MutantResultRow> = Vec::with_capacity(candidates.len());
     for cand in candidates {
-        let (verdict, codes, detail) =
+        let (verdict, mut_v3_cert, codes, detail) =
             evaluate_source_bake_verdict(&cand.mutated_source, &path_label, stem, lean_root_opt);
         // R4-PRV-09: Exclude Stage-1 parse/type `Raw` errors from semantic kill count.
-        let killed = !matches!(verdict, OvenVerdict::Baked | OvenVerdict::Raw);
+        let killed = !matches!(verdict, OvenVerdict::Baked | OvenVerdict::Raw)
+            && !(mut_v3_cert && verdict == OvenVerdict::Proofed);
         let observed_code = codes.first().cloned().unwrap_or_else(|| "NONE".to_string());
         rows.push(MutantResultRow {
             id: cand.id.to_string(),

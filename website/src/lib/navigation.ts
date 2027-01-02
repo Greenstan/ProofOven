@@ -75,6 +75,9 @@ export const SIDEBAR_GROUPS: SidebarGroup[] = [
     track: 'reference',
     items: [
       { title: 'Architecture Overview', route: '/reference/architecture' },
+      { title: 'Scope & Guarantees', route: '/reference/scope-and-guarantees' },
+      { title: 'Verdicts & Output Format', route: '/reference/verdicts-and-output' },
+      { title: 'Engines & Trust Levels', route: '/reference/engines-and-trust' },
       { title: 'Diagnostics Reference', route: '/reference/diagnostics', badge: 'Table' },
       { title: 'Alternatives & Landscape', route: '/reference/alternatives' },
       { title: 'Case Study: PSI-CA Audit', route: '/reference/case-study-psi-ca' },

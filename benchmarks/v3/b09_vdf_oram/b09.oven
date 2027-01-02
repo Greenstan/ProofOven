@@ -1,0 +1,36 @@
+// Benchmark v2 B9: Exotic Timed & Oblivious — Wesolowski VDF + RSW TLP + Stefanov Path ORAM
+// Sweep parameter: const DELAY_T in [64, 256, 1024, 4096] sequential squarings
+
+import std.adv.{VDF, TLP, PathORAM}
+import std.math.is_prime
+
+const DELAY_T = 64
+
+// 1) Wesolowski Verifiable Delay Function (DELAY_T sequential squarings mod 128-bit RSA N)
+p = 10000000000000000051
+q = 10000000000000000099
+(N_rsa, phi_N) = TLP.setup(p, q)
+g = 7
+
+(y, pi) = VDF.eval(g, DELAY_T, N_rsa)
+assert(VDF.verify(g, y, pi, DELAY_T, N_rsa))
+assert(is_prime(VDF.challenge_prime(g, y, DELAY_T)))
+assert(not VDF.verify(g, y, (pi + 1) % N_rsa, DELAY_T, N_rsa))
+
+// 2) Rivest-Shamir-Wagner (1996) Time-Lock Puzzle
+payload = "b09:sealed-auction-bid"
+(a, c_enc) = TLP.lock(payload, DELAY_T, N_rsa)
+assert(TLP.unlock(a, c_enc, DELAY_T, N_rsa) == payload)
+assert(TLP.trapdoor_unlock(a, c_enc, DELAY_T, N_rsa, phi_N) == payload)
+
+// 3) Stefanov Path ORAM (64 accesses = 32 writes + 32 reads on 32-block tree, Z=4)
+st = PathORAM.init(32, 4)
+for i in 0..32:
+  (st, wr_val, path, stash_sz) = PathORAM.access(st, "write", i, i * 100 + 7)
+  assert(wr_val == i * 100 + 7)
+  assert(stash_sz < 32)
+
+for i in 0..32:
+  (st, rd_val, path, stash_sz) = PathORAM.access(st, "read", i, 0)
+  assert(rd_val == i * 100 + 7)
+  assert(stash_sz < 32)

@@ -209,8 +209,13 @@ pub(super) fn render_bake_card(ctx: BakeCardCtx<'_>) -> i32 {
 
     let mut sections = vec![header, fine_print];
 
-    if v3_semantic_certified && final_verdict == OvenVerdict::Baked {
-        let mut v3_sec = vec![cfg.emerald("Semantic Certificate Verdict (CoreV3 · Spec 15 §3.4)")];
+    if v3_semantic_certified && matches!(final_verdict, OvenVerdict::Baked | OvenVerdict::Proofed) {
+        let heading = if final_verdict == OvenVerdict::Baked {
+            "Semantic Certificate Verdict (CoreV3 · Spec 15 §3.4)"
+        } else {
+            "Semantic Certificate Pre-Filter (CoreV3 · Rust mirror; Lean 4 not invoked)"
+        };
+        let mut v3_sec = vec![cfg.emerald(heading)];
         for item in v3_outcomes {
             if let Some(ref cert) = item.outcome.certificate {
                 let est = prover_report

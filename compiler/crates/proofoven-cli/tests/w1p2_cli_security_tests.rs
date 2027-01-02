@@ -1181,16 +1181,18 @@ assumption IND_CPA(K):
         String::from_utf8_lossy(&o3.stdout)
     );
 
-    // Positive control: canonical HybridPKE fixture still bakes cleanly.
+    // Positive control: canonical HybridPKE fixture passes the Rust V3 pre-filter (`Proofed` without live Lean 4).
     let f_ok = write_file(&dir, "rt2_1_1_pos.oven", &honest_hybrid);
     let o_ok = run_oven(&["bake", f_ok.to_str().unwrap(), "--no-lean", "--format", "json"]);
     assert_eq!(
         o_ok.status.code(),
         Some(0),
-        "RT2-1-1 positive control must bake cleanly:\n{}",
+        "RT2-1-1 positive control must pass Rust V3 pre-filter:\n{}",
         String::from_utf8_lossy(&o_ok.stdout)
     );
-    assert_eq!(parse_json(&o_ok)["verdict"], "Baked");
+    let j_ok = parse_json(&o_ok);
+    assert_eq!(j_ok["verdict"], "Proofed");
+    assert_eq!(j_ok["v3_semantic_certified"], true);
 }
 
 #[test]
@@ -1259,7 +1261,9 @@ fn gw1_r2_rt2_1_2_instance_id_provenance_blocks_two_coin_rkem() {
         "RT2-1-2 positive control with matched `b1` must bake cleanly:\n{}",
         String::from_utf8_lossy(&o_ok.stdout)
     );
-    assert_eq!(parse_json(&o_ok)["verdict"], "Baked");
+    let j_ok = parse_json(&o_ok);
+    assert_eq!(j_ok["verdict"], "Proofed");
+    assert_eq!(j_ok["v3_semantic_certified"], true);
 }
 
 #[test]
@@ -1321,7 +1325,9 @@ fn gw1_r2_rt2_1_3_call_site_ids_block_mismatched_keygen_and_two_encaps() {
         "RT2-1-3 positive control with matched `(pk1, sk1)` must bake cleanly:\n{}",
         String::from_utf8_lossy(&o_ok.stdout)
     );
-    assert_eq!(parse_json(&o_ok)["verdict"], "Baked");
+    let j_ok = parse_json(&o_ok);
+    assert_eq!(j_ok["verdict"], "Proofed");
+    assert_eq!(j_ok["v3_semantic_certified"], true);
 }
 
 #[test]
@@ -1385,16 +1391,18 @@ fn gw1_r2_rt2_1_4_mac_reduction_requires_true_euf_cma_oracle_simulation() {
         String::from_utf8_lossy(&o3.stdout)
     );
 
-    // Positive control: canonical PRF-MAC fixture still bakes cleanly as `Baked`.
+    // Positive control: canonical PRF-MAC fixture passes the Rust V3 pre-filter (`Proofed` without live Lean 4).
     let f_ok = write_file(&dir, "rt2_1_4_pos.oven", &honest_mac);
     let o_ok = run_oven(&["bake", f_ok.to_str().unwrap(), "--no-lean", "--format", "json"]);
     assert_eq!(
         o_ok.status.code(),
         Some(0),
-        "RT2-1-4 positive control must bake cleanly:\n{}",
+        "RT2-1-4 positive control must pass Rust V3 pre-filter:\n{}",
         String::from_utf8_lossy(&o_ok.stdout)
     );
-    assert_eq!(parse_json(&o_ok)["verdict"], "Baked");
+    let j_ok = parse_json(&o_ok);
+    assert_eq!(j_ok["verdict"], "Proofed");
+    assert_eq!(j_ok["v3_semantic_certified"], true);
 }
 
 #[test]

@@ -92,7 +92,7 @@ pub(super) fn probe_linear_vector_1arg(
         }
         let a = (c[1] + 26 - c[0]) % 26;
         let b = c[0] % 26;
-        if a == 1 || ((a as u16 * 0 + b as u16) % 26 != c[0] as u16) {
+        if a == 1 || c[0] >= 26 {
             return Ok(None); // additive shift handled by BRK-19
         }
         // Widen to u16 to avoid u8 overflow for affine multipliers a >= 11 (`R4-CA-09`).

@@ -435,6 +435,7 @@ pub(super) fn eval_call(
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
     suffix_index: &BTreeMap<String, Option<String>>,
+    enum_variants: &BTreeSet<String>,
 ) -> FlowVal {
     let arg_vals: Vec<FlowVal> = args
         .iter()
@@ -447,6 +448,7 @@ pub(super) fn eval_call(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             )
         })
         .collect();
@@ -748,6 +750,7 @@ pub(super) fn eval_call(
                 scope,
                 summaries,
                 suffix_index,
+                enum_variants,
             );
             out.random |= rv.random;
             out.params.extend(rv.params.iter().copied());

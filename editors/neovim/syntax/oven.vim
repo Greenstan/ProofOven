@@ -12,7 +12,7 @@ syn sync fromstart
 
 " ---- plain keywords ------------------------------------------------------------------------------
 syn keyword ovenDecl level module secparam const type field struct enum algebra sbox impl stub oracle assumption functionality protocol zk_tx contract game simulator scenario detector attack_model test property bench lemma theorem sketch
-syn keyword ovenKeyword fn let mut if then else match for while loop break continue in return verify abort send recv round phase party parties on case using with replace step state leakage input inputs output leak deliver require realizes oracles channels public private bound check_bound by loss declassify erase discard apply ctrl adjoint measure measure_proj where decreases expected_iters expect attack print log assert yield time bigo plot proof cohort on_heal law properties view forbid min_bits synthesize realizing network forward inject when vary size into as max threshold
+syn keyword ovenKeyword fn if then else match for while loop break continue in return verify abort send recv let mut round phase party parties on case using with replace step state leakage input inputs output leak deliver require realizes oracles channels public private bound check_bound by loss declassify erase discard apply ctrl adjoint measure measure_proj where decreases expected_iters expect attack print log assert yield time bigo plot proof cohort on_heal law properties view forbid min_bits synthesize realizing network forward inject when vary size into as max threshold
 syn keyword ovenOperatorWord and or not inter union tensor after clmul forall exists
 syn keyword ovenBool true false empty_set
 syn keyword ovenBuiltin chunks flatten reshape rotl rotr map2d map_deep transpose det
@@ -93,7 +93,7 @@ syn region ovenReductionDecl keepend matchgroup=ovenDecl start=/\<reduction\>\ze
 
 " ---- `scheme MyShift(n: Nat = 26) is SymEnc + MAC:` -----------------------------------------------------
 syn match ovenTypeDeclName /\%(\<scheme\s\+\)\@<=\h\w*/ contained
-syn match ovenType /\<\(SymEnc\|PKE\|KEM\|Sig\|MAC\|Hash\|Codec\|BlockCipher\)\>/ contained
+syn match ovenType /\<\(SymEnc\|PKE\|KEM\|Sig\|MAC\|Hash\|Codec\|BlockCipher\|Commitment\)\>/ contained
 syn region ovenSchemeIs matchgroup=ovenKeyword start=/\<is\>/ end=/$\|\ze\/\/\|\ze:\|\ze{/ oneline contained contains=ovenType
 syn region ovenSchemeDecl matchgroup=ovenDecl start=/\<scheme\>\ze\s\+\h/ end=/$\|\ze\/\/\|\ze:\|\ze{/ oneline contains=ovenTypeDeclName,ovenParen,ovenSchemeIs
 

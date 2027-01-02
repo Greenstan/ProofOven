@@ -182,11 +182,11 @@ import std.crypto.{AES128, AES_GCM, ChaCha20, ChaCha20_Poly1305, AES_CMAC, AES_C
 import std.pk.{RSA_OAEP, RSA_PSS}
 import std.sym.OTP
 import std.pq.{LWE, MLWE, MSIS, SIS, NTRU}
-import std.mpc.{OT, PSI, PSI_CA, PSI_SUM, NSL, TLS13} // Thin facades over std.proto templates
+// Thin facades over std.proto templates: import std.mpc.{OT, PSI, PSI_CA, PSI_SUM, NSL, TLS13}
 import std.adv.{TraitorTracing, BroadcastEnc, IPFE, ABE, PuncturedPRF, iO, VDF, TLP, FROST, AdaptorSig, PathORAM}
 import std.proto.{PSI, PSI_CA, PSI_SUM, OT, NSL, TLS13} // Self-hosted Layer-1 L3 protocol templates
 import std.io // Test/script harnesses ONLY (E_PROOF_IMPURE_IO in proofs)
-import std.assump.{DDH, DLOG, IND_CPA, ZK, KS, LWE, MLWE, SIS, iO}
-import std.classical.{Caesar, Vigenere, Affine, Substitution, Hill, OTP, RailFence} // Emits W_BROKEN_PRIMITIVE in protocols
+import std.assump.{DDH, DLOG, IND_CPA, ZK, KS} // Also exports LWE, MLWE, SIS, iO
+import std.classical.{Caesar, Vigenere, Affine, Substitution, Hill, RailFence} // Also exports OTP; emits W_BROKEN_PRIMITIVE in protocols
 import std.legacy.{DES, DoubleDES, TripleDES, CBC_MAC, RC4, MD5, SHA1, CRC32, AES_ECB, AES_CBC_NoMAC, TextbookRSA} // Emits W_BROKEN_PRIMITIVE / W_LEGACY_PRIMITIVE
 ```

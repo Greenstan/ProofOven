@@ -1,0 +1,22 @@
+theory UnauthDH_MitM
+begin
+builtins: diffie-hellman, hashing
+
+rule Alice_1:
+  [ Fr(~a) ]
+  -->
+  [ St_A($A, ~a), Out('g'^~a) ]
+
+rule Bob_1:
+  [ In(ga), Fr(~b) ]
+  --[ BobKey(h(ga^~b)) ]->
+  [ Out('g'^~b) ]
+
+rule Alice_2:
+  [ St_A($A, a), In(gb) ]
+  --[ AliceKey(h(gb^a)) ]->
+  []
+
+lemma alice_key_secret:
+  "All k #i. AliceKey(k) @ i ==> not (Ex #j. K(k) @ j)"
+end

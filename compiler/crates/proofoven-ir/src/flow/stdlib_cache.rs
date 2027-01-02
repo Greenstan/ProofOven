@@ -1,7 +1,7 @@
 use super::fixpoint::solve_fixpoint;
 use super::types::{CallableRole, FunctionFlowSummary};
 use proofoven_syntax::{Attr, Expr, SourceFile, Spanned, Stmt, TopDecl};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 const EMBEDDED_STDLIB_SOURCES: &[&str] = &[
@@ -138,8 +138,33 @@ pub(super) fn embedded_stdlib_summaries() -> &'static BTreeMap<String, FunctionF
             collect_decl_defs(&embedded.items, &[], true, &mut by_name);
         }
         let defs: Vec<CallableDef<'_>> = by_name.into_values().collect();
-        solve_fixpoint(&defs, &BTreeMap::new())
+        let mut enum_variants = BTreeSet::new();
+        for embedded in embedded_stdlib_asts() {
+            collect_enum_variants(&embedded.items, &mut enum_variants);
+        }
+        solve_fixpoint(&defs, &BTreeMap::new(), &enum_variants)
     })
+}
+
+pub(super) fn collect_enum_variants(items: &[Spanned<TopDecl>], out: &mut BTreeSet<String>) {
+    for item in items {
+        match &item.node {
+            TopDecl::Enum { variants, .. } => {
+                for (vname, _) in variants {
+                    out.insert(vname.clone());
+                }
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Algebra { body, .. } => {
+                collect_enum_variants(body, out);
+            }
+            TopDecl::Impl { body, .. } => {
+                collect_enum_variants(body, out);
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn collect_decl_defs<'a>(
