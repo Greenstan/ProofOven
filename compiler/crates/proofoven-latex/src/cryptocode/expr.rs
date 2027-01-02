@@ -37,10 +37,22 @@ pub fn render_type(ty: &TypeExpr) -> String {
         TypeExpr::Bits(Some(e)) => format!(r"\{{0,1\}}^{{{}}}", render_expr(&e.node)),
         TypeExpr::Bits(None) => r"\{0,1\}^*".to_string(),
         TypeExpr::Word(e) => format!(r"\mathsf{{Word}}_{{{}}}", render_expr(&e.node)),
-        TypeExpr::Array { elem, len } => match len {
-            Some(l) => format!("{}^{{{}}}", render_type(elem), render_expr(&l.node)),
-            None => format!("{}^*", render_type(elem)),
-        },
+        TypeExpr::Array { elem, len } => {
+            let mut dims = vec![len.as_deref()];
+            let mut cur = elem.as_ref();
+            while let TypeExpr::Array { elem: inner, len: inner_len } = cur {
+                dims.push(inner_len.as_deref());
+                cur = inner.as_ref();
+            }
+            let mut out = render_type(cur);
+            for d in dims {
+                match d {
+                    Some(l) => out = format!("{out}^{{{}}}", render_expr(&l.node)),
+                    None => out = format!("{out}^*"),
+                }
+            }
+            out
+        }
         TypeExpr::Tuple(elems) => format!(
             "({})",
             elems.iter().map(render_type).collect::<Vec<_>>().join(r" \times ")

@@ -147,8 +147,22 @@ impl fmt::Display for CanonType {
             CanonType::Word(None) => f.write_str("Word"),
             CanonType::ZMod(m) => write!(f, "Z_{m}"),
             CanonType::Field(m) => write!(f, "F_{m}"),
-            CanonType::Array(elem, Some(len)) => write!(f, "{elem}[{len}]"),
-            CanonType::Array(elem, None) => write!(f, "{elem}[*]"),
+            CanonType::Array(elem, len) => {
+                let mut dims = vec![*len];
+                let mut cur: &CanonType = elem.as_ref();
+                while let CanonType::Array(inner, inner_len) = cur {
+                    dims.push(*inner_len);
+                    cur = inner.as_ref();
+                }
+                write!(f, "{cur}")?;
+                for d in dims {
+                    match d {
+                        Some(n) => write!(f, "[{n}]")?,
+                        None => f.write_str("[*]")?,
+                    }
+                }
+                Ok(())
+            }
             CanonType::Set(elem) => write!(f, "Set<{elem}>"),
             CanonType::Map(k, v) => write!(f, "Map<{k}, {v}>"),
             CanonType::Tuple(xs) => {

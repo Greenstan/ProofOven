@@ -3,10 +3,24 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_temp_tag() -> String {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{pid}_{ts}_{seq}")
+}
 
 #[derive(Debug, Deserialize)]
 struct OvenRunRequest {
@@ -60,12 +74,14 @@ fn materialize_target_file(
     source: Option<&str>,
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
     if let Some(src) = source {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let tmp = env::temp_dir().join(format!("proofoven_studio_{ts}.oven"));
-        fs::write(&tmp, src).map_err(|e| format!("failed to write temp .oven file: {e}"))?;
+        let tmp = env::temp_dir().join(format!("proofoven_studio_{}.oven", unique_temp_tag()));
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("failed to create temp .oven file: {e}"))?;
+        f.write_all(src.as_bytes())
+            .map_err(|e| format!("failed to write temp .oven file: {e}"))?;
         return Ok((tmp.clone(), Some(tmp)));
     }
     let path = file_path
@@ -198,11 +214,7 @@ fn oven_estimate(
 #[tauri::command]
 fn oven_cook_latex(file_path: Option<String>, source: Option<String>) -> Result<Value, String> {
     let (target, tmp) = materialize_target_file(file_path.as_deref(), source.as_deref())?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let out_dir = env::temp_dir().join(format!("proofoven_studio_latex_{ts}"));
+    let out_dir = env::temp_dir().join(format!("proofoven_studio_latex_{}", unique_temp_tag()));
     let args = vec![
         "cook".to_string(),
         target.to_string_lossy().into_owned(),

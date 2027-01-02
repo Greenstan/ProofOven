@@ -79,7 +79,7 @@ pub(super) fn uniform_z26_shift(pt: &[u8], ct: &[u8]) -> Option<u8> {
 
 pub(super) fn value_to_byte_vec(v: &Value) -> Option<Vec<u8>> {
     match v {
-        Value::Bytes(bs) => Some(bs.clone()),
+        Value::Bytes(bs) | Value::Bits { bytes: bs, .. } => Some(bs.clone()),
         Value::List(xs) => {
             let mut out = Vec::with_capacity(xs.len());
             for x in xs {
@@ -101,7 +101,7 @@ pub(super) fn value_to_u64(v: &Value) -> Option<u64> {
         Value::Byte(b) => Some(*b as u64),
         Value::GfElem { val, .. } => Some(*val),
         Value::BigInt(b) => b.to_u64(),
-        Value::Bytes(bs) if !bs.is_empty() && bs.len() <= 8 => {
+        Value::Bytes(bs) | Value::Bits { bytes: bs, .. } if !bs.is_empty() && bs.len() <= 8 => {
             let mut buf = [0u8; 8];
             let offset = 8 - bs.len();
             buf[offset..].copy_from_slice(bs);

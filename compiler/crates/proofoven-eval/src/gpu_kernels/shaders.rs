@@ -80,7 +80,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 /// Alias for `NTT_STAGE_MOD3329_WGSL` (radix-2 Cooley-Tukey NTT butterfly kernel mod 3329).
 pub const NTT_BUTTERFLY_MOD3329_WGSL: &str = NTT_STAGE_MOD3329_WGSL;
 
-/// WGSL compute shader for parallel BLAKE3 parent-node compression over pairs of 32-byte hashes.
+/// WGSL compute shader for domain-separated BLAKE3 Merkle parent hashing over pairs of 32-byte hashes.
+/// Matches CPU `merkle_root_blake3`: `blake3(0x01 || left || right)` (65-byte single-chunk message,
+/// block 0 = 64 bytes with `FLAG_CHUNK_START`, block 1 = 1 byte with `FLAG_CHUNK_END | FLAG_ROOT`).
+/// Note: currently unused by `wgpu_backend`, kept aligned with the CPU reference kernel.
 pub const MERKLE_PAIR_HASH_WGSL: &str = r#"
 const IV0: u32 = 0x6A09E667u;
 const IV1: u32 = 0xBB67AE85u;
@@ -90,7 +93,9 @@ const IV4: u32 = 0x510E527Fu;
 const IV5: u32 = 0x9B05688Cu;
 const IV6: u32 = 0x1F83D9ABu;
 const IV7: u32 = 0x5BE0CD19u;
-const FLAG_PARENT: u32 = 4u;
+const FLAG_CHUNK_START: u32 = 1u;
+const FLAG_CHUNK_END: u32 = 2u;
+const FLAG_ROOT: u32 = 8u;
 
 @group(0) @binding(0) var<storage, read> child_pairs: array<u32>;
 @group(0) @binding(1) var<storage, read_write> parents: array<u32>;
@@ -150,25 +155,18 @@ fn blake3_permute(m: array<u32, 16>) -> array<u32, 16> {
     return out;
 }
 
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let pair_idx = gid.x;
-    let num_pairs = arrayLength(&parents) / 8u;
-    if (pair_idx >= num_pairs) {
-        return;
-    }
-
-    var m: array<u32, 16>;
-    let in_base = pair_idx * 16u;
-    for (var i: u32 = 0u; i < 16u; i = i + 1u) {
-        m[i] = child_pairs[in_base + i];
-    }
-
+fn blake3_compress(
+    cv: array<u32, 8>,
+    m_in: array<u32, 16>,
+    block_len: u32,
+    flags: u32,
+) -> array<u32, 8> {
+    var m = m_in;
     var s: array<u32, 16> = array<u32, 16>(
+        cv[0], cv[1], cv[2], cv[3],
+        cv[4], cv[5], cv[6], cv[7],
         IV0, IV1, IV2, IV3,
-        IV4, IV5, IV6, IV7,
-        IV0, IV1, IV2, IV3,
-        0u, 0u, 64u, FLAG_PARENT,
+        0u, 0u, block_len, flags,
     );
 
     blake3_round(&s, m);
@@ -185,9 +183,43 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     m = blake3_permute(m);
     blake3_round(&s, m);
 
+    var out: array<u32, 8>;
+    for (var i: u32 = 0u; i < 8u; i = i + 1u) {
+        out[i] = s[i] ^ s[i + 8u];
+    }
+    return out;
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let pair_idx = gid.x;
+    let num_pairs = arrayLength(&parents) / 8u;
+    if (pair_idx >= num_pairs) {
+        return;
+    }
+
+    let in_base = pair_idx * 16u;
+    // Block 0: 0x01 || left[0..32] || right[0..31] (64 bytes, little-endian u32 packed).
+    var m0: array<u32, 16>;
+    m0[0] = 0x01u | (child_pairs[in_base + 0u] << 8u);
+    for (var i: u32 = 1u; i < 16u; i = i + 1u) {
+        m0[i] = (child_pairs[in_base + i - 1u] >> 24u) | (child_pairs[in_base + i] << 8u);
+    }
+
+    let iv = array<u32, 8>(IV0, IV1, IV2, IV3, IV4, IV5, IV6, IV7);
+    let cv = blake3_compress(iv, m0, 64u, FLAG_CHUNK_START);
+
+    // Block 1: right[31] zero-padded to 64 bytes.
+    var m1: array<u32, 16>;
+    m1[0] = child_pairs[in_base + 15u] >> 24u;
+    for (var i: u32 = 1u; i < 16u; i = i + 1u) {
+        m1[i] = 0u;
+    }
+
+    let root = blake3_compress(cv, m1, 1u, FLAG_CHUNK_END | FLAG_ROOT);
     let out_base = pair_idx * 8u;
     for (var i: u32 = 0u; i < 8u; i = i + 1u) {
-        parents[out_base + i] = s[i] ^ s[i + 8u];
+        parents[out_base + i] = root[i];
     }
 }
 "#;

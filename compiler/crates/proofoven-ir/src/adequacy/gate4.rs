@@ -20,10 +20,16 @@ pub(super) fn gate4_isolation_and_assumptions(
 ) {
     // 4a. Simulator isolation violation (tracks aliases, containers, bracket indexing, all fields)
     for decl in decls {
-        if let TopDecl::Simulator { name, body, .. } = &decl.node {
-            let mut honest_aliases = BTreeSet::new();
-            honest_aliases.insert("honest".to_string());
-            check_sim_isolation_stmts(name, body, &mut honest_aliases, diags);
+        match &decl.node {
+            TopDecl::Simulator { name, body, .. } => {
+                let mut honest_aliases = BTreeSet::new();
+                honest_aliases.insert("honest".to_string());
+                check_sim_isolation_stmts(name, body, &mut honest_aliases, diags);
+            }
+            TopDecl::Theorem { name, proof, .. } | TopDecl::Lemma { name, proof, .. } => {
+                check_sim_isolation_proof_cases(name, proof, diags);
+            }
+            _ => {}
         }
     }
 
@@ -103,10 +109,41 @@ pub(super) fn gate4_isolation_and_assumptions(
     }
 }
 
+fn is_honest_ident(id: &str, aliases: &BTreeSet<String>) -> bool {
+    id == "honest" || id == "honest_input" || aliases.contains(id)
+}
+
+fn check_sim_isolation_proof_cases(
+    owner_name: &str,
+    items: &[Spanned<ProofItem>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for item in items {
+        if let ProofItem::Case { using, body, .. } = &item.node {
+            if let Some(sim_expr) = using {
+                let sim_name = format_expr(&sim_expr.node);
+                let mut aliases = BTreeSet::new();
+                aliases.insert("honest".to_string());
+                let mut stmts = Vec::new();
+                for sub in body {
+                    if let ProofItem::Stmt(st) = &sub.node {
+                        stmts.push(Spanned::new(st.clone(), sub.span));
+                    }
+                }
+                if !stmts.is_empty() {
+                    let label = format!("{owner_name}::{sim_name}");
+                    check_sim_isolation_stmts(&label, &stmts, &mut aliases, diags);
+                }
+            }
+            check_sim_isolation_proof_cases(owner_name, body, diags);
+        }
+    }
+}
+
 fn expr_reaches_honest(expr: &Expr, aliases: &BTreeSet<String>) -> bool {
     let mut ids = BTreeSet::new();
     collect_expr_idents(expr, &mut ids);
-    ids.iter().any(|id| aliases.contains(id))
+    ids.iter().any(|id| is_honest_ident(id, aliases))
 }
 
 fn emit_sim_isolation(
@@ -139,7 +176,7 @@ fn check_sim_isolation_stmts(
         match &s.node {
             Stmt::Assign { pattern, value, .. } => {
                 let is_pure_alias =
-                    matches!(value.node, Expr::Ident(ref id) if aliases.contains(id))
+                    matches!(&value.node, Expr::Ident(id) if id == "honest" || aliases.contains(id))
                         || matches!(
                             &value.node,
                             Expr::List(_) | Expr::Tuple(_) | Expr::Map(_) | Expr::Set(_)
@@ -297,7 +334,7 @@ fn check_sim_isolation_expr_inner(
             check_sim_isolation_expr(sim_name, &index.node, index.span, aliases, diags);
         }
         Expr::Ident(id) => {
-            if !allow_container_alias && aliases.contains(id) {
+            if !allow_container_alias && is_honest_ident(id, aliases) {
                 emit_sim_isolation(sim_name, id, span, diags);
             }
         }

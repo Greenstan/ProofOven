@@ -1,14 +1,16 @@
-use crate::common::{dedup_diagnostics, emit_io_error};
+use crate::common::{apply_discovered_io_sandbox, dedup_diagnostics, emit_io_error};
 use crate::render::{make_table, render_card, OutputFormat, RenderConfig};
+use crate::sarif::build_sarif;
 use comfy_table::{Cell, Color};
 use proofoven_cryptanalysis::run_l1_falsifier;
 use proofoven_eval::{roast_file, run_tests, EvalOptions};
 use proofoven_ir::{
-    check_adequacy, lower_and_check, scan_legacy_primitives, OvenVerdict, PrimitiveStatus, Severity,
+    check_adequacy, lower_and_check, scan_legacy_primitives, DiagnosticEnvelope, OvenVerdict,
+    PrimitiveStatus, Severity,
 };
 use proofoven_latex::{check_drift, export_latex, LatexStyle};
 use proofoven_prover::{estimate_ir, prove_ir, ProverConfig};
-use proofoven_syntax::Level;
+use proofoven_syntax::{Level, Span, TopDecl};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -176,8 +178,9 @@ fn extract_ex_number_from_str(s: &str) -> Option<u8> {
 }
 
 fn match_file_to_ex(path: &Path, source_head: &str) -> Option<u8> {
-    let path_str = path.to_string_lossy();
-    if let Some(n) = extract_ex_number_from_str(&path_str) {
+    // R4-UI-07: match strictly on file name (never parent directory path components).
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if let Some(n) = extract_ex_number_from_str(file_name) {
         return Some(n);
     }
     if let Some(n) = extract_ex_number_from_str(source_head) {
@@ -211,8 +214,11 @@ fn is_mutant_caught(mutant_path: &Path) -> bool {
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return true;
     }
+    let helper_spans = crate::exotic_reach::reachable_helper_spans_from_protocols(&ast);
     let legacy_broken = scan_legacy_primitives(&ast).into_iter().any(|f| {
-        (f.in_protocol.is_some() || f.is_import)
+        (f.in_protocol.is_some()
+            || f.is_import
+            || crate::exotic_reach::span_within_any(f.span, &helper_spans))
             && matches!(f.primitive.status, PrimitiveStatus::Broken)
     });
     if legacy_broken {
@@ -240,7 +246,10 @@ fn is_mutant_caught(mutant_path: &Path) -> bool {
     ) {
         return true;
     }
-    if let Ok(tests) = run_tests(&ast, EvalOptions::default())
+    let mut eval_opts = EvalOptions::default();
+    apply_discovered_io_sandbox(&mut eval_opts, Some(mutant_path));
+    eval_opts.allow_io = false;
+    if let Ok(tests) = run_tests(&ast, eval_opts)
         && tests.iter().any(|t| !t.passed)
     {
         return true;
@@ -317,6 +326,37 @@ pub fn evaluate_protocol_file(
         }
     };
 
+    // R4-UI-02: reject 0-byte, empty, comment-only, or level-only files immediately.
+    let has_substance = ast
+        .items
+        .iter()
+        .any(|d| !matches!(d.node, TopDecl::Level(_)));
+    if src.trim().is_empty() || !has_substance {
+        notes.push("file is empty or contains no declarations".to_string());
+        return ExoticProtocolScore {
+            id: id.to_string(),
+            name: name.to_string(),
+            domain: domain.to_string(),
+            target_score,
+            present: true,
+            file: Some(path.display().to_string()),
+            mutant_file: mutant_path.map(|p| p.display().to_string()),
+            mutant_caught: None,
+            axes: AxisScores {
+                expressiveness: 0,
+                execution: 0,
+                audit: 0,
+                proof: 0,
+                latex: 0,
+            },
+            total_score: 0,
+            max_score: 20,
+            passed: false,
+            status: "empty".to_string(),
+            notes,
+        };
+    }
+
     let compiled = lower_and_check(ast.clone());
     let check_errors = compiled
         .diagnostics
@@ -339,10 +379,8 @@ pub fn evaluate_protocol_file(
 
     // Axis 2: Executable Correctness (0-4)
     let mut eval_opts = EvalOptions::default();
-    eval_opts.base_dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.display().to_string());
+    apply_discovered_io_sandbox(&mut eval_opts, Some(path));
+    eval_opts.allow_io = false;
     let roast_res = roast_file(&ast, eval_opts.clone());
     let tests_res = run_tests(&ast, eval_opts);
     let axis2 = match (&roast_res, &tests_res) {
@@ -363,7 +401,8 @@ pub fn evaluate_protocol_file(
             {
                 4
             } else {
-                3
+                notes.push("no tests executed and no runtime output/party views produced".to_string());
+                0
             }
         }
         (Ok(_), Err(e)) => {
@@ -394,27 +433,53 @@ pub fn evaluate_protocol_file(
         .iter()
         .filter(|d| d.severity == Severity::Warning)
         .count();
+    let helper_spans = crate::exotic_reach::reachable_helper_spans_from_protocols(&ast);
+    let broken_legacy: Vec<&'static str> = scan_legacy_primitives(&ast)
+        .into_iter()
+        .filter(|f| {
+            (f.in_protocol.is_some()
+                || f.is_import
+                || crate::exotic_reach::span_within_any(f.span, &helper_spans))
+                && matches!(f.primitive.status, PrimitiveStatus::Broken)
+        })
+        .map(|f| f.primitive.name)
+        .collect();
+    let has_broken_legacy = !broken_legacy.is_empty();
     let analysis = run_l1_falsifier(&compiled.ir);
-    let burnt_honest = !analysis.witnesses.is_empty()
+    let burnt_honest = analysis
+        .witnesses
+        .iter()
+        .any(|w| w.reexecuted_verified || w.diagnostic.verdict_impact == OvenVerdict::Burnt)
         || matches!(analysis.verdict, OvenVerdict::Burnt | OvenVerdict::Raw);
     let mutant_caught = mutant_path.map(is_mutant_caught);
 
-    let axis3 = if burnt_honest || adeq_errors > 0 {
+    let axis3 = if has_broken_legacy || burnt_honest || adeq_errors > 0 {
+        if has_broken_legacy {
+            notes.push(format!(
+                "broken legacy primitive(s): {}",
+                broken_legacy.join(", ")
+            ));
+        }
         if adeq_errors > 0 {
             notes.push(format!("adequacy: {adeq_errors} error(s)"));
         }
         if burnt_honest {
             notes.push(format!("falsifier: {} witness(es)", analysis.witnesses.len()));
         }
-        if adeq_errors > 0 && burnt_honest { 0 } else { 1 }
+        if has_broken_legacy || (adeq_errors > 0 && burnt_honest) {
+            0
+        } else {
+            1
+        }
     } else {
         match mutant_caught {
             Some(true) => 4,
             Some(false) => {
                 notes.push("paired broken mutant was NOT caught".to_string());
-                2
+                0
             }
             None => {
+                notes.push("no paired broken mutant found (static adequacy only)".to_string());
                 if adeq_warnings == 0 {
                     4
                 } else {
@@ -494,7 +559,14 @@ pub fn evaluate_protocol_file(
         latex: axis5,
     };
     let total_score = axes.total();
-    let passed = check_errors == 0 && !burnt_honest && adeq_errors == 0 && total_score >= 15;
+    let prover_failed = matches!(prover_report.verdict, OvenVerdict::Burnt | OvenVerdict::Raw);
+    let passed = check_errors == 0
+        && !burnt_honest
+        && !has_broken_legacy
+        && adeq_errors == 0
+        && !prover_failed
+        && mutant_caught != Some(false)
+        && total_score >= 15;
     let status = if passed {
         "PASS".to_string()
     } else if total_score >= 10 {
@@ -542,6 +614,7 @@ pub fn evaluate_exotic_directory(dir: &Path) -> ExoticScorecardReport {
 
     let mut main_by_ex: BTreeMap<u8, PathBuf> = BTreeMap::new();
     let mut mutant_by_ex: BTreeMap<u8, PathBuf> = BTreeMap::new();
+    let mut collisions: BTreeMap<u8, Vec<PathBuf>> = BTreeMap::new();
     let mut unmatched_files: Vec<PathBuf> = Vec::new();
 
     for path in all_files {
@@ -552,8 +625,10 @@ pub fn evaluate_exotic_directory(dir: &Path) -> ExoticScorecardReport {
         if let Some(ex_num) = match_file_to_ex(&path, &head) {
             if is_mutant_filename(&path) {
                 mutant_by_ex.entry(ex_num).or_insert(path);
+            } else if main_by_ex.contains_key(&ex_num) {
+                collisions.entry(ex_num).or_default().push(path);
             } else {
-                main_by_ex.entry(ex_num).or_insert(path);
+                main_by_ex.insert(ex_num, path);
             }
         } else if !is_mutant_filename(&path) {
             unmatched_files.push(path);
@@ -564,14 +639,24 @@ pub fn evaluate_exotic_directory(dir: &Path) -> ExoticScorecardReport {
     for spec in EXOTIC_MATRIX {
         if let Some(file_path) = main_by_ex.get(&spec.num) {
             let mutant = mutant_by_ex.get(&spec.num).map(PathBuf::as_path);
-            protocols.push(evaluate_protocol_file(
+            let mut score = evaluate_protocol_file(
                 spec.id,
                 spec.name,
                 spec.domain,
                 spec.target_score,
                 file_path,
                 mutant,
-            ));
+            );
+            if let Some(dups) = collisions.get(&spec.num) {
+                for dup in dups {
+                    score.notes.push(format!(
+                        "additional file also matched {}: {}",
+                        spec.id,
+                        dup.display()
+                    ));
+                }
+            }
+            protocols.push(score);
         } else {
             protocols.push(ExoticProtocolScore {
                 id: spec.id.to_string(),
@@ -600,8 +685,8 @@ pub fn evaluate_exotic_directory(dir: &Path) -> ExoticScorecardReport {
         }
     }
 
-    // If scanning a custom directory with non-EX `.oven` files and zero EX matches,
-    // also include those files so the scorecard remains useful on arbitrary directories.
+    // Include unmatched `.oven` files as CUSTOM-nn entries when scanning a non-matrix directory
+    // (never silently drop custom specs, and keep EX-01..EX-24 matrix directories strictly at 24).
     if main_by_ex.is_empty() && !unmatched_files.is_empty() {
         protocols.clear();
         for (idx, path) in unmatched_files.iter().enumerate() {
@@ -666,10 +751,40 @@ pub fn cmd_exotic_scorecard(dir_opt: Option<&Path>, cfg: &RenderConfig) -> i32 {
     };
 
     let report = evaluate_exotic_directory(&dir);
+    let all_present_passed = report.present_count > 0 && report.passed_count == report.present_count;
+    let exit_code = if all_present_passed { 0 } else { 1 };
+
+    if cfg.is_sarif() {
+        let mut diags = Vec::new();
+        if report.present_count == 0 {
+            diags.push(DiagnosticEnvelope::error(
+                "E_EXOTIC_EMPTY",
+                OvenVerdict::Raw,
+                Span::default(),
+                format!("no `.oven` files found in `{}`", report.scan_dir),
+            ));
+        } else {
+            for p in &report.protocols {
+                if p.present && !p.passed {
+                    diags.push(DiagnosticEnvelope::error(
+                        "E_EXOTIC_FAILED",
+                        OvenVerdict::Burnt,
+                        Span::default(),
+                        format!(
+                            "{} ({}) failed rubric ({}/20, status: {})",
+                            p.id, p.name, p.total_score, p.status
+                        ),
+                    ));
+                }
+            }
+        }
+        cfg.print_json(&build_sarif("exotic-scorecard", &report.scan_dir, "", &diags));
+        return exit_code;
+    }
 
     if cfg.is_json() {
         cfg.print_json(&report);
-        return 0;
+        return exit_code;
     }
 
     let mut table = make_table(
@@ -749,5 +864,5 @@ pub fn cmd_exotic_scorecard(dir_opt: Option<&Path>, cfg: &RenderConfig) -> i32 {
     if cfg.format != OutputFormat::Json {
         println!("{table}");
     }
-    0
+    exit_code
 }

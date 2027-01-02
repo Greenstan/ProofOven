@@ -389,7 +389,7 @@ reduction Red_IteratedLWE_Chain(ch) for CircSmallSecretLWE(n, q):
   s <-$ Chi_s
   e <-$ Chi_e
   b_lwe = ltlp_mod_q(ltlp_inner_prod_mod(a_td, s, q) + e, q)
-  body = ltlp_aead_seal(to_bytes_be(ch, 4), nonce, aad, msg)
+  body = ltlp_aead_seal(ch, nonce, aad, msg)
   cap = ltlp_aead_seal(to_bytes_be(b_lwe, 4), td_nonce, td_aad, ch)
   return (body, cap)
 

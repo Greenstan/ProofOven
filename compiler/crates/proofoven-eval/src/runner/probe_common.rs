@@ -12,6 +12,7 @@ use crate::value::Value;
 use num_bigint::BigInt;
 use proofoven_ir::schemes::{InferredRoles, SchemeInfo, SchemeKind, SchemeMethodInfo};
 use proofoven_ir::type_canon::CanonType;
+use rand::RngCore;
 use std::collections::BTreeMap;
 
 // ===========================================================================
@@ -143,7 +144,15 @@ pub(super) fn sample_distinct_value(
     session: &mut EvalSession,
 ) -> Option<Value> {
     for _ in 0..16 {
-        if let Ok(cand) = sample_canon_type(ty, session) {
+        let sampled = match (ty, original) {
+            (CanonType::Bytes, Value::Bytes(bs)) if !bs.is_empty() => {
+                let mut buf = vec![0u8; bs.len()];
+                session.rng.fill_bytes(&mut buf);
+                Ok(Value::Bytes(buf))
+            }
+            _ => sample_canon_type(ty, session),
+        };
+        if let Ok(cand) = sampled {
             if !stdlib::values_strict_equal(&cand, original) {
                 return Some(cand);
             }
@@ -255,7 +264,7 @@ pub(super) fn run_scheme_negative_probes(
 ) -> Result<(), (u64, String, Vec<(String, Value)>)> {
     match kind {
         SchemeKind::SymEnc | SchemeKind::BlockCipher => {
-            probe_symenc_negative(session, scheme, roles, has_delta, base_seed)
+            probe_symenc_negative(session, scheme, kind, roles, has_delta, base_seed)
         }
         SchemeKind::MAC => probe_mac_negative(session, scheme, roles, base_seed),
         SchemeKind::Sig => probe_sig_negative(session, scheme, roles, base_seed),

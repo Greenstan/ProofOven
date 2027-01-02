@@ -86,20 +86,28 @@ fn replace_body_sibling_refs(body: &str, renames: &[(&str, &str)]) -> String {
     while i < bytes.len() {
         let b = bytes[i];
         if in_line_comment {
-            out.push(b as char);
-            if b == b'\n' {
+            // R2-CMP-10: decode full UTF-8 chars instead of casting raw bytes to Latin-1.
+            let Some(ch) = body[i..].chars().next() else {
+                break;
+            };
+            out.push(ch);
+            if ch == '\n' {
                 in_line_comment = false;
             }
-            i += 1;
+            i += ch.len_utf8();
             continue;
         }
         if in_str {
             if b == b'\\' && i + 1 < bytes.len() {
-                out.push_str(&body[i..i + 2]);
-                i += 2;
+                let next_len = body[i + 1..].chars().next().map(char::len_utf8).unwrap_or(1);
+                let end = (i + 1 + next_len).min(body.len());
+                out.push_str(&body[i..end]);
+                i = end;
                 continue;
             }
-            let ch = body[i..].chars().next().unwrap();
+            let Some(ch) = body[i..].chars().next() else {
+                break;
+            };
             out.push(ch);
             if b == b'"' {
                 in_str = false;
@@ -137,7 +145,9 @@ fn replace_body_sibling_refs(body: &str, renames: &[(&str, &str)]) -> String {
             i = ident_end;
             continue;
         }
-        let ch = body[i..].chars().next().unwrap();
+        let Some(ch) = body[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -316,8 +326,11 @@ pub(super) fn collect_partner_group_actions(
             .map(|(m, &new_name)| (m.name, new_name))
             .collect();
 
-        let first_start = members.first().unwrap().eff_start;
-        let last_end = members.last().unwrap().eff_end;
+        let (Some(first_member), Some(last_member)) = (members.first(), members.last()) else {
+            continue;
+        };
+        let first_start = first_member.eff_start;
+        let last_end = last_member.eff_end;
         let base_indent = &members[0].base_indent;
 
         let mut new_text = format!("{base_indent}scheme {pascal_name}:");

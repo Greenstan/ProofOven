@@ -209,9 +209,10 @@ impl<'a> Parser<'a> {
             }
         };
 
-        // Postfix array/list suffixes: `Elem[*]`, `Byte[16]`, `T[]`
+        // Postfix array/list suffixes: `Elem[*]`, `Byte[16]`, `Byte[11][4][4]`, `T[]`
+        // Fold right-to-left so `Byte[11][4][4]` has outer length 11 and element `Byte[4][4]`.
         // Do not consume inline attribute brackets like `Byte [constant_time, ddt, lat]`.
-        let mut ty = base;
+        let mut dims: Vec<Option<Box<Spanned<Expr>>>> = Vec::new();
         while self.check(&TokenKind::LBracket)
             && !self.looks_like_type_attr_bracket()
             && !self.nesting_limit_hit
@@ -225,6 +226,10 @@ impl<'a> Parser<'a> {
                 Some(Box::new(self.parse_expr()))
             };
             self.expect(TokenKind::RBracket, "']'");
+            dims.push(len);
+        }
+        let mut ty = base;
+        for len in dims.into_iter().rev() {
             ty = TypeExpr::Array {
                 elem: Box::new(ty),
                 len,

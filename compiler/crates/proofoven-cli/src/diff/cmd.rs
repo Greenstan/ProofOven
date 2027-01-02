@@ -1,12 +1,30 @@
-use super::analysis::{collect_decls, compute_security_deltas};
+use super::analysis::{collect_decls, compute_body_diffs, compute_security_deltas};
 use super::types::{BigOShift, DeclEntry, ProtoDiff};
-use crate::common::{level_name, parse_and_lower_file, short_digest};
+use crate::common::{dedup_diagnostics, level_name, parse_and_lower_file, short_digest};
 use crate::render::{make_table, render_card, RenderConfig};
+use crate::sarif::build_sarif;
 use comfy_table::{Cell, Color};
-use proofoven_ir::analyze_bigo;
-use proofoven_prover::SecurityMetric;
+use proofoven_ir::{
+    analyze_bigo, check_adequacy, scan_legacy_primitives, DiagnosticEnvelope, OvenVerdict,
+    PrimitiveStatus, Severity,
+};
+use proofoven_prover::{prove_ir, ProverConfig, SecurityMetric};
+use proofoven_syntax::Span;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+fn verdict_severity_rank(v: OvenVerdict) -> u8 {
+    match v {
+        OvenVerdict::Baked => 0,
+        OvenVerdict::Proofed => 1,
+        OvenVerdict::NoClaims => 2,
+        OvenVerdict::ParBaked => 3,
+        OvenVerdict::BurntWeak => 4,
+        OvenVerdict::Underbaked => 5,
+        OvenVerdict::Burnt => 6,
+        OvenVerdict::Raw => 7,
+    }
+}
 
 pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
     let loaded1 = match parse_and_lower_file(v1_path, cfg) {
@@ -19,20 +37,107 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
     };
 
     let mut decls1 = BTreeSet::new();
+    let mut bodies1 = BTreeMap::new();
     let mut protos1 = BTreeMap::new();
-    collect_decls(&loaded1.ast.items, &mut decls1, &mut protos1);
+    let mut admits1 = BTreeMap::new();
+    collect_decls(
+        &loaded1.ast.items,
+        &mut decls1,
+        &mut bodies1,
+        &mut protos1,
+        &mut admits1,
+    );
 
     let mut decls2 = BTreeSet::new();
+    let mut bodies2 = BTreeMap::new();
     let mut protos2 = BTreeMap::new();
-    collect_decls(&loaded2.ast.items, &mut decls2, &mut protos2);
+    let mut admits2 = BTreeMap::new();
+    collect_decls(
+        &loaded2.ast.items,
+        &mut decls2,
+        &mut bodies2,
+        &mut protos2,
+        &mut admits2,
+    );
 
     let added: Vec<DeclEntry> = decls2.difference(&decls1).cloned().collect();
     let removed: Vec<DeclEntry> = decls1.difference(&decls2).cloned().collect();
     let retained: Vec<DeclEntry> = decls1.intersection(&decls2).cloned().collect();
+    let modified_decls = compute_body_diffs(&retained, &bodies1, &bodies2);
 
     let level_v1 = level_name(loaded1.ir.level);
     let level_v2 = level_name(loaded2.ir.level);
     let level_changed = loaded1.ir.level != loaded2.ir.level;
+
+    // Newly introduced `admit` hops in proofs
+    let mut admits_added = Vec::new();
+    for (thm, cnt2) in &admits2 {
+        let cnt1 = admits1.get(thm).copied().unwrap_or(0);
+        if *cnt2 > cnt1 {
+            admits_added.push(format!("{thm}: {cnt1} -> {cnt2} admit(s)"));
+        }
+    }
+
+    // Newly introduced broken legacy primitives / imports (e.g. std.legacy.MD5)
+    let legacy1: BTreeSet<String> = scan_legacy_primitives(&loaded1.ast)
+        .into_iter()
+        .filter(|f| matches!(f.primitive.status, PrimitiveStatus::Broken))
+        .map(|f| f.primitive.name.to_string())
+        .collect();
+    let legacy2: BTreeSet<String> = scan_legacy_primitives(&loaded2.ast)
+        .into_iter()
+        .filter(|f| matches!(f.primitive.status, PrimitiveStatus::Broken))
+        .map(|f| f.primitive.name.to_string())
+        .collect();
+    let legacy_added: Vec<String> = legacy2.difference(&legacy1).cloned().collect();
+
+    // Diagnostics & prover verdicts
+    let diags1 = dedup_diagnostics(
+        loaded1
+            .diagnostics
+            .iter()
+            .cloned()
+            .chain(check_adequacy(&loaded1.ir))
+            .collect(),
+    );
+    let diags2 = dedup_diagnostics(
+        loaded2
+            .diagnostics
+            .iter()
+            .cloned()
+            .chain(check_adequacy(&loaded2.ir))
+            .collect(),
+    );
+    let diag_key = |d: &DiagnosticEnvelope| {
+        let sev = match d.severity {
+            Severity::Error => 2u8,
+            Severity::Warning => 1u8,
+            Severity::Note => 0u8,
+        };
+        (d.code.clone(), sev, d.message.clone())
+    };
+    let diag_keys1: BTreeSet<_> = diags1.iter().map(diag_key).collect();
+    let diag_keys2: BTreeSet<_> = diags2.iter().map(diag_key).collect();
+    let diagnostics_added: Vec<DiagnosticEnvelope> = diags2
+        .iter()
+        .filter(|d| !diag_keys1.contains(&diag_key(d)))
+        .cloned()
+        .collect();
+    let diagnostics_removed: Vec<DiagnosticEnvelope> = diags1
+        .iter()
+        .filter(|d| !diag_keys2.contains(&diag_key(d)))
+        .cloned()
+        .collect();
+
+    let prover_cfg = ProverConfig {
+        strict_l3: loaded1.ir.level == proofoven_syntax::Level::L3
+            || loaded2.ir.level == proofoven_syntax::Level::L3,
+        ..ProverConfig::default()
+    };
+    let verdict1 = prove_ir(&loaded1.ir, &prover_cfg).verdict;
+    let verdict2 = prove_ir(&loaded2.ir, &prover_cfg).verdict;
+    let verdict_changed = verdict1 != verdict2;
+    let verdict_regressed = verdict_severity_rank(verdict2) > verdict_severity_rank(verdict1);
 
     // Protocol semantic diffs
     let mut proto_names = BTreeSet::new();
@@ -162,24 +267,109 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
         }
     }
 
-    // Concrete bit-security deltas (br-fixed & mw-workfactor)
-    let mut security_deltas =
-        compute_security_deltas(&loaded1.ir, &loaded2.ir, SecurityMetric::BrFixed, "br-fixed");
+    // Concrete bit-security deltas (classical & quantum across br-fixed & mw-workfactor)
+    let mut security_deltas = compute_security_deltas(
+        &loaded1.ir,
+        &loaded2.ir,
+        SecurityMetric::BrFixed,
+        false,
+        "br-fixed",
+    );
     security_deltas.extend(compute_security_deltas(
         &loaded1.ir,
         &loaded2.ir,
         SecurityMetric::MwWorkfactor,
+        false,
         "mw-workfactor",
     ));
+    security_deltas.extend(compute_security_deltas(
+        &loaded1.ir,
+        &loaded2.ir,
+        SecurityMetric::BrFixed,
+        true,
+        "br-fixed (quantum)",
+    ));
+    security_deltas.extend(compute_security_deltas(
+        &loaded1.ir,
+        &loaded2.ir,
+        SecurityMetric::MwWorkfactor,
+        true,
+        "mw-workfactor (quantum)",
+    ));
+
+    let security_changed = security_deltas.iter().any(|d| d.changed);
+    let security_regression = security_deltas.iter().any(|d| d.regressed)
+        || !admits_added.is_empty()
+        || !legacy_added.is_empty()
+        || verdict_regressed
+        || diagnostics_added
+            .iter()
+            .any(|d| d.severity == Severity::Error);
+    let digest_changed = loaded1.ir.blake3_digest != loaded2.ir.blake3_digest;
 
     let has_changes = level_changed
         || !added.is_empty()
         || !removed.is_empty()
+        || !modified_decls.is_empty()
         || !protocol_diffs.is_empty()
         || !bigo_shifts.is_empty()
-        || security_deltas
-            .iter()
-            .any(|d| d.delta_bits.is_some_and(|x| x.abs() > 1e-6));
+        || !admits_added.is_empty()
+        || !legacy_added.is_empty()
+        || !diagnostics_added.is_empty()
+        || !diagnostics_removed.is_empty()
+        || verdict_changed
+        || security_changed
+        || digest_changed;
+
+    if cfg.is_sarif() {
+        let mut sarif_diags: Vec<DiagnosticEnvelope> = diagnostics_added.clone();
+        for adm in &admits_added {
+            sarif_diags.push(DiagnosticEnvelope::error(
+                "E_DIFF_ADMIT_ADDED",
+                OvenVerdict::ParBaked,
+                Span::default(),
+                format!("proof regression: {adm}"),
+            ));
+        }
+        for leg in &legacy_added {
+            sarif_diags.push(DiagnosticEnvelope::error(
+                "E_DIFF_LEGACY_PRIMITIVE",
+                OvenVerdict::Burnt,
+                Span::default(),
+                format!("broken legacy primitive introduced in updated spec: {leg}"),
+            ));
+        }
+        for d in &security_deltas {
+            if d.regressed {
+                sarif_diags.push(DiagnosticEnvelope::error(
+                    "E_DIFF_SECURITY_REGRESSION",
+                    OvenVerdict::BurntWeak,
+                    Span::default(),
+                    format!(
+                        "{} `{}` regressed from {} to {}",
+                        d.metric,
+                        d.target,
+                        d.v1_bits
+                            .map(|v| format!("{v:.1} b"))
+                            .unwrap_or_else(|| "∞ / n/a".to_string()),
+                        d.v2_bits
+                            .map(|v| format!("{v:.1} b"))
+                            .unwrap_or_else(|| "∞ / n/a".to_string()),
+                    ),
+                ));
+            }
+        }
+        if verdict_regressed {
+            sarif_diags.push(DiagnosticEnvelope::error(
+                "E_DIFF_VERDICT_REGRESSION",
+                verdict2,
+                Span::default(),
+                format!("verdict regressed: {} -> {}", verdict1.label(), verdict2.label()),
+            ));
+        }
+        cfg.print_json(&build_sarif("diff", &loaded2.path, &loaded2.source, &sarif_diags));
+        return 0;
+    }
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
@@ -189,6 +379,13 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
             "v1_digest": loaded1.ir.blake3_digest,
             "v2_digest": loaded2.ir.blake3_digest,
             "has_changes": has_changes,
+            "security_regression": security_regression,
+            "verdicts": {
+                "v1": verdict1,
+                "v2": verdict2,
+                "changed": verdict_changed,
+                "regressed": verdict_regressed,
+            },
             "level": {
                 "v1": level_v1,
                 "v2": level_v2,
@@ -198,7 +395,12 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
                 "added": added,
                 "removed": removed,
                 "retained": retained,
+                "modified": modified_decls,
             },
+            "admits_added": admits_added,
+            "legacy_primitives_added": legacy_added,
+            "diagnostics_added": diagnostics_added,
+            "diagnostics_removed": diagnostics_removed,
             "protocol_diffs": protocol_diffs,
             "bigo_shifts": bigo_shifts,
             "security_deltas": security_deltas,
@@ -208,17 +410,19 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
 
     let mut sections = vec![vec![
         format!(
-            "{}  {}  (level: {}, digest: {})",
+            "{}  {}  (level: {}, verdict: {}, digest: {})",
             cfg.dim("Baseline"),
             cfg.bold(&loaded1.path),
             level_v1,
+            verdict1.label(),
             cfg.cyan(short_digest(&loaded1.ir.blake3_digest))
         ),
         format!(
-            "{}   {}  (level: {}, digest: {})",
+            "{}   {}  (level: {}, verdict: {}, digest: {})",
             cfg.dim("Updated"),
             cfg.bold(&loaded2.path),
             level_v2,
+            verdict2.label(),
             cfg.cyan(short_digest(&loaded2.ir.blake3_digest))
         ),
         format!(
@@ -234,9 +438,10 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
 
     // Declarations section
     let mut decl_sec = vec![cfg.bold(&format!(
-        "Declarations (+{} added, -{} removed, {} retained)",
+        "Declarations (+{} added, -{} removed, ~{} modified, {} retained)",
         added.len(),
         removed.len(),
+        modified_decls.len(),
         retained.len()
     ))];
     for d in &added {
@@ -245,10 +450,36 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
     for d in &removed {
         decl_sec.push(format!("  {} {} {}", cfg.crimson("-"), d.kind, cfg.bold(&d.name)));
     }
-    if added.is_empty() && removed.is_empty() {
-        decl_sec.push("  (no top-level declarations added or removed)".to_string());
+    for m in &modified_decls {
+        decl_sec.push(format!(
+            "  {} {} {} ({})",
+            cfg.amber("~"),
+            m.kind,
+            cfg.bold(&m.name),
+            m.summary
+        ));
+    }
+    if added.is_empty() && removed.is_empty() && modified_decls.is_empty() {
+        decl_sec.push("  (no top-level declarations added, removed, or modified)".to_string());
     }
     sections.push(decl_sec);
+
+    if !admits_added.is_empty() || !legacy_added.is_empty() || !diagnostics_added.is_empty() {
+        let mut rsec = vec![cfg.crimson("Security / Diagnostic Changes")];
+        for adm in &admits_added {
+            rsec.push(format!("  {} admit added: {adm}", cfg.crimson("!")));
+        }
+        for leg in &legacy_added {
+            rsec.push(format!(
+                "  {} broken legacy primitive added: {leg}",
+                cfg.crimson("!")
+            ));
+        }
+        for d in &diagnostics_added {
+            rsec.push(format!("  + [{}] {}", d.code, d.message));
+        }
+        sections.push(rsec);
+    }
 
     // Protocol semantic diffs
     if !protocol_diffs.is_empty() {
@@ -305,7 +536,7 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
 
     // Security deltas
     if !security_deltas.is_empty() {
-        let mut ssec = vec![cfg.bold("Concrete Bit-Security Deltas (br-fixed & mw-workfactor)")];
+        let mut ssec = vec![cfg.bold("Concrete Bit-Security Deltas (classical & quantum)")];
         let mut tbl = make_table(&["Metric", "Target", "v1 Bits", "v2 Bits", "Delta"], cfg);
         for d in &security_deltas {
             let v1_s = d
@@ -319,20 +550,30 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
             let delta_s = d
                 .delta_bits
                 .map(|v| format!("{v:+.1} b"))
-                .unwrap_or_else(|| "n/a".to_string());
+                .unwrap_or_else(|| {
+                    if d.regressed {
+                        "REGRESSED".to_string()
+                    } else if d.changed {
+                        "CHANGED".to_string()
+                    } else {
+                        "n/a".to_string()
+                    }
+                });
             let delta_cell = if cfg.use_color {
-                match d.delta_bits {
-                    Some(v) if v > 1e-6 => Cell::new(delta_s).fg(Color::Rgb {
-                        r: 52,
-                        g: 211,
-                        b: 153,
-                    }),
-                    Some(v) if v < -1e-6 => Cell::new(delta_s).fg(Color::Rgb {
+                if d.regressed {
+                    Cell::new(delta_s).fg(Color::Rgb {
                         r: 239,
                         g: 68,
                         b: 68,
-                    }),
-                    _ => Cell::new(delta_s),
+                    })
+                } else if matches!(d.delta_bits, Some(v) if v > 1e-6) {
+                    Cell::new(delta_s).fg(Color::Rgb {
+                        r: 52,
+                        g: 211,
+                        b: 153,
+                    })
+                } else {
+                    Cell::new(delta_s)
                 }
             } else {
                 Cell::new(delta_s)
@@ -349,7 +590,9 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
         sections.push(ssec);
     }
 
-    let badge = if has_changes {
+    let badge = if security_regression {
+        cfg.crimson("SECURITY REGRESSION")
+    } else if has_changes {
         cfg.amber("DIFF DETECTED")
     } else {
         cfg.emerald("IDENTICAL")
@@ -361,7 +604,9 @@ pub fn cmd_diff(v1_path: &Path, v2_path: &Path, cfg: &RenderConfig) -> i32 {
             &badge,
             &sections,
             cfg,
-            Some(if has_changes {
+            Some(if security_regression {
+                (239, 68, 68)
+            } else if has_changes {
                 (245, 180, 65)
             } else {
                 (52, 211, 153)

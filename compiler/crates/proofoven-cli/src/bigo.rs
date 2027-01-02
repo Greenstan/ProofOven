@@ -67,6 +67,17 @@ pub fn cmd_bigo(
         None
     };
 
+    if cfg.is_sarif() {
+        let owned_warnings: Vec<_> = bigo_warnings.into_iter().cloned().collect();
+        cfg.print_json(&crate::sarif::build_sarif(
+            "bigo",
+            &loaded.path,
+            &loaded.source,
+            &owned_warnings,
+        ));
+        return 0;
+    }
+
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": true,

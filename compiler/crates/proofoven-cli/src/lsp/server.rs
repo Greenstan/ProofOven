@@ -4,11 +4,12 @@ use super::code_actions::{
 use super::hints::{collect_code_lenses, collect_inlay_hints};
 use super::hover::{
     build_hover_markdown, build_scheme_member_hover_markdown, build_scheme_summary_hover_markdown,
+    enclosing_module_prefix,
     format_primitive_hover_markdown,
 };
 use super::position::qualified_ident_at_position;
 use super::symbols::collect_document_symbols;
-use super::transport::{analyze_for_lsp, read_lsp_message, write_lsp_message};
+use super::transport::{analyze_for_lsp_with_uri, read_lsp_message, write_lsp_message};
 use proofoven_ir::{lookup_primitive, TypedIr};
 use proofoven_syntax::SourceFile;
 use serde_json::{json, Value};
@@ -39,7 +40,7 @@ impl LspState {
             self.cache_hits += 1;
             return (true, existing.diagnostics.clone());
         }
-        let (ast, ir, diagnostics) = analyze_for_lsp(text);
+        let (ast, ir, diagnostics) = analyze_for_lsp_with_uri(Some(uri), text);
         self.cache.insert(
             uri.to_string(),
             CachedDoc {
@@ -195,10 +196,18 @@ impl LspState {
                                 &ident,
                             )
                         });
+                        let enclosing_mod = doc.ast.as_ref().and_then(|ast| {
+                            enclosing_module_prefix(ast, &doc.text, line, character)
+                        });
                         let md = scheme_member_md
                             .or_else(|| {
                                 if let Some(ir) = doc.ir.as_ref() {
-                                    build_hover_markdown(ir, &ident)
+                                    build_hover_markdown(
+                                        ir,
+                                        &ident,
+                                        qualifier.as_deref(),
+                                        enclosing_mod.as_deref(),
+                                    )
                                 } else {
                                     lookup_primitive(&ident).map(format_primitive_hover_markdown)
                                 }

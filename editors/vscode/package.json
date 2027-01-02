@@ -1,7 +1,7 @@
 {
   "name": "proofoven",
   "displayName": "ProofOven",
-  "description": "Syntax highlighting, file icons, and LSP support for ProofOven (.oven & .kitchen).",
+  "description": "Syntax highlighting and file icons for ProofOven (.oven & .kitchen). No bundled LSP client entrypoint yet; run `oven lsp --stdio` directly in your editor LSP config.",
   "version": "0.1.0",
   "publisher": "greenstan",
   "license": "MIT",
@@ -58,21 +58,6 @@
         "label": "ProofOven File Icons",
         "path": "./icons/proofoven-icon-theme.json"
       }
-    ],
-    "configuration": {
-      "title": "ProofOven",
-      "properties": {
-        "proofoven.lsp.path": {
-          "type": "string",
-          "default": "oven",
-          "description": "Path to the `oven` CLI binary used for `oven lsp --stdio`."
-        },
-        "proofoven.lsp.inlayMath": {
-          "type": "boolean",
-          "default": true,
-          "description": "Show non-destructive math prettification inlay hints (e.g. xor -> ⊕, <-$ -> ←$)."
-        }
-      }
-    }
+    ]
   }
 }

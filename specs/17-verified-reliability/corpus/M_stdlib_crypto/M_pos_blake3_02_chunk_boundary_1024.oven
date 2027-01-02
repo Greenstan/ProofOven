@@ -8,5 +8,6 @@ test "blake3_chunk_boundaries":
   assert(len(d64) == 32)
   assert(len(d32) == 32)
   assert(d64 != d32)
-  // Determinism check over multi-argument input
-  assert(BLAKE3(m_short, m64[32..64]) == d64)
+  // Length-prefixed multi-argument framing differs from flat concatenation
+  assert(BLAKE3(m_short || m64[32..64]) == d64)
+  assert(BLAKE3(m_short, m64[32..64]) != d64)

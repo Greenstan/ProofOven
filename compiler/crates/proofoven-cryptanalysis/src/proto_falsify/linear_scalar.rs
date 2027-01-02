@@ -116,7 +116,7 @@ pub(super) fn value_to_scalar_u128(v: &Value) -> Option<u128> {
         Value::BigInt(b) => b.to_u128(),
         Value::ModInt { val, .. } => val.to_u128(),
         Value::GfElem { val, .. } => Some(*val as u128),
-        Value::Bytes(bs) if !bs.is_empty() && bs.len() <= 16 => {
+        Value::Bytes(bs) | Value::Bits { bytes: bs, .. } if !bs.is_empty() && bs.len() <= 16 => {
             let mut acc = 0u128;
             for &b in bs {
                 acc = (acc << 8) | (b as u128);

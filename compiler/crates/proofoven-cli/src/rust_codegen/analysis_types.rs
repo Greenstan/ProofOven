@@ -1,14 +1,14 @@
 use super::analysis_collect::eval_const_i64;
 use super::types::{FnSig, RustType};
 use proofoven_syntax::{BinOp, Expr, Pattern, UnaryOp};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 // --- Fixed-size stack array & byte-buffer inference ---
 
 pub(super) fn eval_interval(
     expr: &Expr,
-    intervals: &HashMap<String, (i64, i64)>,
-    const_ints: &HashMap<String, i64>,
+    intervals: &BTreeMap<String, (i64, i64)>,
+    const_ints: &BTreeMap<String, i64>,
 ) -> Option<(i64, i64)> {
     match expr {
         Expr::Int(n) => {
@@ -44,7 +44,7 @@ pub(super) fn eval_interval(
     }
 }
 
-pub(super) fn expr_guaranteed_byte(expr: &Expr, var_types: &HashMap<String, RustType>, fn_sigs: &HashMap<String, FnSig>) -> bool {
+pub(super) fn expr_guaranteed_byte(expr: &Expr, var_types: &BTreeMap<String, RustType>, fn_sigs: &BTreeMap<String, FnSig>) -> bool {
     match expr {
         Expr::Int(n) => (0..=255).contains(n),
         Expr::Ident(n) => matches!(var_types.get(n), Some(RustType::U8)),
@@ -76,10 +76,10 @@ pub(super) fn expr_guaranteed_byte(expr: &Expr, var_types: &HashMap<String, Rust
 
 pub(super) fn infer_expr_type(
     expr: &Expr,
-    var_types: &HashMap<String, RustType>,
-    const_types: &HashMap<String, RustType>,
-    const_ints: &HashMap<String, i64>,
-    fn_sigs: &HashMap<String, FnSig>,
+    var_types: &BTreeMap<String, RustType>,
+    const_types: &BTreeMap<String, RustType>,
+    const_ints: &BTreeMap<String, i64>,
+    fn_sigs: &BTreeMap<String, FnSig>,
     has_hex_import: bool,
     hint: Option<&RustType>,
 ) -> Option<RustType> {

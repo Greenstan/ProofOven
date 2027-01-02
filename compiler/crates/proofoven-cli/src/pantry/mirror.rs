@@ -1,7 +1,9 @@
 use super::catalog::PackSpec;
 use super::fs_hash::normalize_rel_path;
+use super::local_trust::{compute_files_blake3, read_regular_file_under};
 use super::lock::probe_pack;
 use crate::kitchen::LockedPack;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -59,6 +61,28 @@ fn extract_manifest_entry(
     None
 }
 
+fn validate_mirror_rel_file(file_name: &str) -> Result<(), String> {
+    if !is_safe_tar_rel_path(file_name) {
+        return Err(format!(
+            "unsafe mirror payload path `{file_name}` (absolute paths and traversal are forbidden)"
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_contained(path: &Path, canon_root: &Path, label: &str) -> Result<PathBuf, String> {
+    let canon = fs::canonicalize(path)
+        .map_err(|e| format!("failed to canonicalize {label} `{}`: {e}", path.display()))?;
+    if !canon.starts_with(canon_root) {
+        return Err(format!(
+            "{label} `{}` escapes mirror root `{}`",
+            path.display(),
+            canon_root.display()
+        ));
+    }
+    Ok(canon)
+}
+
 pub(super) fn locate_mirror_pack_payload(
     mirror_dir: &Path,
     pack_target: &str,
@@ -69,7 +93,12 @@ pub(super) fn locate_mirror_pack_payload(
             mirror_dir.display()
         ));
     }
+    let canon_mirror = fs::canonicalize(mirror_dir)
+        .map_err(|e| format!("failed to canonicalize mirror `{}`: {e}", mirror_dir.display()))?;
     let pack_short = pack_target.strip_prefix("@pack/").unwrap_or(pack_target);
+    if !is_safe_tar_rel_path(pack_short) || pack_short.contains('/') {
+        return Err(format!("unsafe pack target `{pack_target}`"));
+    }
     let manifest_candidates = [
         mirror_dir.join(format!("{pack_short}.manifest.json")),
         mirror_dir.join(pack_short).join("manifest.json"),
@@ -77,16 +106,21 @@ pub(super) fn locate_mirror_pack_payload(
     ];
     for mf in &manifest_candidates {
         if mf.is_file() {
-            let raw = fs::read_to_string(mf)
+            ensure_contained(mf, &canon_mirror, "mirror manifest")?;
+            let raw_bytes = read_regular_file_under(&canon_mirror, mf)
                 .map_err(|e| format!("failed to read mirror manifest `{}`: {e}", mf.display()))?;
+            let raw = String::from_utf8(raw_bytes).map_err(|e| {
+                format!("invalid UTF-8 in mirror manifest `{}`: {e}", mf.display())
+            })?;
             let json: serde_json::Value = serde_json::from_str(&raw)
                 .map_err(|e| format!("invalid JSON in mirror manifest `{}`: {e}", mf.display()))?;
             if let Some((file_name, expected_sha256)) =
                 extract_manifest_entry(&json, pack_target, pack_short)
             {
+                validate_mirror_rel_file(&file_name)?;
                 let base = mf.parent().unwrap_or(mirror_dir);
                 let cand1 = base.join(&file_name);
-                let payload_path = if cand1.is_file() {
+                let payload_path = if cand1.exists() {
                     cand1
                 } else {
                     mirror_dir.join(&file_name)
@@ -98,6 +132,7 @@ pub(super) fn locate_mirror_pack_payload(
                         mf.display()
                     ));
                 }
+                ensure_contained(&payload_path, &canon_mirror, "mirror payload")?;
                 let filename = Path::new(&file_name)
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -118,6 +153,7 @@ pub(super) fn locate_mirror_pack_payload(
         let sha_sidecar = mirror_dir.join(format!("{pack_short}.{ext}.sha256"));
         let sha_alt = mirror_dir.join(format!("{pack_short}.sha256"));
         if candidate.is_file() {
+            ensure_contained(&candidate, &canon_mirror, "mirror payload")?;
             let sha_file = if sha_sidecar.is_file() {
                 Some(sha_sidecar)
             } else if sha_alt.is_file() {
@@ -126,8 +162,11 @@ pub(super) fn locate_mirror_pack_payload(
                 None
             };
             if let Some(sf) = sha_file {
-                let raw = fs::read_to_string(&sf)
+                ensure_contained(&sf, &canon_mirror, "mirror sha256 sidecar")?;
+                let raw_bytes = read_regular_file_under(&canon_mirror, &sf)
                     .map_err(|e| format!("failed to read `{}`: {e}", sf.display()))?;
+                let raw = String::from_utf8(raw_bytes)
+                    .map_err(|e| format!("invalid UTF-8 in `{}`: {e}", sf.display()))?;
                 let expected_sha256 = raw
                     .split_whitespace()
                     .next()
@@ -158,7 +197,30 @@ fn parse_tar_octal(field: &[u8]) -> Option<usize> {
     usize::from_str_radix(trimmed, 8).ok()
 }
 
-fn is_safe_tar_rel_path(rel: &Path) -> bool {
+fn verify_tar_header_checksum(header: &[u8]) -> Result<(), String> {
+    let expected = parse_tar_octal(&header[148..156])
+        .ok_or_else(|| "invalid octal checksum in tar header".to_string())?;
+    let mut sum = 0usize;
+    for (i, &b) in header.iter().enumerate() {
+        if (148..156).contains(&i) {
+            sum += b' ' as usize;
+        } else {
+            sum += b as usize;
+        }
+    }
+    if sum != expected {
+        return Err(format!(
+            "tar header checksum mismatch (expected {expected:#o}, got {sum:#o})"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn is_safe_tar_rel_path(raw: &str) -> bool {
+    if raw.is_empty() || raw.contains('\\') || raw.contains('\0') {
+        return false;
+    }
+    let rel = Path::new(raw);
     !rel.is_absolute()
         && !rel
             .components()
@@ -183,13 +245,30 @@ pub(super) fn try_extract_tar(bytes: &[u8], dest_dir: &Path) -> Result<Vec<Strin
         if header.iter().all(|&b| b == 0) {
             break;
         }
+        verify_tar_header_checksum(header)?;
+        let mode = parse_tar_octal(&header[100..108])
+            .ok_or_else(|| "invalid octal mode in tar archive".to_string())?;
         let name_end = header[0..100]
             .iter()
             .position(|&b| b == 0)
             .unwrap_or(100);
-        let name = std::str::from_utf8(&header[0..name_end])
+        let base_name = std::str::from_utf8(&header[0..name_end])
             .map_err(|_| "invalid UTF-8 filename in tar archive".to_string())?
             .trim();
+        let prefix_end = header[345..500]
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(155);
+        let prefix = std::str::from_utf8(&header[345..345 + prefix_end])
+            .map_err(|_| "invalid UTF-8 ustar prefix in tar archive".to_string())?
+            .trim();
+        let full_name = if prefix.is_empty() {
+            base_name.to_string()
+        } else if base_name.is_empty() {
+            prefix.to_string()
+        } else {
+            format!("{prefix}/{base_name}")
+        };
         let size = parse_tar_octal(&header[124..136])
             .ok_or_else(|| "invalid octal size in tar archive".to_string())?;
         let typeflag = header[156];
@@ -201,12 +280,16 @@ pub(super) fn try_extract_tar(bytes: &[u8], dest_dir: &Path) -> Result<Vec<Strin
             return Err("truncated tar archive entry".to_string());
         }
 
-        if !name.is_empty() {
-            let rel = Path::new(name);
-            if !is_safe_tar_rel_path(rel) {
-                return Err(format!("unsafe path `{name}` in tar archive"));
+        if !full_name.is_empty() {
+            if !is_safe_tar_rel_path(&full_name) {
+                return Err(format!("unsafe path `{full_name}` in tar archive"));
             }
-            let out_path = dest_dir.join(rel);
+            if matches!(typeflag, b'1' | b'2') {
+                return Err(format!(
+                    "refusing symlink/hardlink entry `{full_name}` in tar archive"
+                ));
+            }
+            let out_path = dest_dir.join(&full_name);
             if typeflag == b'5' {
                 fs::create_dir_all(&out_path)
                     .map_err(|e| format!("failed to create dir `{}`: {e}", out_path.display()))?;
@@ -218,12 +301,24 @@ pub(super) fn try_extract_tar(bytes: &[u8], dest_dir: &Path) -> Result<Vec<Strin
                 }
                 fs::write(&out_path, &bytes[data_start..data_end])
                     .map_err(|e| format!("failed to extract `{}`: {e}", out_path.display()))?;
-                extracted.push(name.to_string());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let safe_mode = if (mode & 0o111) != 0 { 0o755 } else { 0o644 };
+                    fs::set_permissions(&out_path, fs::Permissions::from_mode(safe_mode)).map_err(
+                        |e| format!("failed to set mode on `{}`: {e}", out_path.display()),
+                    )?;
+                }
+                #[cfg(not(unix))]
+                let _ = mode;
+                extracted.push(full_name);
             }
         }
 
         let padded_size = size.div_ceil(512) * 512;
-        offset = data_start + padded_size;
+        offset = data_start
+            .checked_add(padded_size)
+            .ok_or_else(|| "tar offset overflow".to_string())?;
     }
 
     Ok(extracted)
@@ -272,8 +367,16 @@ pub(super) fn copy_extracted_files(
     fs::create_dir_all(dest_root)
         .map_err(|e| format!("failed to create pack install dir `{}`: {e}", dest_root.display()))?;
     for rel in files {
+        if !is_safe_tar_rel_path(rel) {
+            return Err(format!("unsafe extracted file path `{rel}`"));
+        }
         let src = src_root.join(rel);
         let dst = dest_root.join(rel);
+        let src_meta = fs::symlink_metadata(&src)
+            .map_err(|e| format!("failed to stat `{}`: {e}", src.display()))?;
+        if src_meta.file_type().is_symlink() || !src_meta.is_file() {
+            return Err(format!("refusing to copy non-regular pack entry `{rel}`"));
+        }
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create dir `{}`: {e}", parent.display()))?;
@@ -285,18 +388,27 @@ pub(super) fn copy_extracted_files(
                 dst.display()
             )
         })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = src_meta.permissions().mode() & 0o777;
+            let safe_mode = if (mode & 0o111) != 0 { 0o755 } else { 0o644 };
+            fs::set_permissions(&dst, fs::Permissions::from_mode(safe_mode)).map_err(|e| {
+                format!("failed to preserve permissions on `{}`: {e}", dst.display())
+            })?;
+        }
     }
     Ok(())
 }
 
 fn read_pack_receipt(install_dir: &Path) -> Option<serde_json::Value> {
     let receipt_path = install_dir.join("pack.receipt.json");
-    let raw = fs::read_to_string(receipt_path).ok()?;
-    serde_json::from_str(&raw).ok()
+    let bytes = read_regular_file_under(install_dir, &receipt_path).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Re-probe a Tier 2 pack while preserving verified mirror provenance metadata
-/// (`sha256`, `payload`, `install_dir`, `blake3`, and honest mirror status).
+/// (`sha256`, `payload`, `install_dir`, `blake3`, `files_blake3`, and honest mirror status).
 pub(super) fn refresh_pack_with_mirror_metadata(
     spec: &PackSpec,
     prev: Option<&LockedPack>,
@@ -310,6 +422,7 @@ pub(super) fn refresh_pack_with_mirror_metadata(
     let prev_sha = prev.and_then(|p| p.detected.get("sha256")).cloned();
     let prev_payload = prev.and_then(|p| p.detected.get("payload")).cloned();
     let prev_install_dir = prev.and_then(|p| p.detected.get("install_dir")).cloned();
+    let prev_files_b3 = prev.and_then(|p| p.files_blake3.clone());
 
     let receipt_sha = receipt
         .as_ref()
@@ -326,6 +439,19 @@ pub(super) fn refresh_pack_with_mirror_metadata(
         .and_then(|r| r.get("blake3"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
+    let receipt_files_b3 = receipt.as_ref().and_then(|r| {
+        r.get("files_blake3")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| {
+                let obj = r.get("file_blake3s")?.as_object()?;
+                let mut map = BTreeMap::new();
+                for (k, v) in obj {
+                    map.insert(k.clone(), v.as_str()?.to_string());
+                }
+                Some(compute_files_blake3(&map))
+            })
+    });
 
     let sha256 = prev_sha.or(receipt_sha);
     let payload = prev_payload.or(receipt_payload);
@@ -349,6 +475,7 @@ pub(super) fn refresh_pack_with_mirror_metadata(
         if let Some(b3) = receipt_blake3.or_else(|| prev.map(|p| p.blake3.clone())) {
             refreshed.blake3 = b3;
         }
+        refreshed.files_blake3 = prev_files_b3.or(receipt_files_b3);
 
         // Only report "available" when a live pack binary was detected on PATH;
         // otherwise keep "installed-mirror" if the verified mirror dir is intact.

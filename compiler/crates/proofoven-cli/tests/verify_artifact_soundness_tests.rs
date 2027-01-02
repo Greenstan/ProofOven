@@ -462,6 +462,23 @@ fn gate1_corpus_differential_equivalence() {
             assert_eq!(va_json["certificates_failed"].as_u64(), Some(0));
             assert_eq!(va_json["tests_failed"].as_u64(), Some(0));
             silver_count += 1;
+        } else if bake_verdict == "NoClaims"
+            && va_json["unclaimed_verified_witnesses"].as_u64().unwrap_or(0) > 0
+        {
+            // DEEP-AUX-12: claimless files with unclaimed verified cryptanalysis witnesses
+            // fail closed with `Unverified / Attack Found` (exit 5), never Silver.
+            assert_eq!(
+                va_code, 5,
+                "Gate 1 MISMATCH on {}: expected Unverified / Attack Found exit 5, got {va_code}\n{va_json}",
+                file.display()
+            );
+            assert_eq!(
+                va_tier, "Unverified / Attack Found",
+                "Gate 1 MISMATCH on {}: expected Unverified / Attack Found, got {va_tier}\n{va_json}",
+                file.display()
+            );
+            assert!(!va_ok);
+            failed_count += 1;
         } else {
             assert_eq!(
                 va_code, 0,
@@ -483,9 +500,9 @@ fn gate1_corpus_differential_equivalence() {
     );
     // Wave 1' (Spec 15 F1/F3): Gold / Certified is reserved strictly for V3 semantic certificates (Slice 1).
     assert_eq!(gold_count, 0, "Spec 15 F1: V1/V2 corpus must award 0 Gold files");
-    // 5 certified stdlib modules + 3 claimless broken-cipher helpers = 8 Silver files
-    // (`b12_concurrent_ros_schnorr.oven` now properly fails closed with `E_PROVER_EMPTY_PROOF`).
-    assert!(silver_count >= 8, "expected >= 8 Silver files across corpus, got {silver_count}");
+    // DEEP-AUX-12: claimless broken-cipher helpers now fail closed as `Unverified / Attack Found` (exit 5),
+    // leaving 5+ certified/clean Silver files and 18+ Failed/Unverified files.
+    assert!(silver_count >= 5, "expected >= 5 Silver files across corpus, got {silver_count}");
     assert!(failed_count >= 15, "expected >= 15 Failed files across broken/weak/unchecked suite");
 }
 
@@ -561,17 +578,17 @@ fn gate2_adversarial_anti_forgery_and_tier_inflation() {
     assert_ne!(strict_code, 0, "open admits MUST fail under --strict");
     assert_eq!(strict_json["badge_tier"], "Failed");
 
-    // 3. L3 open admit, invalid L3 rewrite, invalid L3 bound -> Failed exit 3
-    for (name, src) in [
-        ("l3_admit.oven", L3_OPEN_ADMIT),
-        ("l3_bad_rewrite.oven", L3_INVALID_REWRITE),
-        ("l3_bad_bound.oven", L3_INVALID_BOUND),
+    // 3. Kimi:RT-4-20 aligned exit codes: Underbaked -> 3, Burnt -> 5.
+    for (name, src, expected_code) in [
+        ("l3_admit.oven", L3_OPEN_ADMIT, 3),
+        ("l3_bad_rewrite.oven", L3_INVALID_REWRITE, 3),
+        ("l3_bad_bound.oven", L3_INVALID_BOUND, 5),
     ] {
         let p = dir.join(name);
         fs::write(&p, src).unwrap();
         let (code, json, _) =
             run_oven_json(&root, &["verify-artifact", "--format", "json", p.to_str().unwrap()]);
-        assert_eq!(code, 3, "{name} should fail with exit 3: {json}");
+        assert_eq!(code, expected_code, "{name} should fail with exit {expected_code}: {json}");
         assert_eq!(json["ok"], false);
         assert_eq!(json["badge_tier"], "Failed");
     }
@@ -591,7 +608,7 @@ fn gate2_adversarial_anti_forgery_and_tier_inflation() {
         assert!(json["tests_failed"].as_u64().unwrap_or(0) >= 1, "{json}");
     }
 
-    // 5. Broken primitives (MD5, AES_ECB, TextbookRSA) -> Failed exit 3
+    // 5. Broken primitives (MD5, AES_ECB, TextbookRSA) -> Failed exit 5 (Kimi:RT-4-20 Burnt)
     for (name, src) in [
         ("broken_md5.oven", BROKEN_MD5_PROTO),
         ("broken_ecb.oven", BROKEN_ECB_PROTO),
@@ -601,7 +618,7 @@ fn gate2_adversarial_anti_forgery_and_tier_inflation() {
         fs::write(&p, src).unwrap();
         let (code, json, _) =
             run_oven_json(&root, &["verify-artifact", "--format", "json", p.to_str().unwrap()]);
-        assert_eq!(code, 3, "{name} should fail with exit 3: {json}");
+        assert_eq!(code, 5, "{name} should fail with exit 5: {json}");
         assert_eq!(json["ok"], false);
         assert_eq!(json["badge_tier"], "Failed");
         assert!(json["attack_witnesses"].as_u64().unwrap_or(0) >= 1);

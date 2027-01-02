@@ -1,7 +1,7 @@
 use super::analysis_collect::{collect_mutated_vars_stmts, eval_const_i64};
 use super::types::{PreparedFn, RustType, MAX_LUT_LOOP_ITERS, MAX_LUT_WHILE_BOUND};
 use proofoven_syntax::{BinOp, Expr, Pattern, Spanned, Stmt};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn has_loop_or_call_expr(expr: &Expr) -> bool {
     match expr {
@@ -57,7 +57,7 @@ fn has_loop_or_call_stmts(stmts: &[Spanned<Stmt>]) -> bool {
     false
 }
 
-fn expr_is_pure_total(expr: &Expr, pure_fns: &HashSet<String>) -> bool {
+fn expr_is_pure_total(expr: &Expr, pure_fns: &BTreeSet<String>) -> bool {
     match expr {
         Expr::Int(_) | Expr::Bool(_) | Expr::Ident(_) => true,
         Expr::Unary { expr: e, .. } => expr_is_pure_total(&e.node, pure_fns),
@@ -120,7 +120,7 @@ fn stmts_contain_continue(stmts: &[Spanned<Stmt>]) -> bool {
 fn while_terminates_bounded(
     cond: &Expr,
     body: &[Spanned<Stmt>],
-    known_const_locals: &HashMap<String, i64>,
+    known_const_locals: &BTreeMap<String, i64>,
 ) -> bool {
     let (var_name, is_gt_zero) = match cond {
         Expr::Binary {
@@ -188,7 +188,7 @@ fn while_terminates_bounded(
                 found_decrease = true;
             }
             other => {
-                let mut nested_mut = HashSet::new();
+                let mut nested_mut = BTreeSet::new();
                 collect_mutated_vars_stmts(&[Spanned::new(other.clone(), s.span)], &mut nested_mut);
                 if nested_mut.contains(var_name) {
                     return false;
@@ -201,9 +201,9 @@ fn while_terminates_bounded(
 
 fn stmts_are_pure_total(
     stmts: &[Spanned<Stmt>],
-    pure_fns: &HashSet<String>,
-    const_ints: &HashMap<String, i64>,
-    known_const_locals: &mut HashMap<String, i64>,
+    pure_fns: &BTreeSet<String>,
+    const_ints: &BTreeMap<String, i64>,
+    known_const_locals: &mut BTreeMap<String, i64>,
 ) -> bool {
     for s in stmts {
         match &s.node {
@@ -245,7 +245,7 @@ fn stmts_are_pure_total(
                 if !(0..=MAX_LUT_LOOP_ITERS).contains(&count) {
                     return false;
                 }
-                let mut mutated = HashSet::new();
+                let mut mutated = BTreeSet::new();
                 collect_mutated_vars_stmts(body, &mut mutated);
                 for m in &mutated {
                     known_const_locals.remove(m);
@@ -262,7 +262,7 @@ fn stmts_are_pure_total(
                 if !while_terminates_bounded(&cond.node, body, known_const_locals) {
                     return false;
                 }
-                let mut mutated = HashSet::new();
+                let mut mutated = BTreeSet::new();
                 collect_mutated_vars_stmts(body, &mut mutated);
                 for m in &mutated {
                     known_const_locals.remove(m);
@@ -284,7 +284,7 @@ fn stmts_are_pure_total(
                 if !stmts_are_pure_total(then_branch, pure_fns, const_ints, &mut t_consts) {
                     return false;
                 }
-                let mut mutated = HashSet::new();
+                let mut mutated = BTreeSet::new();
                 collect_mutated_vars_stmts(then_branch, &mut mutated);
                 if let Some(eb) = else_branch {
                     let mut e_consts = known_const_locals.clone();
@@ -311,10 +311,10 @@ fn stmts_are_pure_total(
 
 pub(super) fn compute_pure_total_fns(
     fns: &[PreparedFn],
-    recursive_fns: &HashSet<String>,
-    const_ints: &HashMap<String, i64>,
-) -> HashSet<String> {
-    let mut pure_fns = HashSet::new();
+    recursive_fns: &BTreeSet<String>,
+    const_ints: &BTreeMap<String, i64>,
+) -> BTreeSet<String> {
+    let mut pure_fns = BTreeSet::new();
     loop {
         let mut changed = false;
         for f in fns {
@@ -324,7 +324,7 @@ pub(super) fn compute_pure_total_fns(
             {
                 continue;
             }
-            let mut known_consts = HashMap::new();
+            let mut known_consts = BTreeMap::new();
             if stmts_are_pure_total(&f.body, &pure_fns, const_ints, &mut known_consts) {
                 pure_fns.insert(f.name.clone());
                 changed = true;
@@ -339,10 +339,10 @@ pub(super) fn compute_pure_total_fns(
 
 pub(super) fn compute_lut_fns(
     fns: &[PreparedFn],
-    pure_total: &HashSet<String>,
-    byte_masked: &HashMap<String, Vec<bool>>,
-) -> HashSet<String> {
-    let mut luts = HashSet::new();
+    pure_total: &BTreeSet<String>,
+    byte_masked: &BTreeMap<String, Vec<bool>>,
+) -> BTreeSet<String> {
+    let mut luts = BTreeSet::new();
     for f in fns {
         if f.is_constant_time {
             continue;

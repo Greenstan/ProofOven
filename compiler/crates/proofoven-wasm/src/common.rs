@@ -4,11 +4,11 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub(crate) struct WasmDiag {
-    code: String,
+    pub(crate) code: String,
     pub(crate) severity: String,
-    message: String,
-    line: usize,
-    col: usize,
+    pub(crate) message: String,
+    pub(crate) line: usize,
+    pub(crate) col: usize,
     hint: Option<String>,
 }
 

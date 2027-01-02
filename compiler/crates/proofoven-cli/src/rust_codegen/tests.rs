@@ -142,7 +142,7 @@ fn idx_trap_mul_zero(arr: Int[4], i: Int) -> Int:
     let div_end = rust[div_start..].find("}\n").unwrap() + div_start;
     let div_body = &rust[div_start..div_end];
     assert!(
-        div_body.contains(" / "),
+        div_body.contains("div_euclid"),
         "(1 / 0) * 0 must NOT be folded away:\n{div_body}"
     );
 

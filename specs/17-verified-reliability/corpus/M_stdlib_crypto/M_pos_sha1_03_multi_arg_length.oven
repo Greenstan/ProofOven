@@ -4,4 +4,5 @@ level L1
 test "sha1_multi_arg":
   d = std.legacy.SHA1(Utf8("Proof"), Utf8("Oven"))
   assert(len(d) == 20)
-  assert(d == hex"db511ca42343a6367d5901ebe10d299135b07639")
+  assert(std.legacy.SHA1(Utf8("ProofOven")) == hex"db511ca42343a6367d5901ebe10d299135b07639")
+  assert(d != std.legacy.SHA1(Utf8("ProofOven")))

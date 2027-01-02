@@ -192,7 +192,11 @@ fn main() {{
                     "party_views": report.party_views,
                     "trace_events": report.trace.len(),
                 }});
-                println!("{{}}", serde_json::to_string_pretty(&out).unwrap());
+                if let Ok(s) = serde_json::to_string_pretty(&out) {{
+                    println!("{{s}}");
+                }} else {{
+                    println!("{{}}", "{{\"ok\":false,\"error\":\"json serialization failed\"}}");
+                }}
             }} else {{
                 for p in &report.prints {{
                     println!("{{p}}");
@@ -210,7 +214,11 @@ fn main() {{
                     "source": SOURCE_NAME,
                     "error": e,
                 }});
-                println!("{{}}", serde_json::to_string_pretty(&out).unwrap());
+                if let Ok(s) = serde_json::to_string_pretty(&out) {{
+                    println!("{{s}}");
+                }} else {{
+                    println!("{{}}", "{{\"ok\":false,\"error\":\"json serialization failed\"}}");
+                }}
             }} else {{
                 eprintln!("error: {{e}}");
             }}

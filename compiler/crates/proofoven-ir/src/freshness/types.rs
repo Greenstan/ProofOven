@@ -10,6 +10,46 @@ pub enum ReusePolicy {
     UniqueNonce,
 }
 
+/// Operation that produced a ciphertext binding (for decrypt-exemption coupling).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CtOrigin {
+    Xor,
+    Add,
+    Sub,
+    ModAdd(i64),
+    ModSub(i64),
+}
+
+/// Outer masking operation being checked for decryption exemption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MaskOp {
+    Xor,
+    Add,
+    Sub,
+    Unknown,
+}
+
+pub(super) type CtMap = BTreeMap<SampleId, BTreeSet<CtOrigin>>;
+
+pub(super) fn merge_ct_map(dst: &mut CtMap, src: &CtMap) {
+    for (&sid, origs) in src {
+        dst.entry(sid).or_default().extend(origs.iter().copied());
+    }
+}
+
+pub(super) fn intersect_ct_map(a: &CtMap, b: &CtMap) -> CtMap {
+    let mut out = CtMap::new();
+    for (&sid, oa) in a {
+        if let Some(ob) = b.get(&sid) {
+            let inter: BTreeSet<CtOrigin> = oa.intersection(ob).copied().collect();
+            if !inter.is_empty() {
+                out.insert(sid, inter);
+            }
+        }
+    }
+    out
+}
+
 /// Operation that consumed the one-time mask (for attack re-execution checks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReuseOperation {
@@ -149,10 +189,10 @@ pub(super) struct NonceEnv {
     pub(super) bindings: BTreeMap<String, Vec<Binding>>,
     /// Nested container bindings (`box[0]`, `xs[0]`, `tup[0]`).
     pub(super) containers: BTreeMap<String, BTreeMap<Vec<ContainerKey>, Vec<Binding>>>,
-    /// Ciphertext variables -> sample ids whose pad encrypted them.
-    pub(super) ct_bindings: BTreeMap<String, BTreeSet<SampleId>>,
+    /// Ciphertext variables -> sample ids and origins whose pad encrypted them.
+    pub(super) ct_bindings: BTreeMap<String, CtMap>,
     /// Nested container ciphertext bindings.
-    pub(super) container_cts: BTreeMap<String, BTreeMap<Vec<ContainerKey>, BTreeSet<SampleId>>>,
+    pub(super) container_cts: BTreeMap<String, BTreeMap<Vec<ContainerKey>, CtMap>>,
     /// Known concrete lengths of list containers (for concat and `.push()` indexing).
     pub(super) container_lens: BTreeMap<String, usize>,
     /// Local constant environment for slice-bound and dead-branch folding.
@@ -165,6 +205,8 @@ pub(super) struct NonceEnv {
     pub(super) repr_overrides: BTreeMap<String, String>,
     /// Most recent protocol wire value (`A -> B: msg`) for renamed `Recv` aliases.
     pub(super) last_sent: Option<Expr>,
+    /// Cross-function domain-separated constant-XOR pad uses: `(sample, const_key) -> callees`.
+    pub(super) domain_pad_uses: BTreeMap<(SampleId, String), BTreeSet<String>>,
 }
 
 impl NonceEnv {
@@ -172,10 +214,7 @@ impl NonceEnv {
     pub(super) fn absorb_uses_from(&mut self, other: &NonceEnv) {
         self.absorb_sample_uses(other, false);
         for (k, v) in &other.ct_bindings {
-            self.ct_bindings
-                .entry(k.clone())
-                .or_default()
-                .extend(v.iter().copied());
+            merge_ct_map(self.ct_bindings.entry(k.clone()).or_default(), v);
         }
     }
 
@@ -209,6 +248,14 @@ impl NonceEnv {
             entry
                 .otp_ciphertexts
                 .extend(info.otp_ciphertexts.iter().cloned());
+        }
+        for ((sid, ck), callees) in &other.domain_pad_uses {
+            if !existing_only || self.samples.contains_key(sid) {
+                self.domain_pad_uses
+                    .entry((*sid, ck.clone()))
+                    .or_default()
+                    .extend(callees.iter().cloned());
+            }
         }
     }
 
@@ -266,12 +313,12 @@ impl NonceEnv {
 
         // Must-be-ciphertext intersection across all branches.
         let first = &branches[0];
-        let mut next_ct = BTreeMap::new();
+        let mut next_ct: BTreeMap<String, CtMap> = BTreeMap::new();
         for (k, fv) in &first.ct_bindings {
             let mut inter = fv.clone();
             for br in &branches[1..] {
                 match br.ct_bindings.get(k) {
-                    Some(bv) => inter.retain(|id| bv.contains(id)),
+                    Some(bv) => inter = intersect_ct_map(&inter, bv),
                     None => {
                         inter.clear();
                         break;
@@ -284,14 +331,14 @@ impl NonceEnv {
         }
         self.ct_bindings = next_ct;
 
-        let mut next_container_cts: BTreeMap<String, BTreeMap<Vec<ContainerKey>, BTreeSet<SampleId>>> =
+        let mut next_container_cts: BTreeMap<String, BTreeMap<Vec<ContainerKey>, CtMap>> =
             BTreeMap::new();
         for (var, fentries) in &first.container_cts {
             for (path, fv) in fentries {
                 let mut inter = fv.clone();
                 for br in &branches[1..] {
                     match br.container_cts.get(var).and_then(|m| m.get(path)) {
-                        Some(bv) => inter.retain(|id| bv.contains(id)),
+                        Some(bv) => inter = intersect_ct_map(&inter, bv),
                         None => {
                             inter.clear();
                             break;

@@ -21,4 +21,8 @@ mod types;
 
 pub use checker::scan_key_reuse;
 pub(crate) use checker::check_nonce_freshness_decls;
+pub(crate) use consts::{
+    canonical_pad_const_key, fold_pad_const_binary, fold_pad_const_unary,
+};
+pub(crate) use types::CtOrigin;
 pub use types::{KeyReuseFinding, ReuseOperation, ReusePolicy};

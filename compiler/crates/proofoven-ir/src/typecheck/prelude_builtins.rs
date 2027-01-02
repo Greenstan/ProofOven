@@ -235,6 +235,7 @@ pub(super) const PRELUDE_BUILTINS: &[&str] = &[
     "round",
     // Layer-0 self-hosted stdlib helpers (`compiler/crates/proofoven-eval/stdlib/*.oven`)
     "__l0_rand_bytes",
+    "__l0_rand_below",
     "__l0_fail",
     "__l0_zero_bytes",
     "__l0_to_bytes",

@@ -72,9 +72,14 @@ pub(super) struct ExpectedCertSlot {
     pub(super) case_suffix: Option<String>,
 }
 
+pub(super) fn unqualified_decl_name(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
 /// Build the exact ordinal `(thm_idx, case)` certificate slots for `--source` (`Opus R2-7` & `R2-8`),
 /// pairing each `ir.theorem_items[thm_idx]` 1-to-1 with its own `prover_report.theorems[report_thm_idx]`
 /// and `ast_theorems[ast_thm_idx]` by occurrence order rather than first-match `.find(|t| t.name == ...)`.
+/// Supports module-qualified `TheoremItem.name` (e.g. `Mod.thm`) matching unqualified AST/certificate names.
 pub(super) fn expected_per_case_cert_slots(
     ir: &TypedIr,
     prover_report: &ProverReport,
@@ -85,11 +90,19 @@ pub(super) fn expected_per_case_cert_slots(
     let mut slots = Vec::new();
 
     for (thm_idx, thm_item) in ir.theorem_items.iter().enumerate() {
+        let short_name = unqualified_decl_name(&thm_item.name);
         let report_thm_idx = prover_report
             .theorems
             .iter()
             .enumerate()
             .find(|(ri, rt)| !used_report[*ri] && rt.theorem_name == thm_item.name)
+            .or_else(|| {
+                prover_report
+                    .theorems
+                    .iter()
+                    .enumerate()
+                    .find(|(ri, rt)| !used_report[*ri] && rt.theorem_name == short_name)
+            })
             .map(|(ri, _)| {
                 used_report[ri] = true;
                 ri
@@ -98,10 +111,20 @@ pub(super) fn expected_per_case_cert_slots(
             .iter()
             .enumerate()
             .find(|(ai, (aname, _))| !used_ast[*ai] && *aname == thm_item.name)
+            .or_else(|| {
+                ast_theorems
+                    .iter()
+                    .enumerate()
+                    .find(|(ai, (aname, _))| !used_ast[*ai] && *aname == short_name)
+            })
             .map(|(ai, _)| {
                 used_ast[ai] = true;
                 ai
             });
+        let cert_base = report_thm_idx
+            .map(|ri| prover_report.theorems[ri].theorem_name.as_str())
+            .or_else(|| ast_thm_idx.map(|ai| ast_theorems[ai].0.as_str()))
+            .unwrap_or(short_name);
 
         let mut case_names: Vec<&str> = Vec::new();
         if let Some(ri) = report_thm_idx {
@@ -118,8 +141,8 @@ pub(super) fn expected_per_case_cert_slots(
                     thm_idx,
                     report_thm_idx,
                     ast_thm_idx,
-                    base_theorem_name: thm_item.name.clone(),
-                    cert_name: format!("{}__{}", thm_item.name, sanitized),
+                    base_theorem_name: cert_base.to_string(),
+                    cert_name: format!("{cert_base}__{sanitized}"),
                     case_suffix: Some(sanitized),
                 });
             }
@@ -128,8 +151,8 @@ pub(super) fn expected_per_case_cert_slots(
                 thm_idx,
                 report_thm_idx,
                 ast_thm_idx,
-                base_theorem_name: thm_item.name.clone(),
-                cert_name: thm_item.name.clone(),
+                base_theorem_name: cert_base.to_string(),
+                cert_name: cert_base.to_string(),
                 case_suffix: None,
             });
         }

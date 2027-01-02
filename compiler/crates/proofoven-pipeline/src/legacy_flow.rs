@@ -218,19 +218,38 @@ pub(crate) fn collect_stmt_idents_bake(stmt: &Stmt, out: &mut BTreeSet<String>) 
     }
 }
 
-pub(crate) fn find_protocol_body<'a>(
+pub(crate) fn unqualified_decl_name(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+fn join_mod_name(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}.{name}")
+    }
+}
+
+fn find_protocol_body_exact<'a>(
     items: &'a [Spanned<TopDecl>],
+    mod_prefix: &str,
     target_name: &str,
 ) -> Option<&'a [Spanned<ProtoStmt>]> {
     for item in items {
         match &item.node {
-            TopDecl::Protocol { name, body, .. } if name == target_name => {
+            TopDecl::Protocol { name, body, .. }
+                if join_mod_name(mod_prefix, name) == target_name =>
+            {
                 return Some(body.as_slice());
             }
-            TopDecl::Module { body, .. }
-            | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => {
-                if let Some(found) = find_protocol_body(body, target_name) {
+            TopDecl::Module { name, body, .. } => {
+                let next_prefix = join_mod_name(mod_prefix, name);
+                if let Some(found) = find_protocol_body_exact(body, &next_prefix, target_name) {
+                    return Some(found);
+                }
+            }
+            TopDecl::Scheme { body, .. } | TopDecl::Impl { body, .. } => {
+                if let Some(found) = find_protocol_body_exact(body, mod_prefix, target_name) {
                     return Some(found);
                 }
             }
@@ -238,6 +257,107 @@ pub(crate) fn find_protocol_body<'a>(
         }
     }
     None
+}
+
+fn collect_protocol_bodies_by_short<'a>(
+    items: &'a [Spanned<TopDecl>],
+    short_name: &str,
+    out: &mut Vec<&'a [Spanned<ProtoStmt>]>,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Protocol { name, body, .. } if name == short_name => {
+                out.push(body.as_slice());
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                collect_protocol_bodies_by_short(body, short_name, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn find_protocol_body<'a>(
+    items: &'a [Spanned<TopDecl>],
+    target_name: &str,
+) -> Option<&'a [Spanned<ProtoStmt>]> {
+    if let Some(exact) = find_protocol_body_exact(items, "", target_name) {
+        return Some(exact);
+    }
+    if !target_name.contains('.') {
+        let mut matches = Vec::new();
+        collect_protocol_bodies_by_short(items, target_name, &mut matches);
+        if matches.len() == 1 {
+            return matches.into_iter().next();
+        }
+    }
+    None
+}
+
+fn find_protocol_qualified_by_span(
+    items: &[Spanned<TopDecl>],
+    mod_prefix: &str,
+    short_name: &str,
+    target_span: proofoven_syntax::Span,
+) -> Option<String> {
+    for item in items {
+        match &item.node {
+            TopDecl::Protocol { name, .. }
+                if name == short_name
+                    && item.span.start <= target_span.start
+                    && target_span.end <= item.span.end =>
+            {
+                return Some(join_mod_name(mod_prefix, name));
+            }
+            TopDecl::Module { name, body, .. } => {
+                let next_prefix = join_mod_name(mod_prefix, name);
+                if let Some(found) =
+                    find_protocol_qualified_by_span(body, &next_prefix, short_name, target_span)
+                {
+                    return Some(found);
+                }
+            }
+            TopDecl::Scheme { body, .. } | TopDecl::Impl { body, .. } => {
+                if let Some(found) =
+                    find_protocol_qualified_by_span(body, mod_prefix, short_name, target_span)
+                {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_canonical_protocol_name(
+    ast: &proofoven_syntax::SourceFile,
+    ir: &proofoven_ir::TypedIr,
+    raw_name: &str,
+    span: proofoven_syntax::Span,
+) -> String {
+    if ir.proto_items.iter().any(|p| p.name == raw_name) {
+        return raw_name.to_string();
+    }
+    if !raw_name.contains('.') {
+        let mut matches = ir
+            .proto_items
+            .iter()
+            .filter(|p| unqualified_decl_name(&p.name) == raw_name);
+        if let Some(first) = matches.next() {
+            if matches.next().is_none() {
+                return first.name.clone();
+            }
+            if let Some(by_span) =
+                find_protocol_qualified_by_span(&ast.items, "", raw_name, span)
+            {
+                return by_span;
+            }
+        }
+    }
+    raw_name.to_string()
 }
 
 #[derive(Default)]
@@ -279,7 +399,7 @@ impl ProtoFlowFacts {
         }
     }
 
-    fn collect_stmt(&mut self, stmt: &Stmt) {
+    pub(crate) fn collect_stmt(&mut self, stmt: &Stmt) {
         self.all_stmts.push(stmt.clone());
         match stmt {
             Stmt::Assign { pattern, value, .. } => {

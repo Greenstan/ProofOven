@@ -33,6 +33,7 @@ mod cli_args;
 mod cli_commands;
 mod cli_dispatch;
 mod cli_dispatch_verify;
+mod exotic_reach;
 
 pub(crate) use cli_args::Cli;
 pub use cli_dispatch::{cli_reference_markdown, execute_cli, run_cli};

@@ -183,17 +183,69 @@ pub fn analyze_bigo_with_diagnostics(ir: &TypedIr) -> (Vec<BigOEstimate>, Vec<Di
         }
     }
 
+    let mut fn_costs: BTreeMap<String, Cost> = BTreeMap::new();
+    let fn_decls: Vec<(&str, &Vec<Spanned<Stmt>>)> = all_decls
+        .iter()
+        .filter_map(|d| match &d.node {
+            TopDecl::Fn { name, body, .. } => Some((name.as_str(), body)),
+            _ => None,
+        })
+        .collect();
+    let pass_count = fn_decls.len().clamp(1, 8);
+    for _ in 0..pass_count {
+        let mut changed = false;
+        let snapshot = fn_costs.clone();
+        for &(name, body) in &fn_decls {
+            let mut ctx = CostCtx {
+                fn_name: Some(name.to_string()),
+                oracle_names: &oracle_names,
+                callee_costs: &snapshot,
+                has_unbounded: false,
+                space: Cost::one(),
+                queries: Cost::zero(),
+                self_calls_in_branch: 0,
+                max_self_calls_in_branch: 0,
+                self_halves: false,
+            };
+            let mut time = ctx.stmts_cost(body);
+            if ctx.max_self_calls_in_branch >= 2 && !ctx.self_halves {
+                time = time.max_add(Cost::factor("2^n"));
+            } else if ctx.max_self_calls_in_branch >= 2 && ctx.self_halves {
+                time = time.max_add(Cost::factor("n"));
+            }
+            if ctx.has_unbounded && time.is_one() {
+                time = Cost::factor("unbounded");
+            }
+            if fn_costs.get(name) != Some(&time) {
+                fn_costs.insert(name.to_string(), time);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
     for decl in &all_decls {
         match &decl.node {
             TopDecl::Fn { name, cost, body, .. } => {
                 let mut ctx = CostCtx {
                     fn_name: Some(name.clone()),
                     oracle_names: &oracle_names,
+                    callee_costs: &fn_costs,
                     has_unbounded: false,
                     space: Cost::one(),
                     queries: Cost::zero(),
+                    self_calls_in_branch: 0,
+                    max_self_calls_in_branch: 0,
+                    self_halves: false,
                 };
                 let mut time = ctx.stmts_cost(body);
+                if ctx.max_self_calls_in_branch >= 2 && !ctx.self_halves {
+                    time = time.max_add(Cost::factor("2^n"));
+                } else if ctx.max_self_calls_in_branch >= 2 && ctx.self_halves {
+                    time = time.max_add(Cost::factor("n"));
+                }
                 if ctx.has_unbounded && time.is_one() {
                     time = Cost::factor("unbounded");
                 }
@@ -249,9 +301,13 @@ pub fn analyze_bigo_with_diagnostics(ir: &TypedIr) -> (Vec<BigOEstimate>, Vec<Di
                 let mut ctx = CostCtx {
                     fn_name: None,
                     oracle_names: &proto_oracles,
+                    callee_costs: &fn_costs,
                     has_unbounded: false,
                     space: Cost::one(),
                     queries: Cost::zero(),
+                    self_calls_in_branch: 0,
+                    max_self_calls_in_branch: 0,
+                    self_halves: false,
                 };
                 let (time, rounds) = ctx.proto_cost(body);
                 let time_str = time.format_bigo();
@@ -447,9 +503,13 @@ fn format_monomial(m: &Monomial) -> String {
 struct CostCtx<'a> {
     fn_name: Option<String>,
     oracle_names: &'a BTreeSet<String>,
+    callee_costs: &'a BTreeMap<String, Cost>,
     has_unbounded: bool,
     space: Cost,
     queries: Cost,
+    self_calls_in_branch: usize,
+    max_self_calls_in_branch: usize,
+    self_halves: bool,
 }
 
 impl<'a> CostCtx<'a> {
@@ -538,18 +598,27 @@ impl<'a> CostCtx<'a> {
             }
             Stmt::If { cond, then_branch, else_branch } => {
                 let c = self.expr_cost(&cond.node);
+                let base_calls = self.self_calls_in_branch;
                 let t = self.stmts_cost(then_branch);
+                let after_then = self.self_calls_in_branch;
+                self.self_calls_in_branch = base_calls;
                 let e = else_branch
                     .as_deref()
                     .map(|b| self.stmts_cost(b))
                     .unwrap_or_else(Cost::one);
+                self.self_calls_in_branch = after_then.max(self.self_calls_in_branch);
                 c.max_add(t).max_add(e)
             }
             Stmt::Match { scrutinee, arms } => {
                 let mut acc = self.expr_cost(&scrutinee.node);
+                let base_calls = self.self_calls_in_branch;
+                let mut max_arm_calls = base_calls;
                 for (_, body) in arms {
+                    self.self_calls_in_branch = base_calls;
                     acc = acc.max_add(self.stmts_cost(body));
+                    max_arm_calls = max_arm_calls.max(self.self_calls_in_branch);
                 }
+                self.self_calls_in_branch = max_arm_calls;
                 acc
             }
             Stmt::Assign { value, .. } => self.expr_cost(&value.node),
@@ -600,18 +669,27 @@ impl<'a> CostCtx<'a> {
                         self.queries = self.queries.clone().max_add(Cost::one());
                     }
                     if self.fn_name.as_deref() == Some(name) {
-                        // Direct recursion: halving -> O(log n), else O(n).
+                        // Direct recursion: halving -> O(log n), else O(n);
+                        // >= 2 non-halving calls in same branch -> O(2^n).
                         let halves = args.iter().any(|a| {
                             matches!(
                                 &a.value.node,
                                 Expr::Binary { op: BinOp::Div | BinOp::Shr, .. }
                             )
                         });
+                        if halves {
+                            self.self_halves = true;
+                        }
+                        self.self_calls_in_branch = self.self_calls_in_branch.saturating_add(1);
+                        self.max_self_calls_in_branch =
+                            self.max_self_calls_in_branch.max(self.self_calls_in_branch);
                         acc = acc.max_add(if halves {
                             Cost::factor("log(n)")
                         } else {
                             Cost::factor("n")
                         });
+                    } else if let Some(callee_cost) = self.callee_costs.get(name) {
+                        acc = acc.max_add(callee_cost.clone());
                     }
                 }
                 acc = acc.max_add(self.expr_cost(&callee.node));

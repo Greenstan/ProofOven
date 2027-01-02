@@ -1,9 +1,15 @@
 use crate::common::{
-    apply_discovered_io_sandbox, build_eval_options, emit_io_error, read_source_file,
+    apply_manifest_or_discovered_io_sandbox, build_eval_options, emit_io_error, read_source_file,
 };
+use crate::kitchen::ResolvedConfig;
 use crate::render::{make_table, render_card, RenderConfig};
 use comfy_table::{Cell, Color};
 use proofoven_eval::{Session, Value};
+use proofoven_ir::{
+    lower_and_check, scan_legacy_primitives, DiagnosticEnvelope, OvenVerdict, PrimitiveStatus,
+    Severity,
+};
+use proofoven_syntax::Span;
 use serde::Serialize;
 use serde_json::{json, Value as JsonValue};
 use std::collections::BTreeSet;
@@ -58,18 +64,44 @@ fn is_oven_fence_lang(info: &str) -> Option<String> {
     }
 }
 
+fn fence_marker(line: &str) -> Option<(char, usize, &str)> {
+    let trimmed = line.trim_start();
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == ch).count();
+    if count < 3 {
+        return None;
+    }
+    Some((ch, count, trimmed[count * ch.len_utf8()..].trim()))
+}
+
 fn parse_literate_markdown(src: &str) -> Vec<MdSegment> {
     let mut segments = Vec::new();
     let mut prose_buf = String::new();
     let mut cell_index = 0usize;
+    // R4-UI-05: track outer non-oven fences (e.g. ````markdown) so nested ```oven
+    // documentation blocks are preserved as prose and never executed.
+    let mut outer_fence: Option<(char, usize)> = None;
 
     let lines: Vec<&str> = src.split_inclusive('\n').collect();
     let mut i = 0usize;
     while i < lines.len() {
         let line = lines[i];
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("```") {
-            let info = rest.trim();
+        if let Some((fch, flen)) = outer_fence {
+            prose_buf.push_str(line);
+            if let Some((ch, count, rest)) = fence_marker(line)
+                && ch == fch
+                && count >= flen
+                && rest.is_empty()
+            {
+                outer_fence = None;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some((ch, count, info)) = fence_marker(line) {
             if let Some(lang) = is_oven_fence_lang(info) {
                 if !prose_buf.is_empty() {
                     segments.push(MdSegment::Prose(std::mem::take(&mut prose_buf)));
@@ -82,7 +114,10 @@ fn parse_literate_markdown(src: &str) -> Vec<MdSegment> {
                 while i < lines.len() {
                     let inner = lines[i];
                     raw_block.push_str(inner);
-                    if inner.trim_start().starts_with("```") && inner.trim().chars().all(|c| c == '`')
+                    if let Some((ich, icount, irest)) = fence_marker(inner)
+                        && ich == ch
+                        && icount >= count
+                        && irest.is_empty()
                     {
                         i += 1;
                         break;
@@ -99,6 +134,7 @@ fn parse_literate_markdown(src: &str) -> Vec<MdSegment> {
                 }));
                 continue;
             }
+            outer_fence = Some((ch, count));
         }
         prose_buf.push_str(line);
         i += 1;
@@ -111,15 +147,42 @@ fn parse_literate_markdown(src: &str) -> Vec<MdSegment> {
     segments
 }
 
+fn validate_cell_static(ast: &proofoven_syntax::SourceFile) -> Result<(), String> {
+    let compiled = lower_and_check(ast.clone());
+    for d in &compiled.diagnostics {
+        if d.severity == Severity::Error && d.code != "E_NAME_UNDEFINED" {
+            return Err(format!("[{}] {}", d.code, d.message));
+        }
+    }
+    let broken_legacy: Vec<&'static str> = scan_legacy_primitives(ast)
+        .into_iter()
+        .filter(|f| {
+            (f.in_protocol.is_some() || f.is_import)
+                && matches!(f.primitive.status, PrimitiveStatus::Broken)
+        })
+        .map(|f| f.primitive.name)
+        .collect();
+    if !broken_legacy.is_empty() {
+        return Err(format!(
+            "[E_BROKEN_PRIMITIVE] broken legacy primitive(s) imported: {}",
+            broken_legacy.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 fn eval_code_in_session(session: &mut Session, code: &str) -> Result<Value, String> {
     let trimmed = code.trim();
     if trimmed.is_empty() {
         return Ok(Value::Unit);
     }
 
-    // 1. Primary path: full ProofOven file / multi-statement cell
+    // 1. Primary path: full ProofOven file / multi-statement cell (with static checks)
     match proofoven_syntax::parse(code) {
-        Ok(ast) => session.load_file(&ast),
+        Ok(ast) => {
+            validate_cell_static(&ast)?;
+            session.load_file(&ast)
+        }
         Err(primary_errs) => {
             // 2. Fallback: single expression
             if let Ok(expr) = proofoven_syntax::parse_expr(trimmed) {
@@ -284,14 +347,35 @@ fn render_executed_markdown(
                     }
 
                     if !lines.is_empty() {
+                        // R4-UI-05: split embedded newlines so every line stays inside the
+                        // blockquote and pick a fence strictly longer than any backtick run.
+                        let mut expanded = Vec::new();
+                        let mut max_ticks = 2usize;
+                        for entry in lines {
+                            for sub in entry.split('\n') {
+                                let mut run = 0usize;
+                                for c in sub.chars() {
+                                    if c == '`' {
+                                        run += 1;
+                                        if run > max_ticks {
+                                            max_ticks = run;
+                                        }
+                                    } else {
+                                        run = 0;
+                                    }
+                                }
+                                expanded.push(sub.to_string());
+                            }
+                        }
+                        let fence = "`".repeat(max_ticks + 1);
                         out.push_str("> Output:\n");
-                        out.push_str("> ```text\n");
-                        for line in lines {
+                        out.push_str(&format!("> {fence}text\n"));
+                        for line in expanded {
                             out.push_str("> ");
                             out.push_str(&line);
                             out.push('\n');
                         }
-                        out.push_str("> ```\n");
+                        out.push_str(&format!("> {fence}\n"));
                     }
                     out.push('\n');
                 }
@@ -342,12 +426,15 @@ fn cmd_install_jupyter(kernelspec_dir: Option<&Path>, cfg: &RenderConfig) -> i32
         .unwrap_or_else(|| "oven".to_string());
 
     let kernelspec = json!({
-        "argv": [oven_bin, "kernel", "--stdio"],
+        "argv": [oven_bin, "kernel", "--stdio", "{connection_file}"],
         "display_name": "ProofOven",
         "language": "oven",
         "interrupt_mode": "message",
         "metadata": {
             "debugger": false,
+            "wire_protocol": "stdio-jsonrpc-only",
+            "jupyter_zmq_supported": false,
+            "note": "Jupyter ZMQ/HMAC wire protocol is not implemented; `oven kernel --stdio` speaks line-delimited JSON-RPC only.",
             "proofoven_version": env!("CARGO_PKG_VERSION"),
         }
     });
@@ -373,10 +460,28 @@ fn cmd_install_jupyter(kernelspec_dir: Option<&Path>, cfg: &RenderConfig) -> i32
         return 1;
     }
 
+    let note = "Jupyter ZMQ/HMAC wire protocol is not yet implemented; this kernelspec invokes the line-delimited JSON-RPC bridge (`oven kernel --stdio`).";
+    if cfg.is_sarif() {
+        let diags = vec![DiagnosticEnvelope::warning(
+            "W_KERNEL_NO_ZMQ",
+            Span::default(),
+            note.to_string(),
+        )];
+        cfg.print_json(&crate::sarif::build_sarif(
+            "kernel",
+            &kernel_json_path.display().to_string(),
+            "",
+            &diags,
+        ));
+        return 0;
+    }
+
     if cfg.is_json() {
         cfg.print_json(&json!({
             "ok": true,
             "mode": "install-jupyter",
+            "jupyter_zmq_supported": false,
+            "warning": note,
             "kernelspec_path": kernel_json_path.display().to_string(),
             "kernelspec": kernelspec,
         }));
@@ -390,16 +495,17 @@ fn cmd_install_jupyter(kernelspec_dir: Option<&Path>, cfg: &RenderConfig) -> i32
             cfg.cyan(&kernel_json_path.display().to_string())
         ),
         format!("{}    oven (ProofOven v{})", cfg.dim("Language"), env!("CARGO_PKG_VERSION")),
-        format!("{}       `oven kernel --stdio`", cfg.dim("Bridge")),
+        format!("{}       `oven kernel --stdio` (JSON-RPC bridge)", cfg.dim("Bridge")),
+        format!("{}     {note}", cfg.amber("Note")),
     ];
     print!(
         "{}",
         render_card(
             "ProofOven Jupyter Kernelspec",
-            &cfg.emerald("✓ INSTALLED"),
+            &cfg.amber("⚠ STDIO BRIDGE ONLY"),
             &[sec],
             cfg,
-            Some((52, 211, 153)),
+            Some((245, 194, 66)),
         )
     );
     0
@@ -462,16 +568,28 @@ fn collect_completions(session: &Session, prefix: &str) -> Vec<String> {
 }
 
 fn extract_completion_prefix(code: &str, cursor_pos: Option<usize>) -> (usize, usize, &str) {
-    let end = cursor_pos.unwrap_or(code.len()).min(code.len());
+    // R4-UI-03: clamp byte cursor to a valid UTF-8 char boundary and advance by `ch.len_utf8()`.
+    let mut end = cursor_pos.unwrap_or(code.len()).min(code.len());
+    while end > 0 && !code.is_char_boundary(end) {
+        end -= 1;
+    }
     let slice = &code[..end];
     let start = slice
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .map(|idx| idx + 1)
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map(|(idx, c)| idx + c.len_utf8())
         .unwrap_or(0);
     (start, end, &code[start..end])
 }
 
-fn cmd_stdio_kernel(seed: Option<&str>, device: &str, cfg: &RenderConfig) -> i32 {
+fn cmd_stdio_kernel(
+    seed: Option<&str>,
+    device: &str,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
+    cfg: &RenderConfig,
+) -> i32 {
     let mut opts = match build_eval_options(seed, device, &[]) {
         Ok(o) => o,
         Err(e) => {
@@ -479,7 +597,7 @@ fn cmd_stdio_kernel(seed: Option<&str>, device: &str, cfg: &RenderConfig) -> i32
             return 1;
         }
     };
-    apply_discovered_io_sandbox(&mut opts, None);
+    apply_manifest_or_discovered_io_sandbox(&mut opts, None, resolved, manifest_dir);
     let mut session = Session::new(opts.clone());
     let mut execution_count = 0usize;
 
@@ -644,6 +762,8 @@ pub fn cmd_kernel(
     stdio: bool,
     seed: Option<&str>,
     device: &str,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
     cfg: &RenderConfig,
 ) -> i32 {
     if install_jupyter {
@@ -651,7 +771,7 @@ pub fn cmd_kernel(
     }
 
     if stdio {
-        return cmd_stdio_kernel(seed, device, cfg);
+        return cmd_stdio_kernel(seed, device, resolved, manifest_dir, cfg);
     }
 
     let nb_path = match notebook {
@@ -681,7 +801,7 @@ pub fn cmd_kernel(
             return 1;
         }
     };
-    apply_discovered_io_sandbox(&mut opts, Some(nb_path));
+    apply_manifest_or_discovered_io_sandbox(&mut opts, Some(nb_path), resolved, manifest_dir);
 
     let segments = parse_literate_markdown(&source);
     let mut session = Session::new(opts);
@@ -728,6 +848,31 @@ pub fn cmd_kernel(
             );
             return 1;
         }
+    }
+
+    if cfg.is_sarif() {
+        let mut diags = Vec::new();
+        for rep in &reports {
+            if !rep.ok {
+                diags.push(DiagnosticEnvelope::error(
+                    "E_KERNEL_CELL_FAILED",
+                    OvenVerdict::Raw,
+                    Span {
+                        start: 0,
+                        end: 0,
+                        line: rep.line,
+                        col: 1,
+                    },
+                    format!(
+                        "cell #{} failed: {}",
+                        rep.index,
+                        rep.error.as_deref().unwrap_or("execution failed")
+                    ),
+                ));
+            }
+        }
+        cfg.print_json(&crate::sarif::build_sarif("kernel", &display_path, &source, &diags));
+        return if all_ok { 0 } else { 1 };
     }
 
     if cfg.is_json() {

@@ -1,4 +1,5 @@
 use super::emit_core::Codegen;
+use super::ident::{mangle_rust_fn_name, mangle_rust_ident};
 use super::types::{RustType, MAX_STACK_ARRAY_LEN};
 use proofoven_syntax::{BinOp, Expr, UnaryOp};
 
@@ -14,7 +15,7 @@ impl Codegen {
                 let ty = self
                     .lookup_var(name)
                     .ok_or_else(|| format!("unknown identifier `{name}`"))?;
-                Ok((name.clone(), ty))
+                Ok((mangle_rust_ident(name), ty))
             }
             Expr::Index { base, index } => {
                 let (bc, bt) = self.emit_expr_borrowed(&base.node, None)?;
@@ -116,10 +117,11 @@ impl Codegen {
                 let ty = self
                     .lookup_var(name)
                     .ok_or_else(|| format!("unknown identifier `{name}`"))?;
+                let rname = mangle_rust_ident(name);
                 if ty.is_copy() {
-                    Ok((name.clone(), ty))
+                    Ok((rname, ty))
                 } else {
-                    Ok((format!("{name}.clone()"), ty))
+                    Ok((format!("{rname}.clone()"), ty))
                 }
             }
             Expr::Unary { op, expr: inner } => {
@@ -376,7 +378,7 @@ impl Codegen {
                         }
                     }
                 }
-                Ok((format!("{name}({})", arg_codes.join(", ")), sig.ret))
+                Ok((format!("{}({})", mangle_rust_fn_name(&name), arg_codes.join(", ")), sig.ret))
             }
             Expr::ListComp {
                 elem,

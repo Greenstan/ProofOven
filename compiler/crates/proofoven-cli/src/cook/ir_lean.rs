@@ -188,7 +188,24 @@ pub(super) fn cook_to_lean(
         }
     }
 
-    if let Some(dir) = out_dir {
+    let manifest_lean_out = if out_dir.is_none() {
+        crate::kitchen::discover_kitchen(None, None)
+            .ok()
+            .flatten()
+            .and_then(|k| {
+                k.manifest
+                    .cook
+                    .lean
+                    .as_ref()
+                    .and_then(|l| l.out_dir.as_ref())
+                    .map(|d| crate::kitchen::resolve_dir_against_manifest(d, Some(&k.dir)))
+            })
+    } else {
+        None
+    };
+    let effective_out = out_dir.or(manifest_lean_out.as_deref());
+
+    if let Some(dir) = effective_out {
         if let Err(e) = fs::create_dir_all(dir) {
             emit_io_error(
                 &dir.display().to_string(),

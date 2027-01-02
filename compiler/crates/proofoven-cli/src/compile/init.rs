@@ -110,12 +110,12 @@ test "{name} ML-KEM-768 round-trip":
             r#"// {name} — ProofOven symmetric cipher starter
 level L1
 
-fn xor_enc(pt: Z_256[*], key: Z_256[*]) -> Z_256[*]:
-  [ pt[i] ^ key[i % len(key)] | i in 0..len(pt) ]
+fn xor_enc(pt: Byte[*], key: Byte[*]) -> Byte[*]:
+  return bytes([ pt[i] xor key[i % len(key)] | i in 0..len(pt) ])
 
 test "{name} round-trip":
-  pt = [1, 2, 3, 4]
-  k = [42, 7]
+  pt = hex"01020304"
+  k = hex"2a07"
   assert(xor_enc(xor_enc(pt, k), k) == pt, "xor must invert itself")
 "#
         ),
@@ -124,8 +124,10 @@ test "{name} round-trip":
 level L1
 import std.hash.SHA256
 
-zk_tx {safe_ident}_Transfer(pub commitment: Bits(256); priv preimage: Bits(256)):
-  require SHA256(preimage) == commitment
+zk_tx {safe_ident}_Transfer(commitment: Bits(256))
+  private: (preimage: Bits(256))
+  require:
+    SHA256(preimage) == commitment
 
 test "{name} sanity":
   assert(1 + 1 == 2)
@@ -169,7 +171,14 @@ test "{name} sanity":
         }
     }
 
-    if cfg.is_json() {
+    if cfg.is_sarif() {
+        cfg.print_json(&crate::sarif::build_sarif(
+            "init",
+            &main_oven.display().to_string(),
+            &oven_content,
+            &[],
+        ));
+    } else if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": true,
             "name": name,

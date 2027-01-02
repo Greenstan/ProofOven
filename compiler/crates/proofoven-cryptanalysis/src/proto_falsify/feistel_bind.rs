@@ -1,7 +1,7 @@
 use crate::witness::AttackWitness;
 use proofoven_eval::{EvalSession, Value};
 use proofoven_ir::type_canon::CanonType;
-use proofoven_syntax::{Param, TypeExpr};
+use proofoven_syntax::{Expr, Param, TypeExpr};
 
 use super::driver::CandidateFn;
 use super::eval_session::{
@@ -195,7 +195,22 @@ fn classify_feistel_param(ty: Option<&TypeExpr>) -> ParamKind {
         return ParamKind::Unknown;
     };
     match ty {
-        TypeExpr::Bits(_) | TypeExpr::Word(_) => ParamKind::WordInt,
+        TypeExpr::Bits(width) => {
+            let is_supported_width = match width.as_deref() {
+                None => true,
+                Some(expr) => match &expr.node {
+                    Expr::Int(64) => true,
+                    Expr::BigInt(s) => s.replace('_', "").parse::<i128>() == Ok(64),
+                    _ => false,
+                },
+            };
+            if is_supported_width {
+                ParamKind::WordBytes
+            } else {
+                ParamKind::Other
+            }
+        }
+        TypeExpr::Word(_) => ParamKind::WordInt,
         TypeExpr::Named { path, .. } => match path.last().map(String::as_str) {
             Some("Bytes" | "Hex") => ParamKind::WordBytes,
             Some("Int" | "Nat" | "U64" | "Word64") => ParamKind::WordInt,
@@ -219,7 +234,19 @@ fn classify_feistel_param(ty: Option<&TypeExpr>) -> ParamKind {
                 ParamKind::Other
             }
         }
-        TypeExpr::Array { .. } => ParamKind::KeyList,
+        TypeExpr::Array { elem, .. } => match classify_feistel_param(Some(elem)) {
+            ParamKind::WordBytes | ParamKind::WordInt | ParamKind::Unknown => ParamKind::KeyList,
+            ParamKind::Other
+                if matches!(
+                    elem.as_ref(),
+                    TypeExpr::Named { path, .. }
+                        if matches!(path.last().map(String::as_str), Some("Any" | "_"))
+                ) =>
+            {
+                ParamKind::KeyList
+            }
+            _ => ParamKind::Other,
+        },
         TypeExpr::Fn { .. } => ParamKind::FnArg,
         _ => ParamKind::Other,
     }
@@ -287,7 +314,8 @@ fn prefer_bytes_rep(params: &[Param]) -> bool {
 
 fn canon_may_be_feistel_half(c: &CanonType) -> bool {
     match c {
-        CanonType::Bits(_)
+        CanonType::Bits(Some(64))
+        | CanonType::Bits(None)
         | CanonType::Word(_)
         | CanonType::Int
         | CanonType::Nat

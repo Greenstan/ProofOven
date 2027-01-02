@@ -325,7 +325,7 @@ fn oob_idx_mul_zero(arr: Int[2], i: Int) -> Int:
     let div_fn_start = rust.find("fn div_zero_mul_zero").expect("missing div_zero_mul_zero");
     let div_fn_end = rust[div_fn_start..].find("}\n").unwrap() + div_fn_start;
     assert!(
-        rust[div_fn_start..div_fn_end].contains(" / "),
+        rust[div_fn_start..div_fn_end].contains(".div_euclid(0i64)"),
         "(1 / 0) * 0 was illegally folded:\n{}",
         &rust[div_fn_start..div_fn_end]
     );

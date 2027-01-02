@@ -1,7 +1,9 @@
 use proofoven_ir::{ProtoItem, TypedIr};
 use proofoven_syntax::ast::{Level, ProtoStmt, Spanned, TopDecl};
 
-use crate::cryptocode::{ascii_to_latex_text, escape_latex_text, render_expr, render_ident};
+use crate::cryptocode::{
+    ascii_to_latex_math, escape_latex_text, render_expr, render_ident, sanitize_latex_label,
+};
 
 #[derive(Debug, Clone)]
 enum SequenceStep {
@@ -173,7 +175,7 @@ fn render_single_diagram(
     }
 
     out.push_str("\\end{tikzpicture}\n");
-    let safe_label = name.to_lowercase().replace('_', "-");
+    let safe_label = sanitize_latex_label(name);
     out.push_str(&format!(
         "\\caption{{Message-flow sequence diagram for $\\mathsf{{{}}}${draft_note}.}}\n",
         escape_latex_text(name)
@@ -191,7 +193,7 @@ fn render_fallback_proto_item_tikz(item: &ProtoItem, level: Level) -> String {
     };
     let steps = vec![SequenceStep::RoundBanner(format!(
         "Rounds: ${}$",
-        ascii_to_latex_text(&item.rounds_expr)
+        ascii_to_latex_math(&item.rounds_expr)
     ))];
     render_single_diagram(&item.name, &parties, &steps, level)
 }

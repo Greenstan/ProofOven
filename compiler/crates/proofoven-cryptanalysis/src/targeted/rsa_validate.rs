@@ -421,10 +421,7 @@ pub(super) fn validate_rsa_crt(
     if !t.primes.is_empty() {
         validate_multiprime_crt(t, name, policy, checks, witnesses, diagnostics, searched)
     } else if !supplied_private {
-        checks.push(CheckResult::skipped(
-            "RSA CRT key consistency",
-            "no private/CRT components supplied (public-only audit)",
-        ));
+        // Public-only RSA keys legitimately carry no private/CRT components to validate.
         true
     } else {
         validate_two_prime_crt(t, name, policy, checks, witnesses, diagnostics, searched)

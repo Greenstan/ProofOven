@@ -2,7 +2,7 @@ use super::analysis_collect::eval_const_i64;
 use super::analysis_types::infer_expr_type;
 use super::types::{FnSig, RustType};
 use proofoven_syntax::Expr;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct VarUseStats {
@@ -18,7 +18,7 @@ pub(super) struct VarUseStats {
     pub(super) init_all_byte_zeros_len: Option<usize>,
 }
 
-pub(super) fn collect_reads_expr(expr: &Expr, reads: &mut HashSet<String>) {
+pub(super) fn collect_reads_expr(expr: &Expr, reads: &mut BTreeSet<String>) {
     match expr {
         Expr::Ident(n) => {
             reads.insert(n.clone());
@@ -80,7 +80,7 @@ pub(super) fn collect_reads_expr(expr: &Expr, reads: &mut HashSet<String>) {
     }
 }
 
-pub(super) fn is_const_byte_init_comp(expr: &Expr, const_ints: &HashMap<String, i64>) -> Option<usize> {
+pub(super) fn is_const_byte_init_comp(expr: &Expr, const_ints: &BTreeMap<String, i64>) -> Option<usize> {
     if let Expr::ListComp {
         elem,
         iter,
@@ -112,12 +112,12 @@ pub(super) fn is_const_byte_init_comp(expr: &Expr, const_ints: &HashMap<String, 
 
 pub(super) fn collect_call_sites_expr(
     expr: &Expr,
-    var_types: &HashMap<String, RustType>,
-    const_types: &HashMap<String, RustType>,
-    const_ints: &HashMap<String, i64>,
-    fn_sigs: &HashMap<String, FnSig>,
+    var_types: &BTreeMap<String, RustType>,
+    const_types: &BTreeMap<String, RustType>,
+    const_ints: &BTreeMap<String, i64>,
+    fn_sigs: &BTreeMap<String, FnSig>,
     has_hex_import: bool,
-    call_sites: &mut HashMap<String, Vec<Vec<Option<RustType>>>>,
+    call_sites: &mut BTreeMap<String, Vec<Vec<Option<RustType>>>>,
 ) {
     match expr {
         Expr::Call { callee, args, .. } => {

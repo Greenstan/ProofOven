@@ -69,10 +69,22 @@ fn format_type(ty: &TypeExpr) -> String {
         TypeExpr::Bits(Some(e)) => format!("Bits({})", format_expr(e, 0)),
         TypeExpr::Bits(None) => "Bits(*)".to_string(),
         TypeExpr::Word(e) => format!("Word({})", format_expr(e, 0)),
-        TypeExpr::Array { elem, len } => match len {
-            Some(l) => format!("{}[{}]", format_type(elem), format_expr(l, 0)),
-            None => format!("{}[*]", format_type(elem)),
-        },
+        TypeExpr::Array { elem, len } => {
+            let mut dims = vec![len.as_deref()];
+            let mut cur = elem.as_ref();
+            while let TypeExpr::Array { elem: inner, len: inner_len } = cur {
+                dims.push(inner_len.as_deref());
+                cur = inner.as_ref();
+            }
+            let mut out = format_type(cur);
+            for d in dims {
+                match d {
+                    Some(l) => out.push_str(&format!("[{}]", format_expr(l, 0))),
+                    None => out.push_str("[*]"),
+                }
+            }
+            out
+        }
         TypeExpr::Tuple(xs) => format!(
             "({})",
             xs.iter().map(format_type).collect::<Vec<_>>().join(", ")

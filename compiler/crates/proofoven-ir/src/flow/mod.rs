@@ -20,5 +20,5 @@ mod types;
 
 pub(crate) use call_eval::map_call_args_to_params;
 pub use types::{
-    CallableRole, FunctionFlowSummary, ParamFlow, ParamPolicy, ProgramFlowAnalysis,
+    CallableRole, FunctionFlowSummary, HofMaskCall, ParamFlow, ParamPolicy, ProgramFlowAnalysis,
 };

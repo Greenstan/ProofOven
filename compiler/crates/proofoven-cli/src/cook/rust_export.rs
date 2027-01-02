@@ -112,11 +112,20 @@ pub(super) fn cook_to_rust(
             cert_path_str = Some(cp);
         }
 
+        // DEEP-AUX-06: Fail closed whenever safe-Rust guarantees are violated under `--certify`.
+        if !forbid_unsafe || !zero_unsafe {
+            emit_io_error(
+                &loaded.path,
+                "generated Rust failed safe-Rust check (`#![forbid(unsafe_code)]` / zero `unsafe` tokens)",
+                cfg,
+            );
+            return 5;
+        }
         // DEEP-AUX-06: Live Lean 4 verification runs ONLY when `--verify` is explicitly
         // requested, and `lean_verified` is true ONLY when live Lean 4 actually executed
         // and passed with 0 errors, 0 `sorry`, clean `#print axioms` audit, and safe Rust.
         let mut lean_verified = false;
-        let mut lean_status = "not_verified".to_string();
+        let mut lean_status = "unverified_structural_only".to_string();
         let mut axioms_used: Vec<String> = Vec::new();
         let mut axiom_audit_clean: Option<bool> = None;
         let mut elapsed_ms: Option<u64> = None;
@@ -268,13 +277,15 @@ pub(super) fn cook_to_rust(
             return 1;
         }
 
-        match run_aeneas_pipeline(
-            charon.as_deref().unwrap(),
-            aeneas.as_deref().unwrap(),
-            stem,
-            &rust_src,
-            out_dir,
-        ) {
+        let (Some(charon_bin), Some(aeneas_bin)) = (charon.as_deref(), aeneas.as_deref()) else {
+            emit_io_error(
+                &loaded.path,
+                "internal error: charon/aeneas path missing after check",
+                cfg,
+            );
+            return 1;
+        };
+        match run_aeneas_pipeline(charon_bin, aeneas_bin, stem, &rust_src, out_dir) {
             Ok(meta) => aeneas_meta = Some(meta),
             Err(err) => {
                 emit_io_error(&loaded.path, &err, cfg);

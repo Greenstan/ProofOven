@@ -1,8 +1,35 @@
 use super::position::span_to_lsp_range;
+use proofoven_cryptanalysis::plugin_registry::DetectorRegistry;
 use proofoven_ir::{check_adequacy, lower_and_check, Severity, TypedIr};
 use proofoven_syntax::SourceFile;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    let raw = uri.strip_prefix("file://")?;
+    let mut bytes = Vec::with_capacity(raw.len());
+    let raw_bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < raw_bytes.len() {
+        if raw_bytes[i] == b'%'
+            && i + 2 < raw_bytes.len()
+            && let (Some(h), Some(l)) = (
+                (raw_bytes[i + 1] as char).to_digit(16),
+                (raw_bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            bytes.push(((h << 4) | l) as u8);
+            i += 3;
+        } else {
+            bytes.push(raw_bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(bytes).ok()?;
+    let path = PathBuf::from(decoded);
+    if path.exists() { Some(path) } else { None }
+}
 
 pub(super) fn read_lsp_message(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut content_length: Option<usize> = None;
@@ -48,7 +75,10 @@ pub(super) fn write_lsp_message(writer: &mut impl Write, payload: &Value) -> io:
     writer.flush()
 }
 
-pub(super) fn analyze_for_lsp(text: &str) -> (Option<SourceFile>, Option<TypedIr>, Vec<Value>) {
+pub(super) fn analyze_for_lsp_with_uri(
+    uri: Option<&str>,
+    text: &str,
+) -> (Option<SourceFile>, Option<TypedIr>, Vec<Value>) {
     let ast = match proofoven_syntax::parse(text) {
         Ok(a) => a,
         Err(errs) => {
@@ -71,6 +101,20 @@ pub(super) fn analyze_for_lsp(text: &str) -> (Option<SourceFile>, Option<TypedIr
     let compiled = lower_and_check(ast.clone());
     let mut diags = compiled.diagnostics;
     diags.extend(check_adequacy(&compiled.ir));
+    diags.extend(DetectorRegistry::validate_oven_plugins(&ast));
+    diags.extend(crate::bake::validate_claim_notion_resolution(
+        &ast,
+        &compiled.ir,
+    ));
+    if let Some(path) = uri.and_then(file_uri_to_path) {
+        diags.extend(crate::compile::validate_file_imports(
+            &path,
+            &ast,
+            compiled.ir.level,
+            None,
+            None,
+        ));
+    }
     let diags = crate::common::dedup_diagnostics(diags);
 
     let json_diags = diags

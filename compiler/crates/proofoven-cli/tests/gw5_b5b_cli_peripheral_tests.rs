@@ -435,7 +435,7 @@ fn resolve_law_harness_loads_user_helpers_constants_and_modules() {
 
 const EXPECT_TAG_LEN = 16
 
-fn ident(x: Bits(*)) -> Bits(*):
+fn ident(x: (Bits(*), Bits(*))) -> (Bits(*), Bits(*)):
   return x
 
 module Helpers:
@@ -471,7 +471,7 @@ stub SessionCipher : AEAD:
     let mod_src = r#"level L1
 
 module Wrap:
-  fn wrap_id(x: Bits(*)) -> Bits(*):
+  fn wrap_id(x):
     return x
 
   stub InnerCipher : AEAD:

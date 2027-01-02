@@ -254,7 +254,7 @@ fn deep_aux_06_cook_certify_without_verify_never_claims_certified_or_verified() 
     let json: serde_json::Value = serde_json::from_slice(&js_out.stdout).expect("valid JSON");
     assert_eq!(json["ok"], true);
     assert_eq!(json["cert"]["lean_verified"], false);
-    assert_eq!(json["cert"]["lean_status"], "not_verified");
+    assert_eq!(json["cert"]["lean_status"], "unverified_structural_only");
     assert_eq!(json["cert"]["semantic_translation_verified"], false);
     assert_eq!(json["cert"]["scope"], "structural_digest_metadata_only");
 

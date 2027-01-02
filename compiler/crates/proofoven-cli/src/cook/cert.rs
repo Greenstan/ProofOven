@@ -1,12 +1,140 @@
 use proofoven_syntax::{SourceFile, TopDecl};
 
+/// Strip Rust line/block comments and string literals before scanning for bare `unsafe`
+/// tokens so comments or string data never cause false positives (`DEEP-AUX-06`).
+fn strip_comments_and_strings(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut out = String::with_capacity(len);
+    while i < len {
+        // Line comment `// ...`
+        if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Block comment `/* ... */`
+        if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        // Raw string literal `r#"..."#`
+        if bytes[i] == b'r' && i + 1 < len && (bytes[i + 1] == b'#' || bytes[i + 1] == b'"') {
+            let mut j = i + 1;
+            let mut hashes = 0usize;
+            while j < len && bytes[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < len && bytes[j] == b'"' {
+                j += 1;
+                while j < len {
+                    if bytes[j] == b'"' {
+                        let mut k = 0usize;
+                        while k < hashes && j + 1 + k < len && bytes[j + 1 + k] == b'#' {
+                            k += 1;
+                        }
+                        if k == hashes {
+                            j += 1 + hashes;
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                i = j;
+                out.push(' ');
+                continue;
+            }
+        }
+        // Character literal: `'\u{...}'`, `'\x..'`, `'\.'`, or `'.'`
+        // Checked before `"` so `let q = '"';` cannot start a fake string literal,
+        // without swallowing Rust lifetimes like `'a` or `'static`.
+        if bytes[i] == b'\'' {
+            if i + 1 < len && bytes[i + 1] == b'\\' {
+                if i + 3 < len && bytes[i + 2] == b'u' && bytes[i + 3] == b'{' {
+                    let mut j = i + 4;
+                    while j < len && (bytes[j].is_ascii_hexdigit() || bytes[j] == b'_') {
+                        j += 1;
+                    }
+                    if j > i + 4 && j + 1 < len && bytes[j] == b'}' && bytes[j + 1] == b'\'' {
+                        i = j + 2;
+                        out.push(' ');
+                        continue;
+                    }
+                } else if i + 5 < len
+                    && bytes[i + 2] == b'x'
+                    && bytes[i + 3].is_ascii_hexdigit()
+                    && bytes[i + 4].is_ascii_hexdigit()
+                    && bytes[i + 5] == b'\''
+                {
+                    i += 6;
+                    out.push(' ');
+                    continue;
+                } else if i + 3 < len && bytes[i + 2].is_ascii() && bytes[i + 3] == b'\'' {
+                    i += 4;
+                    out.push(' ');
+                    continue;
+                }
+            } else if let Some(ch) = src[i + 1..].chars().next() {
+                let next_i = i + 1 + ch.len_utf8();
+                if ch != '\'' && ch != '\\' && next_i < len && bytes[next_i] == b'\'' {
+                    i = next_i + 1;
+                    out.push(' ');
+                    continue;
+                }
+            }
+        }
+        // Regular string literal `"..."`
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        let Some(ch) = src[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 pub(super) fn has_unsafe_rust_token(src: &str) -> bool {
     let body = src
         .lines()
         .filter(|l| !l.trim_start().starts_with("#![forbid(unsafe_code)]"))
         .collect::<Vec<_>>()
         .join("\n");
-    body.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+    let stripped = strip_comments_and_strings(&body);
+    stripped
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|tok| tok == "unsafe")
 }
 
@@ -182,7 +310,6 @@ pub fn emit_rust_codegen_cert_lean(
     let ir_blake3_comment = sanitize_lean_comment_line(ir_blake3);
     let rust_blake3_comment = sanitize_lean_comment_line(rust_blake3);
     let src_escaped = escape_lean_string(source_path);
-    let stem_escaped = escape_lean_string(stem);
     let oven_blake3_escaped = escape_lean_string(oven_blake3);
     let ir_blake3_escaped = escape_lean_string(ir_blake3);
     let rust_blake3_escaped = escape_lean_string(rust_blake3);
@@ -191,9 +318,10 @@ pub fn emit_rust_codegen_cert_lean(
 
     let fn_count = exported_fns.len();
     let lean = format!(
-        r#"-- ProofOven Tier-0 Structural Digest & Provenance Certificate
+        r#"-- ProofOven Tier-0 Structural Digest & Provenance Receipt
 -- Scope      : Structural BLAKE3 digest & safe-Rust metadata only
---              (NOT full Rust semantic translation equivalence).
+--              (NOT a proof of full Rust semantic translation equivalence;
+--               contains NO fake ProofCertificateV1 hop).
 -- Source     : {source_comment}
 -- Oven BLAKE3: {oven_blake3_comment}
 -- IR   BLAKE3: {ir_blake3_comment}
@@ -202,9 +330,8 @@ import ProofOven.Kernel.Cert
 
 namespace {module_name}
 
-open ProofOven.Kernel
-
-/-- Structural provenance witness binding `.oven` source, `TypedIR`, and generated Rust digests. -/
+/-- Structural provenance witness binding `.oven` source, `TypedIR`, and generated Rust digests.
+    This record does NOT prove behavioral/semantic equivalence between `.oven` and Rust. -/
 structure RustCodegenWitness where
   schemaVersion     : Nat := 1
   sourcePath        : String
@@ -227,21 +354,6 @@ def witness : RustCodegenWitness := {{
   exportedFunctions := [{fn_list}]
 }}
 
-/-- Embedded `ProofOven.Kernel.ProofCertificateV1` recording structural digest provenance metadata. -/
-def kernelCert : ProofCertificateV1 String := {{
-  schemaVersion       := 1
-  protocolBlake3      := "{oven_blake3_escaped}"
-  scenarioId          := "rust_codegen_tier0:{stem_escaped}"
-  rigorLevel          := .L3
-  targetClaim         := .gameIndist
-  declaredAssumptions := ["safe_rust_subset", "forbid_unsafe_code", "blake3_provenance_lock"]
-  hops                := [
-    .eggEquiv "OvenTypedIR" "SafeRustStageB" ["forbid_unsafe_code", "blake3_provenance_lock"]
-  ]
-  finalBoundAst       := .zero
-  axiomPolicy         := .strictClassical
-}}
-
 theorem witness_safe_rust :
     witness.forbidUnsafeCode = true ∧ witness.zeroUnsafeTokens = true := by
   exact ⟨rfl, rfl⟩
@@ -256,18 +368,35 @@ theorem witness_exports_preserved :
     witness.exportedFunctions.length = {fn_count} := by
   rfl
 
-theorem kernel_cert_strict_l3_valid :
-    kernelCert.isStrictL3Valid = true := by
-  decide
-
 #print axioms witness_safe_rust
 #print axioms witness_digests_valid
 #print axioms witness_exports_preserved
-#print axioms kernel_cert_strict_l3_valid
 
 end {module_name}
 "#
     );
 
     (module_name, lean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_unsafe_rust_token;
+
+    #[test]
+    fn rev_m10_char_literal_quote_cannot_mask_unsafe() {
+        assert!(has_unsafe_rust_token("let q = '\"'; unsafe { do_evil(); }"));
+        assert!(has_unsafe_rust_token("let q = b'\"'; unsafe { do_evil(); }"));
+        assert!(has_unsafe_rust_token("let c = '\\''; let q = '\"'; unsafe {}"));
+        assert!(has_unsafe_rust_token("let c = '\\\\'; unsafe {}"));
+        assert!(has_unsafe_rust_token("let c = '\\x22'; unsafe {}"));
+        assert!(has_unsafe_rust_token("let c = '\\u{22}'; unsafe {}"));
+        assert!(has_unsafe_rust_token("let c = 'λ'; unsafe {}"));
+        assert!(has_unsafe_rust_token("fn f<'a>(x: &'a str) { let q = '\"'; unsafe {} }"));
+        assert!(has_unsafe_rust_token("'outer: loop { let q = '\"'; unsafe {} }"));
+        assert!(!has_unsafe_rust_token("let s: &'static str = \"unsafe\";"));
+        assert!(!has_unsafe_rust_token("fn f<'a>(x: &'a str) -> &'a str { x }"));
+        assert!(!has_unsafe_rust_token("let s = \"safe \\\"unsafe\\\" string\"; // unsafe\n/* unsafe */"));
+        assert!(!has_unsafe_rust_token("let r = r#\"a'b unsafe \"#;"));
+    }
 }

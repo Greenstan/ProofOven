@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::ast_helpers::{
     collect_expr_idents,
     collect_pattern_idents,
-    expr_calls_verify,
+    expr_calls_verify_excluding_local_fns,
+    is_ignored_verify_callee,
     make_heuristic_witness,
 };
 use super::replay::collect_proto_state_vars;
@@ -148,8 +149,12 @@ fn collect_zkp_data_used_vars(body: &[Spanned<ProtoStmt>], out: &mut BTreeSet<St
     }
 }
 
-fn expr_is_cryptographic_verify(expr: &Expr) -> bool {
-    if expr_calls_verify(expr) {
+fn expr_is_cryptographic_verify(
+    expr: &Expr,
+    local_fns: &BTreeSet<String>,
+    threshold_receivers: &BTreeSet<String>,
+) -> bool {
+    if expr_calls_verify_excluding_local_fns(expr, local_fns, threshold_receivers) {
         return true;
     }
     match expr {
@@ -157,9 +162,12 @@ fn expr_is_cryptographic_verify(expr: &Expr) -> bool {
             // An equality relation that includes a call is a plausible algebraic
             // proof check; a pure predicate such as `len(pi) > 0` is not.
             matches!(expr_op(expr), Some(BinOp::Eq))
-                && (expr_contains_call(&lhs.node) || expr_contains_call(&rhs.node))
+                && (expr_contains_call(&lhs.node, local_fns, threshold_receivers)
+                    || expr_contains_call(&rhs.node, local_fns, threshold_receivers))
         }
-        Expr::Unary { expr, .. } => expr_is_cryptographic_verify(&expr.node),
+        Expr::Unary { expr, .. } => {
+            expr_is_cryptographic_verify(&expr.node, local_fns, threshold_receivers)
+        }
         _ => false,
     }
 }
@@ -171,19 +179,31 @@ fn expr_op(expr: &Expr) -> Option<BinOp> {
     }
 }
 
-fn expr_contains_call(expr: &Expr) -> bool {
+fn expr_contains_call(
+    expr: &Expr,
+    local_fns: &BTreeSet<String>,
+    threshold_receivers: &BTreeSet<String>,
+) -> bool {
     match expr {
-        Expr::Call { .. } => true,
+        Expr::Call { callee, args, .. } => {
+            let ignored = is_ignored_verify_callee(&callee.node, local_fns, threshold_receivers);
+            !ignored
+                || expr_contains_call(&callee.node, local_fns, threshold_receivers)
+                || args
+                    .iter()
+                    .any(|x| expr_contains_call(&x.value.node, local_fns, threshold_receivers))
+        }
         Expr::Unary { expr, .. }
         | Expr::InlineSample(expr)
         | Expr::Card(expr)
-        | Expr::Prob(expr) => expr_contains_call(&expr.node),
+        | Expr::Prob(expr) => expr_contains_call(&expr.node, local_fns, threshold_receivers),
         Expr::Binary { lhs, rhs, .. } => {
-            expr_contains_call(&lhs.node) || expr_contains_call(&rhs.node)
+            expr_contains_call(&lhs.node, local_fns, threshold_receivers)
+                || expr_contains_call(&rhs.node, local_fns, threshold_receivers)
         }
-        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
-            xs.iter().any(|x| expr_contains_call(&x.node))
-        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => xs
+            .iter()
+            .any(|x| expr_contains_call(&x.node, local_fns, threshold_receivers)),
         _ => false,
     }
 }
@@ -192,6 +212,8 @@ pub(super) fn detect_missing_zkp_vfy(
     proto_name: &str,
     body: &[Spanned<ProtoStmt>],
     proto_span: Span,
+    local_unverified_verify_fns: &BTreeSet<String>,
+    threshold_receivers: &BTreeSet<String>,
     witnesses: &mut Vec<AttackWitness>,
 ) {
     let mut tuple_vars = BTreeSet::new();
@@ -247,12 +269,15 @@ pub(super) fn detect_missing_zkp_vfy(
         ));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scan_stmt(
         proto_name: &str,
         party: &str,
         stmt: &Spanned<Stmt>,
         proof_like: &BTreeSet<String>,
         state_vars: &BTreeSet<String>,
+        local_fns: &BTreeSet<String>,
+        threshold_receivers: &BTreeSet<String>,
         pending: &mut BTreeMap<String, BTreeMap<String, Span>>,
         flagged: &mut BTreeSet<(String, String)>,
         out: &mut Vec<AttackWitness>,
@@ -268,7 +293,7 @@ pub(super) fn detect_missing_zkp_vfy(
                 }
             }
             Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
-                if expr_is_cryptographic_verify(&cond.node) {
+                if expr_is_cryptographic_verify(&cond.node, local_fns, threshold_receivers) {
                     let mut checked = BTreeSet::new();
                     collect_expr_idents(&cond.node, &mut checked);
                     if let Some(list) = pending.get_mut(party) {
@@ -278,7 +303,13 @@ pub(super) fn detect_missing_zkp_vfy(
                     }
                 }
             }
-            Stmt::Expr(e) if expr_calls_verify(&e.node) => {
+            Stmt::Expr(e)
+                if expr_calls_verify_excluding_local_fns(
+                    &e.node,
+                    local_fns,
+                    threshold_receivers,
+                ) =>
+            {
                 let mut checked = BTreeSet::new();
                 collect_expr_idents(&e.node, &mut checked);
                 if let Some(list) = pending.get_mut(party) {
@@ -321,23 +352,67 @@ pub(super) fn detect_missing_zkp_vfy(
                 ..
             } => {
                 for s in then_branch {
-                    scan_stmt(proto_name, party, s, proof_like, state_vars, pending, flagged, out);
+                    scan_stmt(
+                        proto_name,
+                        party,
+                        s,
+                        proof_like,
+                        state_vars,
+                        local_fns,
+                        threshold_receivers,
+                        pending,
+                        flagged,
+                        out,
+                    );
                 }
                 if let Some(eb) = else_branch {
                     for s in eb {
-                        scan_stmt(proto_name, party, s, proof_like, state_vars, pending, flagged, out);
+                        scan_stmt(
+                            proto_name,
+                            party,
+                            s,
+                            proof_like,
+                            state_vars,
+                            local_fns,
+                            threshold_receivers,
+                            pending,
+                            flagged,
+                            out,
+                        );
                     }
                 }
             }
             Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
                 for s in body {
-                    scan_stmt(proto_name, party, s, proof_like, state_vars, pending, flagged, out);
+                    scan_stmt(
+                        proto_name,
+                        party,
+                        s,
+                        proof_like,
+                        state_vars,
+                        local_fns,
+                        threshold_receivers,
+                        pending,
+                        flagged,
+                        out,
+                    );
                 }
             }
             Stmt::Match { arms, .. } => {
                 for (_, body) in arms {
                     for s in body {
-                        scan_stmt(proto_name, party, s, proof_like, state_vars, pending, flagged, out);
+                        scan_stmt(
+                            proto_name,
+                            party,
+                            s,
+                            proof_like,
+                            state_vars,
+                            local_fns,
+                            threshold_receivers,
+                            pending,
+                            flagged,
+                            out,
+                        );
                     }
                 }
             }
@@ -345,11 +420,14 @@ pub(super) fn detect_missing_zkp_vfy(
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scan_proto(
         proto_name: &str,
         stmts: &[Spanned<ProtoStmt>],
         proof_like: &BTreeSet<String>,
         state_vars: &BTreeSet<String>,
+        local_fns: &BTreeSet<String>,
+        threshold_receivers: &BTreeSet<String>,
         pending: &mut BTreeMap<String, BTreeMap<String, Span>>,
         flagged: &mut BTreeSet<(String, String)>,
         out: &mut Vec<AttackWitness>,
@@ -359,7 +437,15 @@ pub(super) fn detect_missing_zkp_vfy(
                 ProtoStmt::ManualRound { body, .. }
                 | ProtoStmt::LoopRound { body, .. }
                 | ProtoStmt::Phase { body, .. } => scan_proto(
-                    proto_name, body, proof_like, state_vars, pending, flagged, out,
+                    proto_name,
+                    body,
+                    proof_like,
+                    state_vars,
+                    local_fns,
+                    threshold_receivers,
+                    pending,
+                    flagged,
+                    out,
                 ),
                 ProtoStmt::SendArrow { to, msg, .. } => {
                     let mut idents = BTreeSet::new();
@@ -377,7 +463,16 @@ pub(super) fn detect_missing_zkp_vfy(
                 ProtoStmt::PartyBlock { party, body } => {
                     for s in body {
                         scan_stmt(
-                            proto_name, party, s, proof_like, state_vars, pending, flagged, out,
+                            proto_name,
+                            party,
+                            s,
+                            proof_like,
+                            state_vars,
+                            local_fns,
+                            threshold_receivers,
+                            pending,
+                            flagged,
+                            out,
                         );
                     }
                 }
@@ -409,14 +504,31 @@ pub(super) fn detect_missing_zkp_vfy(
                     }
                     for s in body {
                         scan_stmt(
-                            proto_name, &actor, s, proof_like, state_vars, pending, flagged, out,
+                            proto_name,
+                            &actor,
+                            s,
+                            proof_like,
+                            state_vars,
+                            local_fns,
+                            threshold_receivers,
+                            pending,
+                            flagged,
+                            out,
                         );
                     }
                 }
                 ProtoStmt::Stmt(s) => {
                     let sp = Spanned::new(s.clone(), item.span);
                     scan_stmt(
-                        proto_name, "Receiver", &sp, proof_like, state_vars, pending, flagged,
+                        proto_name,
+                        "Receiver",
+                        &sp,
+                        proof_like,
+                        state_vars,
+                        local_fns,
+                        threshold_receivers,
+                        pending,
+                        flagged,
                         out,
                     )
                 }
@@ -430,6 +542,8 @@ pub(super) fn detect_missing_zkp_vfy(
         body,
         &proof_like,
         &state_vars,
+        local_unverified_verify_fns,
+        threshold_receivers,
         &mut pending,
         &mut flagged,
         &mut witnesses_out,

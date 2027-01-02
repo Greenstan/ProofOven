@@ -3,6 +3,7 @@
 mod bench;
 mod eval_cmd;
 mod primitives;
+mod redact;
 mod roast_cmd;
 mod sweep;
 mod test_cmd;

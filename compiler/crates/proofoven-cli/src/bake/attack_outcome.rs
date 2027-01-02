@@ -16,8 +16,8 @@ use super::concrete_emit::concrete_exit_code;
 use super::probes::BvAuditProbe;
 use super::symbolic::{
     SymbolicEnginePassOutput,
-    protocol_has_security_header,
     symbolic_exit6_label,
+    symbolic_result_has_security_header,
 };
 
 pub(super) struct AttackFinalOutcome {
@@ -85,15 +85,15 @@ pub(super) fn compute_attack_outcome(
         })
     });
     let sym_has_unknown = symbolic_pass.as_ref().is_some_and(|sp| {
-        sp.results.iter().any(|r| {
+        sp.results.iter().enumerate().any(|(idx, r)| {
             r.verdict == EngineVerdictKind::Unknown
                 && (sym_explicit
                     || r.notes
                         .iter()
                         .any(|n| n.starts_with("symbolic lowering failed:"))
-                    || loaded
-                        .as_ref()
-                        .is_some_and(|l| protocol_has_security_header(&l.ir, &r.protocol_name)))
+                    || loaded.as_ref().is_some_and(|l| {
+                        symbolic_result_has_security_header(sp, idx, &l.ir, &r.protocol_name)
+                    }))
         }) || sp.native_reports.iter().any(|nr| {
             matches!(nr.overall_verdict, MsrVerdict::BudgetExhausted { .. })
                 || nr.property_results

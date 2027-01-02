@@ -1,14 +1,18 @@
 level L1
 
+fn tagged_leaf(b: Bytes) -> Bytes:
+  t = hex"05" || to_bytes_be(len(b), 8) || b
+  return BLAKE3(hex"00" || to_bytes_be(len(t), 8) || t)
+
 test "merkle_root_empty_single_and_four_leaves":
   r_empty = merkle_root([])
   assert(r_empty == BLAKE3(hex""))
   r1 = merkle_root([Utf8("leaf0")])
-  assert(r1 == BLAKE3(hex"00" || Utf8("leaf0")))
-  l0 = BLAKE3(hex"00" || Utf8("a"))
-  l1 = BLAKE3(hex"00" || Utf8("b"))
-  l2 = BLAKE3(hex"00" || Utf8("c"))
-  l3 = BLAKE3(hex"00" || Utf8("d"))
+  assert(r1 == tagged_leaf(Utf8("leaf0")))
+  l0 = tagged_leaf(Utf8("a"))
+  l1 = tagged_leaf(Utf8("b"))
+  l2 = tagged_leaf(Utf8("c"))
+  l3 = tagged_leaf(Utf8("d"))
   n01 = BLAKE3(hex"01" || l0 || l1)
   n23 = BLAKE3(hex"01" || l2 || l3)
   expected = BLAKE3(hex"01" || n01 || n23)

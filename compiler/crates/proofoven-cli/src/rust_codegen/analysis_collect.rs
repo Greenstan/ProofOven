@@ -1,8 +1,8 @@
 use super::types::{PreparedFn, RustType};
 use proofoven_syntax::{BinOp, Expr, Pattern, PlaceStep, Spanned, Stmt, UnaryOp};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
-fn collect_mutated_vars_pattern(pat: &Pattern, out: &mut HashSet<String>) {
+fn collect_mutated_vars_pattern(pat: &Pattern, out: &mut BTreeSet<String>) {
     match pat {
         Pattern::Ident(n) => {
             out.insert(n.clone());
@@ -19,7 +19,7 @@ fn collect_mutated_vars_pattern(pat: &Pattern, out: &mut HashSet<String>) {
     }
 }
 
-pub(super) fn collect_mutated_vars_stmts(stmts: &[Spanned<Stmt>], out: &mut HashSet<String>) {
+pub(super) fn collect_mutated_vars_stmts(stmts: &[Spanned<Stmt>], out: &mut BTreeSet<String>) {
     for s in stmts {
         match &s.node {
             Stmt::Assign { pattern, .. } => collect_mutated_vars_pattern(pattern, out),
@@ -41,7 +41,7 @@ pub(super) fn collect_mutated_vars_stmts(stmts: &[Spanned<Stmt>], out: &mut Hash
     }
 }
 
-fn collect_called_fns_expr(expr: &Expr, out: &mut HashSet<String>) {
+fn collect_called_fns_expr(expr: &Expr, out: &mut BTreeSet<String>) {
     match expr {
         Expr::Call { callee, args, .. } => {
             if let Expr::Ident(name) = &callee.node {
@@ -103,7 +103,7 @@ fn collect_called_fns_expr(expr: &Expr, out: &mut HashSet<String>) {
     }
 }
 
-fn collect_called_fns_stmts(stmts: &[Spanned<Stmt>], out: &mut HashSet<String>) {
+fn collect_called_fns_stmts(stmts: &[Spanned<Stmt>], out: &mut BTreeSet<String>) {
     for s in stmts {
         match &s.node {
             Stmt::Assign { pattern, value, .. } => {
@@ -151,17 +151,17 @@ fn collect_called_fns_stmts(stmts: &[Spanned<Stmt>], out: &mut HashSet<String>) 
     }
 }
 
-pub(super) fn find_recursive_fns(fns: &[PreparedFn]) -> HashSet<String> {
-    let mut graph: HashMap<String, HashSet<String>> = HashMap::new();
+pub(super) fn find_recursive_fns(fns: &[PreparedFn]) -> BTreeSet<String> {
+    let mut graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for f in fns {
-        let mut called = HashSet::new();
+        let mut called = BTreeSet::new();
         collect_called_fns_stmts(&f.body, &mut called);
         graph.insert(f.name.clone(), called);
     }
-    let mut recursive = HashSet::new();
+    let mut recursive = BTreeSet::new();
     for f in fns {
         // BFS from f's callees to see if f is reachable again.
-        let mut visited = HashSet::new();
+        let mut visited = BTreeSet::new();
         let mut stack: Vec<String> = graph
             .get(&f.name)
             .map(|s| s.iter().cloned().collect())
@@ -183,7 +183,7 @@ pub(super) fn find_recursive_fns(fns: &[PreparedFn]) -> HashSet<String> {
     recursive
 }
 
-pub(super) fn eval_const_i64(expr: &Expr, const_ints: &HashMap<String, i64>) -> Option<i64> {
+pub(super) fn eval_const_i64(expr: &Expr, const_ints: &BTreeMap<String, i64>) -> Option<i64> {
     match expr {
         Expr::Int(n) => i64::try_from(*n).ok(),
         Expr::Ident(name) => const_ints.get(name).copied(),
@@ -208,7 +208,7 @@ pub(super) fn eval_const_i64(expr: &Expr, const_ints: &HashMap<String, i64>) -> 
     }
 }
 
-pub(super) fn is_literal_or_const_pure(expr: &Expr, const_ints: &HashMap<String, i64>) -> bool {
+pub(super) fn is_literal_or_const_pure(expr: &Expr, const_ints: &BTreeMap<String, i64>) -> bool {
     match expr {
         Expr::Int(_) | Expr::Bool(_) => true,
         Expr::Ident(name) => const_ints.contains_key(name),
@@ -227,7 +227,7 @@ pub(super) fn is_literal_or_const_pure(expr: &Expr, const_ints: &HashMap<String,
 fn expr_uses_param_byte_masked(
     expr: &Expr,
     param_name: &str,
-    masked_params: &HashMap<String, Vec<bool>>,
+    masked_params: &BTreeMap<String, Vec<bool>>,
 ) -> bool {
     match expr {
         Expr::Ident(n) => n != param_name,
@@ -320,7 +320,7 @@ fn expr_uses_param_byte_masked(
 fn stmts_use_param_byte_masked(
     stmts: &[Spanned<Stmt>],
     param_name: &str,
-    masked_params: &HashMap<String, Vec<bool>>,
+    masked_params: &BTreeMap<String, Vec<bool>>,
 ) -> bool {
     for s in stmts {
         match &s.node {
@@ -396,11 +396,11 @@ fn stmts_use_param_byte_masked(
     true
 }
 
-pub(super) fn compute_byte_masked_params(fns: &[PreparedFn]) -> HashMap<String, Vec<bool>> {
-    let mut masked: HashMap<String, Vec<bool>> = HashMap::new();
-    let mut mutated_map: HashMap<String, HashSet<String>> = HashMap::new();
+pub(super) fn compute_byte_masked_params(fns: &[PreparedFn]) -> BTreeMap<String, Vec<bool>> {
+    let mut masked: BTreeMap<String, Vec<bool>> = BTreeMap::new();
+    let mut mutated_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for f in fns {
-        let mut m = HashSet::new();
+        let mut m = BTreeSet::new();
         collect_mutated_vars_stmts(&f.body, &mut m);
         mutated_map.insert(f.name.clone(), m);
         let init: Vec<bool> = f

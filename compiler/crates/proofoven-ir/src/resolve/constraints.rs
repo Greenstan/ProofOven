@@ -132,7 +132,7 @@ impl CandidateView {
         };
         if let Some(meta) = self_hosted_meta {
             notes.push(format!(
-                "L3-certified self-hosted .oven stdlib: {} ({})",
+                "self-hosted .oven stdlib (uncertified / V3 pending): {} ({})",
                 meta.module, meta.theorem
             ));
         }

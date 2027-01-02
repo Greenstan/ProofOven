@@ -55,15 +55,11 @@ fn extract_from_oven_path(
             .join("; ");
         format!("failed to parse `{}`: {joined}", path.display())
     })?;
-    let base_dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.display().to_string());
-    let opts = EvalOptions {
+    let mut opts = EvalOptions {
         seed: attack_opts.seed,
-        base_dir,
         ..EvalOptions::default()
     };
+    crate::common::apply_discovered_io_sandbox(&mut opts, Some(path));
     extract_targets_from_oven(&ast, opts, selector, params)
 }
 

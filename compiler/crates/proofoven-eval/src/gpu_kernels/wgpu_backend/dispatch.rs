@@ -3,6 +3,28 @@ use super::super::cpu_kernels::{mod_pow_3329, norm_q, validate_ntt_len, zeta_256
 use super::{WgpuDeviceContext, WgpuError};
 use wgpu::util::DeviceExt;
 
+fn checked_u32(val: usize, label: &str) -> Result<u32, WgpuError> {
+    u32::try_from(val).map_err(|_| {
+        WgpuError::DispatchFailed(format!("{label} size {val} overflows u32"))
+    })
+}
+
+fn checked_u32_byte_len(word_len: usize, label: &str) -> Result<u64, WgpuError> {
+    let bytes = word_len
+        .checked_mul(core::mem::size_of::<u32>())
+        .ok_or_else(|| {
+            WgpuError::DispatchFailed(format!("{label} byte length overflows usize"))
+        })?;
+    u64::try_from(bytes).map_err(|_| {
+        WgpuError::DispatchFailed(format!("{label} byte length overflows u64"))
+    })
+}
+
+fn checked_workgroups(items: usize, label: &str) -> Result<u32, WgpuError> {
+    let count = checked_u32(items, label)?;
+    Ok(count.div_ceil(64))
+}
+
 impl WgpuDeviceContext {
     /// Dispatch `BATCH_XOR_WGSL` on GPU storage buffers and read back exact XOR bytes.
     pub fn dispatch_batch_xor(&self, a: &[u8], b: &[u8]) -> Result<Vec<u8>, WgpuError> {
@@ -31,7 +53,8 @@ impl WgpuDeviceContext {
             *dst = u32::from_le_bytes(buf);
         }
 
-        let byte_len = (word_len * core::mem::size_of::<u32>()) as u64;
+        let byte_len = checked_u32_byte_len(word_len, "dispatch_batch_xor")?;
+        let workgroups = checked_workgroups(word_len, "dispatch_batch_xor")?;
         let lhs_buf = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -85,7 +108,7 @@ impl WgpuDeviceContext {
             });
             pass.set_pipeline(&self.batch_xor_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups((word_len as u32).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(workgroups, 1, 1);
         }
 
         let staging = self.readback_u32_buffer(&out_buf, byte_len, &mut encoder);
@@ -118,7 +141,8 @@ impl WgpuDeviceContext {
 
         let a_u32: Vec<u32> = a.iter().map(|&x| x as u32).collect();
         let b_u32: Vec<u32> = b.iter().map(|&x| x as u32).collect();
-        let byte_len = (a.len() * core::mem::size_of::<u32>()) as u64;
+        let byte_len = checked_u32_byte_len(a.len(), "dispatch_batch_add_mod3329")?;
+        let workgroups = checked_workgroups(a.len(), "dispatch_batch_add_mod3329")?;
 
         let lhs_buf = self
             .device
@@ -173,12 +197,20 @@ impl WgpuDeviceContext {
             });
             pass.set_pipeline(&self.batch_add_mod3329_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups((a.len() as u32).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(workgroups, 1, 1);
         }
 
         let staging = self.readback_u32_buffer(&out_buf, byte_len, &mut encoder);
         let words = self.finish_and_read_u32s(encoder, &staging)?;
-        Ok(words.into_iter().map(|w| w as u16).collect())
+        let mut out = Vec::with_capacity(words.len());
+        for w in words {
+            out.push(u16::try_from(w).map_err(|_| {
+                WgpuError::DispatchFailed(format!(
+                    "dispatch_batch_add_mod3329 result {w} overflows u16"
+                ))
+            })?);
+        }
+        Ok(out)
     }
 
     fn dispatch_ntt_core(&self, input: &[i64], root: i64) -> Result<Vec<i64>, WgpuError> {
@@ -192,7 +224,8 @@ impl WgpuDeviceContext {
             bitrev[rev] = norm_q(val) as u32;
         }
 
-        let byte_len = (n * core::mem::size_of::<u32>()) as u64;
+        let byte_len = checked_u32_byte_len(n, "dispatch_ntt_core")?;
+        let n_u32 = checked_u32(n, "dispatch_ntt_core")?;
         let data_buf = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -215,7 +248,12 @@ impl WgpuDeviceContext {
                 w = (w * wlen) % NTT_Q;
             }
 
-            let params_words: [u32; 4] = [n as u32, len as u32, half as u32, 0u32];
+            let params_words: [u32; 4] = [
+                n_u32,
+                checked_u32(len, "dispatch_ntt_core stage len")?,
+                checked_u32(half, "dispatch_ntt_core stage half")?,
+                0u32,
+            ];
             let params_buf =
                 self.device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -252,7 +290,7 @@ impl WgpuDeviceContext {
             len <<= 1;
         }
 
-        let workgroups = ((n / 2) as u32).div_ceil(64);
+        let workgroups = checked_workgroups(n / 2, "dispatch_ntt_core")?;
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -309,7 +347,8 @@ impl WgpuDeviceContext {
             *dst = u32::from_le_bytes(buf);
         }
 
-        let byte_len = (word_len * core::mem::size_of::<u32>()) as u64;
+        let byte_len = checked_u32_byte_len(word_len, "dispatch_aes_sbox_sweep")?;
+        let workgroups = checked_workgroups(word_len, "dispatch_aes_sbox_sweep")?;
         let in_buf = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -352,7 +391,7 @@ impl WgpuDeviceContext {
             });
             pass.set_pipeline(&self.aes_sbox_sweep_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups((word_len as u32).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(workgroups, 1, 1);
         }
 
         let staging = self.readback_u32_buffer(&out_buf, byte_len, &mut encoder);
@@ -376,7 +415,8 @@ impl WgpuDeviceContext {
         }
 
         let flat_in: Vec<u32> = states.iter().flat_map(|s| s.iter().copied()).collect();
-        let byte_len = (flat_in.len() * core::mem::size_of::<u32>()) as u64;
+        let byte_len = checked_u32_byte_len(flat_in.len(), "dispatch_arx_qr_sweep")?;
+        let workgroups = checked_workgroups(states.len(), "dispatch_arx_qr_sweep")?;
 
         let in_buf = self
             .device
@@ -420,7 +460,7 @@ impl WgpuDeviceContext {
             });
             pass.set_pipeline(&self.arx_qr_sweep_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups((states.len() as u32).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(workgroups, 1, 1);
         }
 
         let staging = self.readback_u32_buffer(&out_buf, byte_len, &mut encoder);

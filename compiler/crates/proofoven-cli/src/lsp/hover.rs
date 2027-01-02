@@ -243,7 +243,95 @@ fn format_effects(ir: &TypedIr) -> String {
     }
 }
 
-pub(super) fn build_hover_markdown(ir: &TypedIr, ident: &str) -> Option<String> {
+pub(super) fn enclosing_module_prefix(
+    ast: &SourceFile,
+    source: &str,
+    line: usize,
+    character: usize,
+) -> Option<String> {
+    fn walk(decls: &[Spanned<TopDecl>], cursor_offset: usize, prefix: &mut Vec<String>) -> bool {
+        for d in decls {
+            if let TopDecl::Module { name, body, .. } = &d.node
+                && cursor_offset >= d.span.start
+                && cursor_offset <= d.span.end
+            {
+                prefix.push(name.clone());
+                let _ = walk(body, cursor_offset, prefix);
+                return true;
+            }
+        }
+        false
+    }
+    let cursor_offset = lsp_pos_to_offset(source, line, character)?;
+    let mut prefix = Vec::new();
+    if walk(&ast.items, cursor_offset, &mut prefix) && !prefix.is_empty() {
+        Some(prefix.join("."))
+    } else {
+        None
+    }
+}
+
+fn find_scoped_item<'a, T>(
+    items: &'a [T],
+    name_of: impl Fn(&T) -> &str,
+    ident: &str,
+    qualifier: Option<&str>,
+    enclosing_mod: Option<&str>,
+) -> Option<&'a T> {
+    if let Some(q) = qualifier {
+        let exact = format!("{q}.{ident}");
+        if let Some(hit) = items.iter().find(|i| name_of(i) == exact) {
+            return Some(hit);
+        }
+        if let Some(m) = enclosing_mod {
+            let mut prefix_opt = Some(m);
+            while let Some(prefix) = prefix_opt {
+                let scoped = format!("{prefix}.{q}.{ident}");
+                if let Some(hit) = items.iter().find(|i| name_of(i) == scoped) {
+                    return Some(hit);
+                }
+                prefix_opt = prefix.rsplit_once('.').map(|(p, _)| p);
+            }
+        }
+        let suffix = format!(".{q}.{ident}");
+        let mut suffix_hits = items.iter().filter(|i| name_of(i).ends_with(&suffix));
+        if let Some(first) = suffix_hits.next()
+            && suffix_hits.next().is_none()
+        {
+            return Some(first);
+        }
+        return None;
+    }
+    if let Some(m) = enclosing_mod {
+        let mut prefix_opt = Some(m);
+        while let Some(prefix) = prefix_opt {
+            let scoped = format!("{prefix}.{ident}");
+            if let Some(hit) = items.iter().find(|i| name_of(i) == scoped) {
+                return Some(hit);
+            }
+            prefix_opt = prefix.rsplit_once('.').map(|(p, _)| p);
+        }
+    }
+    if let Some(hit) = items.iter().find(|i| name_of(i) == ident) {
+        return Some(hit);
+    }
+    let mut short_hits = items
+        .iter()
+        .filter(|i| name_of(i).rsplit('.').next().unwrap_or_else(|| name_of(i)) == ident);
+    let first = short_hits.next()?;
+    if short_hits.next().is_none() {
+        Some(first)
+    } else {
+        None
+    }
+}
+
+pub(super) fn build_hover_markdown(
+    ir: &TypedIr,
+    ident: &str,
+    qualifier: Option<&str>,
+    enclosing_mod: Option<&str>,
+) -> Option<String> {
     let bigo = ir.bigo_estimates.iter().find(|b| b.target == ident);
     let mut lines: Vec<String> = Vec::new();
     let mut found = false;
@@ -264,7 +352,9 @@ pub(super) fn build_hover_markdown(ir: &TypedIr, ident: &str) -> Option<String> 
             "- **Constant-Time**: `{}`",
             if item.constant_time { "yes" } else { "no" }
         ));
-    } else if let Some(item) = ir.proto_items.iter().find(|i| i.name == ident) {
+    } else if let Some(item) =
+        find_scoped_item(&ir.proto_items, |i| i.name.as_str(), ident, qualifier, enclosing_mod)
+    {
         found = true;
         lines.push(format!("### `{}` (*Protocol · ProtoIR*)", item.name));
         if let Some(ref real) = item.realizes {
@@ -289,7 +379,9 @@ pub(super) fn build_hover_markdown(ir: &TypedIr, ident: &str) -> Option<String> 
         if !item.requires.is_empty() {
             lines.push(format!("- **Requires**: {}", item.requires.join(", ")));
         }
-    } else if let Some(item) = ir.zktx_items.iter().find(|i| i.name == ident) {
+    } else if let Some(item) =
+        find_scoped_item(&ir.zktx_items, |i| i.name.as_str(), ident, qualifier, enclosing_mod)
+    {
         found = true;
         lines.push(format!("### `{}` (*zk_tx*)", item.name));
         lines.push(format!(
@@ -309,7 +401,13 @@ pub(super) fn build_hover_markdown(ir: &TypedIr, ident: &str) -> Option<String> 
             }
         ));
         lines.push(format!("- **Constraints**: `{}`", item.constraint_count));
-    } else if let Some(item) = ir.theorem_items.iter().find(|i| i.name == ident) {
+    } else if let Some(item) = find_scoped_item(
+        &ir.theorem_items,
+        |i| i.name.as_str(),
+        ident,
+        qualifier,
+        enclosing_mod,
+    ) {
         found = true;
         lines.push(format!("### `{}` (*Theorem*)", item.name));
         if let Some(ref claim) = item.claim {

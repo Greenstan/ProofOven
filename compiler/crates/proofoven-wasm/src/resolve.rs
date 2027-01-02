@@ -84,6 +84,20 @@ pub(crate) fn resolve(src: &str, allow_legacy: bool, quantum: bool) -> String {
             raw_entry.outcome
         };
 
+        // DEEP-AUX-13: Never advertise uncertified stdlib modules as "L3-certified".
+        if let ResolveOutcome::Resolved { ref mut candidates } = outcome {
+            for cand in candidates.iter_mut() {
+                for note in cand.tradeoff_notes.iter_mut() {
+                    if note.contains("L3-certified self-hosted .oven stdlib") {
+                        *note = note.replace(
+                            "L3-certified self-hosted .oven stdlib",
+                            "self-hosted .oven stdlib (uncertified / V3 pending)",
+                        );
+                    }
+                }
+            }
+        }
+
         let mut law_rejections = Vec::new();
         if let Some(laws) = stub_laws.get(&raw_entry.stub_name)
             && !laws.is_empty()

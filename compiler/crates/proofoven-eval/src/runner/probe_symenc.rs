@@ -4,16 +4,18 @@ use super::probe_common::{
 };
 use super::scheme_helpers::{
     call_scheme_method, find_method_by_role, method_is_callable, sample_missing_params,
+    sample_scheme_missing_params,
 };
 use crate::eval::EvalSession;
 use crate::stdlib;
 use crate::value::Value;
-use proofoven_ir::schemes::{InferredRoles, SchemeInfo};
+use proofoven_ir::schemes::{InferredRoles, SchemeInfo, SchemeKind};
 use std::collections::BTreeMap;
 
 pub(super) fn probe_symenc_negative(
     session: &mut EvalSession,
     scheme: &SchemeInfo,
+    kind: SchemeKind,
     roles: &InferredRoles,
     has_delta: bool,
     base_seed: u64,
@@ -84,7 +86,7 @@ pub(super) fn probe_symenc_negative(
             bindings.insert(k_name.to_string(), k1.clone());
             trace.push((k_name.to_string(), k1));
         }
-        if sample_missing_params(enc, &mut bindings, &mut trace, session).is_err() {
+        if sample_scheme_missing_params(kind, roles, enc, &mut bindings, &mut trace, session).is_err() {
             continue;
         }
         let Some(m1) = bindings.get(msg_name).cloned() else {

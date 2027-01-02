@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -553,6 +553,8 @@ pub struct LockedPack {
     #[serde(default)]
     pub detected: BTreeMap<String, String>,
     pub blake3: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_blake3: Option<String>,
     pub license: String,
 }
 
@@ -577,8 +579,25 @@ fn should_skip_dir(name: &str) -> bool {
     )
 }
 
-fn collect_oven_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_oven_files_inner(
+    dir: &Path,
+    canon_root: &Path,
+    visited_dirs: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     if !dir.exists() {
+        return Ok(());
+    }
+    let canon_dir = fs::canonicalize(dir)
+        .map_err(|e| format!("failed to canonicalize directory `{}`: {e}", dir.display()))?;
+    if !canon_dir.starts_with(canon_root) {
+        return Err(format!(
+            "refusing to traverse directory `{}` escaping workspace root `{}`",
+            dir.display(),
+            canon_root.display()
+        ));
+    }
+    if !visited_dirs.insert(canon_dir) {
         return Ok(());
     }
     let entries = fs::read_dir(dir)
@@ -590,19 +609,87 @@ fn collect_oven_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> 
     }
     paths.sort();
     for p in paths {
-        if p.is_dir() {
+        let meta = fs::symlink_metadata(&p)
+            .map_err(|e| format!("failed to stat `{}`: {e}", p.display()))?;
+        let is_symlink = meta.file_type().is_symlink();
+        if is_symlink {
+            let Ok(target) = fs::canonicalize(&p) else {
+                continue;
+            };
+            if !target.starts_with(canon_root) {
+                return Err(format!(
+                    "refusing to follow symlink `{}` escaping workspace root `{}`",
+                    p.display(),
+                    canon_root.display()
+                ));
+            }
+            if target.is_dir() {
+                let skip = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(should_skip_dir);
+                if !skip {
+                    collect_oven_files_inner(&target, canon_root, visited_dirs, out)?;
+                }
+            } else if target.extension().and_then(|s| s.to_str()) == Some("oven") {
+                out.push(p);
+            }
+        } else if meta.is_dir() {
             let skip = p
                 .file_name()
                 .and_then(|s| s.to_str())
                 .is_some_and(should_skip_dir);
             if !skip {
-                collect_oven_files(&p, out)?;
+                collect_oven_files_inner(&p, canon_root, visited_dirs, out)?;
             }
         } else if p.extension().and_then(|s| s.to_str()) == Some("oven") {
             out.push(p);
         }
     }
     Ok(())
+}
+
+fn collect_oven_files(dir: &Path, canon_root: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut visited = BTreeSet::new();
+    collect_oven_files_inner(dir, canon_root, &mut visited, out)
+}
+
+pub(crate) fn recompute_workspace_blake3(lock: &mut Lockfile) {
+    let mut hasher = blake3::Hasher::new();
+    if let Some(ref mh) = lock.manifest_blake3 {
+        hasher.update(b"manifest:");
+        hasher.update(mh.as_bytes());
+        hasher.update(b"\n");
+    }
+    for (k, v) in &lock.files {
+        hasher.update(k.as_bytes());
+        hasher.update(b":");
+        hasher.update(v.as_bytes());
+        hasher.update(b"\n");
+    }
+    for (name, pkg) in &lock.packages {
+        hasher.update(b"pkg:");
+        hasher.update(name.as_bytes());
+        hasher.update(b"@");
+        hasher.update(pkg.version.as_bytes());
+        hasher.update(b":");
+        hasher.update(pkg.blake3.as_bytes());
+        hasher.update(b"\n");
+    }
+    for (name, pack) in &lock.packs {
+        hasher.update(b"pack:");
+        hasher.update(name.as_bytes());
+        hasher.update(b"@");
+        hasher.update(pack.version.as_bytes());
+        hasher.update(b":");
+        hasher.update(pack.blake3.as_bytes());
+        if let Some(ref fb3) = pack.files_blake3 {
+            hasher.update(b":files=");
+            hasher.update(fb3.as_bytes());
+        }
+        hasher.update(b"\n");
+    }
+    lock.workspace_blake3 = hasher.finalize().to_hex().to_string();
 }
 
 fn normalize_rel_path(path: &Path, base: &Path) -> String {
@@ -637,13 +724,51 @@ pub fn build_lockfile(kitchen: Option<&LoadedKitchen>) -> Result<Lockfile, Strin
         (None, None)
     };
 
+    let canon_base = fs::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
     let mut scan_dirs: Vec<PathBuf> = Vec::new();
     if let Some(k) = kitchen {
         for d in k.resolved.src_dirs.iter().chain(k.resolved.test_dirs.iter()) {
-            scan_dirs.push(resolve_dir_against_manifest(d, Some(&k.dir)));
+            let resolved = resolve_dir_against_manifest(d, Some(&k.dir));
+            if !resolved.exists() {
+                return Err(format!(
+                    "declared directory `{d}` ({}) in ProofOven.kitchen does not exist",
+                    resolved.display()
+                ));
+            }
+            let canon_target = fs::canonicalize(&resolved).map_err(|e| {
+                format!(
+                    "failed to canonicalize declared directory `{}`: {e}",
+                    resolved.display()
+                )
+            })?;
+            if !canon_target.starts_with(&canon_base) {
+                return Err(format!(
+                    "declared directory `{d}` escapes workspace root `{}`",
+                    canon_base.display()
+                ));
+            }
+            scan_dirs.push(resolved);
         }
         if let Some(ref entry) = k.resolved.entry {
             let entry_path = resolve_dir_against_manifest(entry, Some(&k.dir));
+            if !entry_path.exists() {
+                return Err(format!(
+                    "declared entry file `{entry}` ({}) in ProofOven.kitchen does not exist",
+                    entry_path.display()
+                ));
+            }
+            let canon_entry = fs::canonicalize(&entry_path).map_err(|e| {
+                format!(
+                    "failed to canonicalize declared entry `{}`: {e}",
+                    entry_path.display()
+                )
+            })?;
+            if !canon_entry.starts_with(&canon_base) {
+                return Err(format!(
+                    "declared entry `{entry}` escapes workspace root `{}`",
+                    canon_base.display()
+                ));
+            }
             if entry_path.is_file() {
                 scan_dirs.push(entry_path);
             }
@@ -660,7 +785,7 @@ pub fn build_lockfile(kitchen: Option<&LoadedKitchen>) -> Result<Lockfile, Strin
                 oven_paths.push(target);
             }
         } else {
-            collect_oven_files(&target, &mut oven_paths)?;
+            collect_oven_files(&target, &canon_base, &mut oven_paths)?;
         }
     }
 
@@ -673,37 +798,25 @@ pub fn build_lockfile(kitchen: Option<&LoadedKitchen>) -> Result<Lockfile, Strin
         files.insert(key, digest);
     }
 
-    let mut hasher = blake3::Hasher::new();
-    if let Some(ref mh) = manifest_blake3 {
-        hasher.update(b"manifest:");
-        hasher.update(mh.as_bytes());
-        hasher.update(b"\n");
-    }
-    for (k, v) in &files {
-        hasher.update(k.as_bytes());
-        hasher.update(b":");
-        hasher.update(v.as_bytes());
-        hasher.update(b"\n");
-    }
-    let workspace_blake3 = hasher.finalize().to_hex().to_string();
-
-    Ok(Lockfile {
+    let mut lock = Lockfile {
         lock_version: 1,
         manifest: manifest_name,
         manifest_blake3,
-        workspace_blake3,
+        workspace_blake3: String::new(),
         file_count: files.len(),
         files,
         packages: BTreeMap::new(),
         packs: BTreeMap::new(),
-    })
+    };
+    recompute_workspace_blake3(&mut lock);
+    Ok(lock)
 }
 
 pub fn write_lockfile(
     kitchen: Option<&LoadedKitchen>,
     out_override: Option<&Path>,
 ) -> Result<(PathBuf, Lockfile), String> {
-    let lock = build_lockfile(kitchen)?;
+    let mut lock = build_lockfile(kitchen)?;
     let out_path = if let Some(p) = out_override {
         p.to_path_buf()
     } else if let Some(k) = kitchen {
@@ -711,6 +824,25 @@ pub fn write_lockfile(
     } else {
         PathBuf::from("proofoven.lock")
     };
+    if let Some(k) = kitchen
+        && out_path.is_file()
+    {
+        let raw = fs::read_to_string(&out_path)
+            .map_err(|e| format!("failed to read existing `{}`: {e}", out_path.display()))?;
+        let prev: Lockfile = toml::from_str(&raw)
+            .map_err(|e| format!("failed to parse existing `{}`: {e}", out_path.display()))?;
+        for (name, pkg) in prev.packages {
+            if k.manifest.dependencies.contains_key(&name) {
+                lock.packages.insert(name, pkg);
+            }
+        }
+        for (name, pack) in prev.packs {
+            if k.manifest.pantry.packs.contains_key(&name) {
+                lock.packs.insert(name, pack);
+            }
+        }
+        recompute_workspace_blake3(&mut lock);
+    }
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {

@@ -317,19 +317,70 @@ pub(crate) fn expr_uses_prim_or_vars_bake(
     expr: &Expr,
     prim_name: &str,
     hash_vars: &BTreeSet<String>,
+    prim_fns: &BTreeSet<String>,
 ) -> bool {
     if expr_references_broken_primitive_bake(expr, prim_name) {
         return true;
     }
     let mut ids = BTreeSet::new();
     crate::legacy_flow::collect_expr_idents_bake(expr, &mut ids);
-    ids.iter().any(|id| hash_vars.contains(id))
+    if ids.iter().any(|id| hash_vars.contains(id)) {
+        return true;
+    }
+    if !prim_fns.is_empty() {
+        let mut called = BTreeSet::new();
+        crate::legacy_reach::collect_called_fn_names_expr(expr, &mut called);
+        if called.iter().any(|c| prim_fns.contains(c)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `expr` exposes a broken hash value (directly, via `hash_vars`, or via
+/// a hash-returning helper in `prim_fns`) outside a non-key slot of a strong AEAD call.
+pub(crate) fn expr_exposes_broken_hash_bake(
+    expr: &Expr,
+    prim_name: &str,
+    hash_vars: &BTreeSet<String>,
+    prim_fns: &BTreeSet<String>,
+    ir: &TypedIr,
+) -> bool {
+    match expr {
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } if callee_is_strong_aead(&callee.node, ir) => {
+            for idx in bake_aead_key_arg_indices(&callee.node, args, ir) {
+                if let Some(arg) = args.get(idx)
+                    && expr_exposes_broken_hash_bake(
+                        &arg.value.node,
+                        prim_name,
+                        hash_vars,
+                        prim_fns,
+                        ir,
+                    )
+                {
+                    return true;
+                }
+            }
+            using.iter().any(|(_, e)| {
+                expr_exposes_broken_hash_bake(&e.node, prim_name, hash_vars, prim_fns, ir)
+            })
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => xs.iter().any(|x| {
+            expr_exposes_broken_hash_bake(&x.node, prim_name, hash_vars, prim_fns, ir)
+        }),
+        _ => expr_uses_prim_or_vars_bake(expr, prim_name, hash_vars, prim_fns),
+    }
 }
 
 pub(crate) fn expr_has_critical_hash_call_bake(
     expr: &Expr,
     prim_name: &str,
     hash_vars: &BTreeSet<String>,
+    prim_fns: &BTreeSet<String>,
     ir: &TypedIr,
 ) -> bool {
     match expr {
@@ -337,62 +388,93 @@ pub(crate) fn expr_has_critical_hash_call_bake(
             if callee_is_strong_aead(&callee.node, ir) {
                 for idx in bake_aead_key_arg_indices(&callee.node, args, ir) {
                     if let Some(arg) = args.get(idx)
-                        && expr_uses_prim_or_vars_bake(&arg.value.node, prim_name, hash_vars)
+                        && expr_uses_prim_or_vars_bake(
+                            &arg.value.node,
+                            prim_name,
+                            hash_vars,
+                            prim_fns,
+                        )
                     {
                         return true;
                     }
                 }
             } else if callee_is_critical_hash_sink(&callee.node, ir)
-                && args.iter().any(|a| expr_uses_prim_or_vars_bake(&a.value.node, prim_name, hash_vars))
+                && args.iter().any(|a| {
+                    expr_uses_prim_or_vars_bake(&a.value.node, prim_name, hash_vars, prim_fns)
+                })
             {
                 return true;
             }
-            expr_has_critical_hash_call_bake(&callee.node, prim_name, hash_vars, ir)
-                || using.iter().any(|(_, e)| expr_has_critical_hash_call_bake(&e.node, prim_name, hash_vars, ir))
-                || args.iter().any(|a| expr_has_critical_hash_call_bake(&a.value.node, prim_name, hash_vars, ir))
+            expr_has_critical_hash_call_bake(&callee.node, prim_name, hash_vars, prim_fns, ir)
+                || using.iter().any(|(_, e)| {
+                    expr_has_critical_hash_call_bake(&e.node, prim_name, hash_vars, prim_fns, ir)
+                })
+                || args.iter().any(|a| {
+                    expr_has_critical_hash_call_bake(&a.value.node, prim_name, hash_vars, prim_fns, ir)
+                })
         }
         Expr::Unary { expr, .. } | Expr::InlineSample(expr) | Expr::Card(expr) | Expr::Prob(expr) => {
-            expr_has_critical_hash_call_bake(&expr.node, prim_name, hash_vars, ir)
+            expr_has_critical_hash_call_bake(&expr.node, prim_name, hash_vars, prim_fns, ir)
         }
         Expr::Binary { lhs, rhs, .. } => {
-            expr_has_critical_hash_call_bake(&lhs.node, prim_name, hash_vars, ir)
-                || expr_has_critical_hash_call_bake(&rhs.node, prim_name, hash_vars, ir)
+            expr_has_critical_hash_call_bake(&lhs.node, prim_name, hash_vars, prim_fns, ir)
+                || expr_has_critical_hash_call_bake(&rhs.node, prim_name, hash_vars, prim_fns, ir)
         }
         Expr::Index { base, index } => {
-            expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, ir)
-                || expr_has_critical_hash_call_bake(&index.node, prim_name, hash_vars, ir)
+            expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, prim_fns, ir)
+                || expr_has_critical_hash_call_bake(&index.node, prim_name, hash_vars, prim_fns, ir)
         }
         Expr::Slice {
             base, start, end, ..
         } => {
-            expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, ir)
-                || start.as_ref().is_some_and(|s| expr_has_critical_hash_call_bake(&s.node, prim_name, hash_vars, ir))
-                || end.as_ref().is_some_and(|e| expr_has_critical_hash_call_bake(&e.node, prim_name, hash_vars, ir))
+            expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, prim_fns, ir)
+                || start.as_ref().is_some_and(|s| {
+                    expr_has_critical_hash_call_bake(&s.node, prim_name, hash_vars, prim_fns, ir)
+                })
+                || end.as_ref().is_some_and(|e| {
+                    expr_has_critical_hash_call_bake(&e.node, prim_name, hash_vars, prim_fns, ir)
+                })
         }
         Expr::Range { start, end, .. } => {
-            expr_has_critical_hash_call_bake(&start.node, prim_name, hash_vars, ir)
-                || expr_has_critical_hash_call_bake(&end.node, prim_name, hash_vars, ir)
+            expr_has_critical_hash_call_bake(&start.node, prim_name, hash_vars, prim_fns, ir)
+                || expr_has_critical_hash_call_bake(&end.node, prim_name, hash_vars, prim_fns, ir)
         }
-        Expr::Field { base, .. } => expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, ir),
-        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
-            xs.iter().any(|x| expr_has_critical_hash_call_bake(&x.node, prim_name, hash_vars, ir))
+        Expr::Field { base, .. } => {
+            expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, prim_fns, ir)
         }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => xs.iter().any(|x| {
+            expr_has_critical_hash_call_bake(&x.node, prim_name, hash_vars, prim_fns, ir)
+        }),
         Expr::Map(pairs) => pairs.iter().any(|(k, v)| {
-            expr_has_critical_hash_call_bake(&k.node, prim_name, hash_vars, ir)
-                || expr_has_critical_hash_call_bake(&v.node, prim_name, hash_vars, ir)
+            expr_has_critical_hash_call_bake(&k.node, prim_name, hash_vars, prim_fns, ir)
+                || expr_has_critical_hash_call_bake(&v.node, prim_name, hash_vars, prim_fns, ir)
         }),
         Expr::ListComp { elem, iter, filter, .. } | Expr::SetComp { elem, iter, filter, .. } => {
-            expr_has_critical_hash_call_bake(&elem.node, prim_name, hash_vars, ir)
-                || expr_has_critical_hash_call_bake(&iter.node, prim_name, hash_vars, ir)
-                || filter.as_ref().is_some_and(|f| expr_has_critical_hash_call_bake(&f.node, prim_name, hash_vars, ir))
+            expr_has_critical_hash_call_bake(&elem.node, prim_name, hash_vars, prim_fns, ir)
+                || expr_has_critical_hash_call_bake(&iter.node, prim_name, hash_vars, prim_fns, ir)
+                || filter.as_ref().is_some_and(|f| {
+                    expr_has_critical_hash_call_bake(&f.node, prim_name, hash_vars, prim_fns, ir)
+                })
         }
         Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
-            expr_has_critical_hash_call_bake(&e.node, prim_name, hash_vars, ir)
+            expr_has_critical_hash_call_bake(&e.node, prim_name, hash_vars, prim_fns, ir)
         }
         Expr::IfExpr { cond, then_expr, else_expr } => {
-            expr_has_critical_hash_call_bake(&cond.node, prim_name, hash_vars, ir)
-                || expr_has_critical_hash_call_bake(&then_expr.node, prim_name, hash_vars, ir)
-                || expr_has_critical_hash_call_bake(&else_expr.node, prim_name, hash_vars, ir)
+            expr_has_critical_hash_call_bake(&cond.node, prim_name, hash_vars, prim_fns, ir)
+                || expr_has_critical_hash_call_bake(
+                    &then_expr.node,
+                    prim_name,
+                    hash_vars,
+                    prim_fns,
+                    ir,
+                )
+                || expr_has_critical_hash_call_bake(
+                    &else_expr.node,
+                    prim_name,
+                    hash_vars,
+                    prim_fns,
+                    ir,
+                )
         }
         _ => false,
     }

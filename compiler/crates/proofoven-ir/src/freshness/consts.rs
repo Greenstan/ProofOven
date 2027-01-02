@@ -196,9 +196,234 @@ fn canonical_bigint_key(s: &str) -> String {
     }
 }
 
+pub(crate) fn canonical_pad_const_key(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Int(n) => Some(format_i128_pad_key(i128::from(*n))),
+        Expr::BigInt(s) => canonical_bigint_pad_key(s),
+        Expr::Bits { raw, .. } => {
+            let trimmed: String = raw.trim().chars().filter(|c| *c != '_').collect();
+            if let Some(rest) = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+            {
+                if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Some(normalize_hex_pad_key(&rest.to_ascii_lowercase()));
+                }
+                return None;
+            }
+            parse_bits_i128(&trimmed).map(format_i128_pad_key)
+        }
+        Expr::HexBytes(bs) => {
+            let h: String = bs.iter().map(|b| format!("{b:02x}")).collect();
+            Some(normalize_hex_pad_key(&h))
+        }
+        Expr::Bool(b) => Some(format!("bool:{b}")),
+        Expr::Str(s) => Some(format!("str:{s}")),
+        Expr::Unary { .. } | Expr::Binary { .. } => eval_const_i128(expr).map(format_i128_pad_key),
+        Expr::Call { callee, args, .. } if args.len() == 1 => {
+            let name = match &callee.node {
+                Expr::Ident(s) => s.as_str(),
+                Expr::Field { field, .. } => field.as_str(),
+                _ => return None,
+            };
+            match name {
+                "Hex" | "hex" | "HEX" => match &args[0].value.node {
+                    Expr::Str(s) => decode_hex_str(s).map(|h| normalize_hex_pad_key(&h)),
+                    other => canonical_pad_const_key(other),
+                },
+                "Bytes" | "bytes" | "Bits" | "bits" => canonical_pad_const_key(&args[0].value.node),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn fold_pad_const_unary(op: UnaryOp, key: &str) -> Option<String> {
+    let n = parse_pad_key_i128(key)?;
+    match op {
+        UnaryOp::Neg => n.checked_neg().map(format_i128_pad_key),
+        _ => None,
+    }
+}
+
+pub(crate) fn fold_pad_const_binary(op: BinOp, lhs_key: &str, rhs_key: &str) -> Option<String> {
+    let l = parse_pad_key_i128(lhs_key)?;
+    let r = parse_pad_key_i128(rhs_key)?;
+    eval_binop_i128(op, l, r).map(format_i128_pad_key)
+}
+
+fn normalize_hex_pad_key(hex_lower: &str) -> String {
+    let stripped = hex_lower.trim_start_matches('0');
+    if stripped.is_empty() {
+        "pad:0".to_string()
+    } else {
+        format!("pad:{stripped}")
+    }
+}
+
+fn format_i128_pad_key(n: i128) -> String {
+    if n < 0 {
+        format!("pad:-{:x}", n.unsigned_abs())
+    } else {
+        format!("pad:{n:x}")
+    }
+}
+
+fn parse_pad_key_i128(key: &str) -> Option<i128> {
+    let rest = key.strip_prefix("pad:")?;
+    if let Some(hex) = rest.strip_prefix('-') {
+        let mag = u128::from_str_radix(hex, 16).ok()?;
+        if mag == (i128::MAX as u128) + 1 {
+            Some(i128::MIN)
+        } else {
+            i128::try_from(mag).ok()?.checked_neg()
+        }
+    } else {
+        i128::from_str_radix(rest, 16).ok()
+    }
+}
+
+fn canonical_bigint_pad_key(s: &str) -> Option<String> {
+    let cleaned: String = s.trim().chars().filter(|c| *c != '_').collect();
+    if let Ok(n) = cleaned.parse::<i128>() {
+        return Some(format_i128_pad_key(n));
+    }
+    let (neg, rest) = match cleaned.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, cleaned.strip_prefix('+').unwrap_or(&cleaned)),
+    };
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hex = big_uint_dec_to_hex(rest);
+    if hex == "0" {
+        Some("pad:0".to_string())
+    } else if neg {
+        Some(format!("pad:-{hex}"))
+    } else {
+        Some(format!("pad:{hex}"))
+    }
+}
+
+fn big_uint_dec_to_hex(dec: &str) -> String {
+    let mut digits: Vec<u8> = dec.bytes().map(|b| b - b'0').collect();
+    let mut nibbles: Vec<char> = Vec::new();
+    while digits.iter().any(|&d| d != 0) {
+        let mut rem = 0u16;
+        for d in &mut digits {
+            let cur = rem * 10 + u16::from(*d);
+            *d = (cur / 16) as u8;
+            rem = cur % 16;
+        }
+        if let Some(ch) = std::char::from_digit(u32::from(rem), 16) {
+            nibbles.push(ch);
+        }
+    }
+    if nibbles.is_empty() {
+        return "0".to_string();
+    }
+    nibbles.into_iter().rev().collect()
+}
+
+fn parse_bits_i128(raw: &str) -> Option<i128> {
+    let cleaned: String = raw.trim().chars().filter(|c| *c != '_').collect();
+    if let Some(rest) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        i128::from_str_radix(rest, 16).ok()
+    } else if let Some(rest) = cleaned
+        .strip_prefix("0b")
+        .or_else(|| cleaned.strip_prefix("0B"))
+    {
+        i128::from_str_radix(rest, 2).ok()
+    } else if let Some(rest) = cleaned
+        .strip_prefix("0o")
+        .or_else(|| cleaned.strip_prefix("0O"))
+    {
+        i128::from_str_radix(rest, 8).ok()
+    } else {
+        cleaned.parse::<i128>().ok()
+    }
+}
+
+fn eval_const_i128(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Int(n) => Some(i128::from(*n)),
+        Expr::BigInt(s) => s
+            .trim()
+            .chars()
+            .filter(|c| *c != '_')
+            .collect::<String>()
+            .parse::<i128>()
+            .ok(),
+        Expr::Bits { raw, .. } => parse_bits_i128(raw),
+        Expr::HexBytes(bs) => {
+            if bs.len() > 16 {
+                return None;
+            }
+            let mut acc = 0u128;
+            for &b in bs {
+                acc = (acc << 8) | u128::from(b);
+            }
+            i128::try_from(acc).ok()
+        }
+        Expr::Call { callee, args, .. } if args.len() == 1 => {
+            let name = match &callee.node {
+                Expr::Ident(s) => s.as_str(),
+                Expr::Field { field, .. } => field.as_str(),
+                _ => return None,
+            };
+            match name {
+                "Hex" | "hex" | "HEX" => match &args[0].value.node {
+                    Expr::Str(s) => {
+                        let h = decode_hex_str(s)?;
+                        let stripped = h.trim_start_matches('0');
+                        if stripped.is_empty() {
+                            Some(0)
+                        } else {
+                            i128::from_str_radix(stripped, 16).ok()
+                        }
+                    }
+                    other => eval_const_i128(other),
+                },
+                "Bytes" | "bytes" | "Bits" | "bits" => eval_const_i128(&args[0].value.node),
+                _ => None,
+            }
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => eval_const_i128(&expr.node)?.checked_neg(),
+        Expr::Binary { op, lhs, rhs } => {
+            let l = eval_const_i128(&lhs.node)?;
+            let r = eval_const_i128(&rhs.node)?;
+            eval_binop_i128(*op, l, r)
+        }
+        _ => None,
+    }
+}
+
+fn eval_binop_i128(op: BinOp, l: i128, r: i128) -> Option<i128> {
+    match op {
+        BinOp::Add => l.checked_add(r),
+        BinOp::Sub => l.checked_sub(r),
+        BinOp::Mul => l.checked_mul(r),
+        BinOp::Div if r != 0 => l.checked_div(r),
+        BinOp::Mod if r != 0 => l.checked_rem(r),
+        BinOp::BitAnd => Some(l & r),
+        BinOp::BitOr => Some(l | r),
+        BinOp::Xor => Some(l ^ r),
+        BinOp::Shl if (0..128).contains(&r) => l.checked_shl(r as u32),
+        BinOp::Shr if (0..128).contains(&r) => l.checked_shr(r as u32),
+        _ => None,
+    }
+}
+
 /// Canonical string key if `expr` is a concrete constant literal (e.g., `Hex("00..01")`,
 /// `hex"..."`, `Bits`, `HexBytes`, `Int`, `BigInt`, `Str`, `Bool`).
-pub(super) fn const_literal_key(expr: &Expr) -> Option<String> {
+pub(crate) fn const_literal_key(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Int(n) => Some(format!("int:{n}")),
         Expr::BigInt(s) => Some(canonical_bigint_key(s)),

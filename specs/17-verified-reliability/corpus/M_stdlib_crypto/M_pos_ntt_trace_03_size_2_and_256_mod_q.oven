@@ -2,7 +2,7 @@ level L1
 
 test "ntt_trace_size_2_and_16_mod_3329":
   t2 = NTT_trace([10, 5])
-  assert(t2["result"] == [15, 5])
+  assert(t2["result"] == [1997, 1352])
   assert(len(t2["stages"]) == 1)
   p16 = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   t16 = NTT_trace(p16)

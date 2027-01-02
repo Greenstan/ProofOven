@@ -27,6 +27,8 @@ pub struct ArtifactFileReport {
     pub open_admits: usize,
     pub errors: usize,
     pub attack_witnesses: usize,
+    #[serde(default)]
+    pub unclaimed_verified_witnesses: usize,
     pub tests_total: usize,
     pub tests_passed: usize,
     pub tests_failed: usize,
@@ -64,6 +66,7 @@ pub struct StrictAuditSummary {
 pub struct ArtifactBadgeV1 {
     pub schema: &'static str,
     pub ok: bool,
+    pub exit_code: i32,
     pub target: String,
     pub badge_tier: String,
     pub badge_label: String,
@@ -79,6 +82,8 @@ pub struct ArtifactBadgeV1 {
     pub open_admits: usize,
     pub total_errors: usize,
     pub attack_witnesses: usize,
+    #[serde(default)]
+    pub unclaimed_verified_witnesses: usize,
     pub tests_total: usize,
     pub tests_passed: usize,
     pub tests_failed: usize,
@@ -291,4 +296,151 @@ pub(super) fn print_artifact_summary_card(receipt: &ArtifactBadgeV1, cfg: &Rende
             Some(accent),
         )
     );
+}
+
+/// Build a valid SARIF 2.1.0 report for `oven verify-artifact --format sarif` (`Kimi:RT-4-21`).
+pub(super) fn build_artifact_sarif(receipt: &ArtifactBadgeV1) -> serde_json::Value {
+    const SARIF_SCHEMA: &str =
+        "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json";
+    let mut rules_map = std::collections::BTreeMap::<String, String>::new();
+    let mut results = Vec::<serde_json::Value>::new();
+
+    for f in &receipt.files {
+        let has_issue = f.errors > 0
+            || f.tests_failed > 0
+            || f.attack_witnesses > 0
+            || f.unclaimed_verified_witnesses > 0
+            || f.certificates_failed > 0
+            || matches!(
+                f.verdict,
+                OvenVerdict::Raw
+                    | OvenVerdict::Burnt
+                    | OvenVerdict::BurntWeak
+                    | OvenVerdict::Underbaked
+                    | OvenVerdict::NoClaims
+            );
+        for d in &f.details {
+            let (rule_id, msg) = if let Some(rest) = d.strip_prefix('[')
+                && let Some((code, body)) = rest.split_once(']')
+            {
+                (code.trim().to_string(), body.trim().to_string())
+            } else if d.starts_with("unclaimed cryptanalysis witness") {
+                ("W_UNCLAIMED_ATTACK_FOUND".to_string(), d.clone())
+            } else if d.starts_with("attack witness:") {
+                ("E_CA_ATTACK_VERIFIED".to_string(), d.clone())
+            } else {
+                ("E_VERIFY_ARTIFACT".to_string(), d.clone())
+            };
+            let level = if rule_id.starts_with("W_") && !has_issue {
+                "warning"
+            } else if has_issue {
+                "error"
+            } else {
+                "note"
+            };
+            rules_map
+                .entry(rule_id.clone())
+                .or_insert_with(|| msg.clone());
+            results.push(serde_json::json!({
+                "ruleId": rule_id,
+                "level": level,
+                "message": { "text": msg },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": f.path },
+                        "region": { "startLine": 1, "startColumn": 1, "endLine": 1, "endColumn": 2 }
+                    }
+                }],
+                "properties": {
+                    "verdict": f.verdict.label(),
+                    "badgeTier": receipt.badge_tier,
+                }
+            }));
+        }
+        if has_issue && f.details.is_empty() {
+            let rule_id = if f.verdict == OvenVerdict::NoClaims {
+                "E_VERIFY_ARTIFACT_NO_CLAIMS"
+            } else {
+                "E_VERIFY_ARTIFACT_FAILED"
+            };
+            let msg = format!(
+                "Artifact file `{}` failed verification (verdict: {:?}, badge_tier: {})",
+                f.path, f.verdict, receipt.badge_tier
+            );
+            rules_map
+                .entry(rule_id.to_string())
+                .or_insert_with(|| msg.clone());
+            results.push(serde_json::json!({
+                "ruleId": rule_id,
+                "level": "error",
+                "message": { "text": msg },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": f.path },
+                        "region": { "startLine": 1, "startColumn": 1, "endLine": 1, "endColumn": 2 }
+                    }
+                }],
+                "properties": {
+                    "verdict": f.verdict.label(),
+                    "badgeTier": receipt.badge_tier,
+                }
+            }));
+        }
+    }
+
+    if !receipt.ok && results.is_empty() {
+        let rule_id = "E_VERIFY_ARTIFACT_FAILED";
+        let msg = format!(
+            "Artifact verification failed (badge_tier: {}, exit_code: {})",
+            receipt.badge_tier, receipt.exit_code
+        );
+        rules_map
+            .entry(rule_id.to_string())
+            .or_insert_with(|| msg.clone());
+        results.push(serde_json::json!({
+            "ruleId": rule_id,
+            "level": "error",
+            "message": { "text": msg },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": { "uri": receipt.target },
+                    "region": { "startLine": 1, "startColumn": 1, "endLine": 1, "endColumn": 2 }
+                }
+            }]
+        }));
+    }
+
+    let rules: Vec<serde_json::Value> = rules_map
+        .into_iter()
+        .map(|(id, desc)| {
+            serde_json::json!({
+                "id": id,
+                "name": id,
+                "shortDescription": { "text": desc },
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "$schema": SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "ProofOven",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "informationUri": "https://github.com/proofoven/proofoven",
+                    "rules": rules,
+                }
+            },
+            "results": results,
+            "properties": {
+                "ok": receipt.ok,
+                "exit_code": receipt.exit_code,
+                "badge_tier": receipt.badge_tier,
+                "verdict": receipt.verdict,
+                "artifact_blake3": receipt.artifact_blake3,
+            }
+        }]
+    })
 }

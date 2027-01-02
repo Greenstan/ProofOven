@@ -45,9 +45,9 @@ protocol PSI_CA(ZKP: SigmaBullets)
        verify ZKP.verify("psi_ca/l", (r, C_r), pi_L) else abort("bad_zkp_l")
        acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, H(r, C_r)))
        last_round = r
-       (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
+       (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc, "psi_ca/s")
     S -> L: (r, d_r, pi_S)
-    L: verify ZKP.verify("psi_ca/s", (r, d_r), pi_S) else abort("bad_zkp_s")
+    L: verify enc.verify_partial_dec(d_r, pi_S, "psi_ca/s") else abort("bad_zkp_s")
        output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, 64))
 
 sk = 0x123456
@@ -55,5 +55,6 @@ pk = Ristretto255.G * sk
 for _ in 0..10:
   res = SchnorrID(G = Ristretto255)(P.sk = sk, V.pk = pk)
   assert(res.V.output == true)
-res_psi = PSI_CA(ZKP = SigmaBullets.Default)(S.InitSet = {1, 2, 3}, L.RoundUpdate = [{2, 9}, {1, 3}])
+pk_psi = (7 + 13) * Ristretto255.G
+res_psi = PSI_CA(ZKP = SigmaBullets.Default)(S.InitSet = {1, 2, 3}, L.RoundUpdate = [{2, 9}, {1, 3}], S.sk_s = 7, L.sk_l = 13, S.pk = pk_psi, L.pk = pk_psi)
 assert(|res_psi.L.output| == 2)

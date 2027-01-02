@@ -1,7 +1,8 @@
 use super::checker::FreshnessChecker;
 use super::consts::const_literal_key;
 use super::types::{
-    mark_may_alias, merge_binding_list, Binding, ContainerKey, NonceEnv, SampleId,
+    intersect_ct_map, mark_may_alias, merge_binding_list, merge_ct_map, Binding, ContainerKey,
+    CtMap, NonceEnv,
 };
 use crate::lower::format_expr;
 use proofoven_syntax::{Expr, UnaryOp};
@@ -12,9 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Default)]
 pub(super) struct ExprProvenance {
     pub(super) bindings: Vec<Binding>,
-    pub(super) ct_bindings: Option<BTreeSet<SampleId>>,
+    pub(super) ct_bindings: Option<CtMap>,
     pub(super) containers: BTreeMap<Vec<ContainerKey>, Vec<Binding>>,
-    pub(super) container_cts: BTreeMap<Vec<ContainerKey>, BTreeSet<SampleId>>,
+    pub(super) container_cts: BTreeMap<Vec<ContainerKey>, CtMap>,
     pub(super) list_len: Option<usize>,
 }
 
@@ -90,10 +91,7 @@ impl ExprProvenance {
         for (stored, ct) in &self.container_cts {
             if stored.len() > prefix.len() && paths_compatible(&stored[..prefix.len()], prefix) {
                 let tail = stored[prefix.len()..].to_vec();
-                out.container_cts
-                    .entry(tail)
-                    .or_default()
-                    .extend(ct.iter().copied());
+                merge_ct_map(out.container_cts.entry(tail).or_default(), ct);
             }
         }
         out
@@ -105,10 +103,7 @@ impl ExprProvenance {
             merge_binding_list(self.containers.entry(path.clone()).or_default(), &child.bindings);
         }
         if let Some(ct) = &child.ct_bindings {
-            self.container_cts
-                .entry(path.clone())
-                .or_default()
-                .extend(ct.iter().copied());
+            merge_ct_map(self.container_cts.entry(path.clone()).or_default(), ct);
         }
         for (sub, bs) in &child.containers {
             let mut full = path.clone();
@@ -118,10 +113,7 @@ impl ExprProvenance {
         for (sub, ct) in &child.container_cts {
             let mut full = path.clone();
             full.extend(sub.iter().cloned());
-            self.container_cts
-                .entry(full)
-                .or_default()
-                .extend(ct.iter().copied());
+            merge_ct_map(self.container_cts.entry(full).or_default(), ct);
         }
     }
 
@@ -145,7 +137,7 @@ impl ExprProvenance {
         }
         self.ct_bindings = match (&self.ct_bindings, &other.ct_bindings) {
             (Some(a), Some(b)) => {
-                let inter: BTreeSet<SampleId> = a.intersection(b).copied().collect();
+                let inter = intersect_ct_map(a, b);
                 (!inter.is_empty()).then_some(inter)
             }
             _ => None,
@@ -180,7 +172,7 @@ impl ExprProvenance {
         let mut next_cts = BTreeMap::new();
         for (path, sa) in &self.container_cts {
             if let Some(oa) = other.container_cts.get(path) {
-                let inter: BTreeSet<SampleId> = sa.intersection(oa).copied().collect();
+                let inter = intersect_ct_map(sa, oa);
                 if !inter.is_empty() {
                     next_cts.insert(path.clone(), inter);
                 }
@@ -214,10 +206,7 @@ impl ExprProvenance {
         }
         for (path, ct) in &right.container_cts {
             let shifted = shift_path(path, shift);
-            out.container_cts
-                .entry(shifted)
-                .or_default()
-                .extend(ct.iter().copied());
+            merge_ct_map(out.container_cts.entry(shifted).or_default(), ct);
         }
         out.list_len = match (left.list_len, right.list_len) {
             (Some(a), Some(b)) => a.checked_add(b),

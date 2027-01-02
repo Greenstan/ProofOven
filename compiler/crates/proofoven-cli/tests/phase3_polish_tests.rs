@@ -234,7 +234,12 @@ zk_tx SafeShieldedTransfer(root: Field, nullifier: Field, new_commit: Field, rec
     let frame_clean = buffer_text(&terminal);
     assert!(frame_clean.contains("NO ATTACK FOUND"), "{frame_clean}");
     assert!(frame_clean.contains("unconstrained=0"), "{frame_clean}");
-    assert!(frame_clean.contains("■ OK"), "{frame_clean}");
+    // R4-UI-04: never fabricate passing `■ OK` baseline rows when no findings were emitted.
+    assert!(!frame_clean.contains("■ OK"), "{frame_clean}");
+    assert!(
+        frame_clean.contains("no ZK circuits analyzed"),
+        "{frame_clean}"
+    );
 }
 
 #[test]

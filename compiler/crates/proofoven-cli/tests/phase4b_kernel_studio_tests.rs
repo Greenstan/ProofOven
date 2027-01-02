@@ -306,7 +306,7 @@ fn studio_check_outputs_valid_json_and_rich_card() {
         serde_json::from_str(&json_stdout).expect("studio --check --format json must be valid JSON");
     assert_eq!(parsed["ok"], serde_json::json!(true));
     assert_eq!(parsed["mode"], serde_json::json!("check"));
-    assert_eq!(parsed["port"], serde_json::json!(4173));
+    assert_eq!(parsed["port"], serde_json::json!(1420));
     assert!(parsed["checks"]["studio_workspace"].is_object());
     assert!(parsed["checks"]["oven_binary"]["found"].as_bool().unwrap_or(false));
     assert!(parsed["checks"]["bun"].is_object());

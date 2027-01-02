@@ -1,11 +1,15 @@
-use super::fs_hash::{collect_oven_files, normalize_rel_path};
+use super::audit::is_license_allowed;
+use super::fs_hash::{collect_oven_files, hash_oven_directory, normalize_rel_path};
 use super::lock::{
-    load_existing_lockfile, require_kitchen, resolve_dep_path, sync_lockfile_from_manifest,
+    inspect_path_dep_metadata, load_existing_lockfile, require_kitchen, resolve_dep_path,
+    sync_lockfile_from_manifest,
 };
+use super::semver::{is_revoked_version, validate_package_name};
 use crate::common::{emit_io_error, short_digest};
 use crate::kitchen::LoadedKitchen;
 use crate::render::{render_card, RenderConfig};
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -60,21 +64,126 @@ pub(super) fn cmd_vendor(
     }
 
     let mut vendored_packages: Vec<VendoredPackageInfo> = Vec::new();
+    let mut missing_offline_artifacts: Vec<String> = Vec::new();
     let packages_root = out_dir.join("packages");
+    if let Err(e) = fs::create_dir_all(&packages_root) {
+        emit_io_error(
+            "pantry vendor",
+            &format!("failed to create `{}`: {e}", packages_root.display()),
+            cfg,
+        );
+        return 1;
+    }
+    let canon_packages_root = match fs::canonicalize(&packages_root) {
+        Ok(p) => p,
+        Err(e) => {
+            emit_io_error(
+                "pantry vendor",
+                &format!("failed to canonicalize `{}`: {e}", packages_root.display()),
+                cfg,
+            );
+            return 1;
+        }
+    };
 
     for (name, pkg) in &lock.packages {
+        if let Err(e) = validate_package_name(name) {
+            emit_io_error(name, &e, cfg);
+            return 1;
+        }
+        if pkg.revoked || is_revoked_version(&pkg.version) {
+            emit_io_error(
+                name,
+                &format!("refusing to vendor revoked/yanked package `{name}` v{}", pkg.version),
+                cfg,
+            );
+            return 1;
+        }
+        if let Some(ref lic) = pkg.license
+            && !is_license_allowed(lic)
+        {
+            emit_io_error(
+                name,
+                &format!("refusing to vendor package `{name}` with disallowed license `{lic}`"),
+                cfg,
+            );
+            return 1;
+        }
         if let Some(ref p_str) = pkg.path {
             let src_dir = resolve_dep_path(&kitchen.dir, p_str);
+            let (actual_b3, _, _) = match hash_oven_directory(name, &src_dir) {
+                Ok(res) => res,
+                Err(e) => {
+                    emit_io_error(name, &e, cfg);
+                    return 1;
+                }
+            };
+            if actual_b3 != pkg.blake3 {
+                emit_io_error(
+                    name,
+                    &format!(
+                        "refusing to vendor stale/tampered path dependency `{name}` (locked {}, actual {}); run `oven pantry update` first",
+                        short_digest(&pkg.blake3),
+                        short_digest(&actual_b3)
+                    ),
+                    cfg,
+                );
+                return 1;
+            }
+            let mut visited = BTreeSet::new();
+            if let Err(e) = inspect_path_dep_metadata(
+                name,
+                &src_dir,
+                pkg.license.as_deref(),
+                &mut visited,
+            ) {
+                emit_io_error(name, &e, cfg);
+                return 1;
+            }
             let mut oven_files = Vec::new();
             if let Err(e) = collect_oven_files(&src_dir, &mut oven_files) {
                 emit_io_error(name, &e, cfg);
                 return 1;
             }
             let dest_dir = packages_root.join(name);
-            if let Err(e) = fs::create_dir_all(&dest_dir) {
+            if dest_dir.exists() {
+                if let Ok(meta) = fs::symlink_metadata(&dest_dir)
+                    && meta.file_type().is_symlink()
+                {
+                    emit_io_error(
+                        name,
+                        &format!("refusing to vendor into symlink `{}`", dest_dir.display()),
+                        cfg,
+                    );
+                    return 1;
+                }
+            } else if let Err(e) = fs::create_dir_all(&dest_dir) {
                 emit_io_error(
                     name,
                     &format!("failed to create `{}`: {e}", dest_dir.display()),
+                    cfg,
+                );
+                return 1;
+            }
+            let canon_dest = match fs::canonicalize(&dest_dir) {
+                Ok(p) => p,
+                Err(e) => {
+                    emit_io_error(
+                        name,
+                        &format!("failed to canonicalize `{}`: {e}", dest_dir.display()),
+                        cfg,
+                    );
+                    return 1;
+                }
+            };
+            if !canon_dest.starts_with(&canon_packages_root) {
+                emit_io_error(
+                    name,
+                    &format!(
+                        "vendor destination `{}` escapes `{}`",
+                        dest_dir.display(),
+                        canon_packages_root.display()
+                    ),
                     cfg,
                 );
                 return 1;
@@ -110,6 +219,7 @@ pub(super) fn cmd_vendor(
                 dest: Some(dest_dir.display().to_string()),
             });
         } else {
+            missing_offline_artifacts.push(format!("package `{name}` (no local vendored source)"));
             vendored_packages.push(VendoredPackageInfo {
                 name: name.clone(),
                 version: pkg.version.clone(),
@@ -120,6 +230,20 @@ pub(super) fn cmd_vendor(
             });
         }
     }
+
+    for (pack_name, pack) in &lock.packs {
+        let has_mirror_install = pack
+            .detected
+            .get("install_dir")
+            .is_some_and(|rel| kitchen.dir.join(rel).join("pack.receipt.json").is_file());
+        if pack.status != "available" && !has_mirror_install {
+            missing_offline_artifacts.push(format!(
+                "pack `{pack_name}` (status `{}` — no installed mirror or binary)",
+                pack.status
+            ));
+        }
+    }
+    let airgapped_ready = missing_offline_artifacts.is_empty();
 
     // Snapshot proofoven.lock into vendor dir
     let lock_snapshot = out_dir.join("proofoven.lock");
@@ -134,7 +258,8 @@ pub(super) fn cmd_vendor(
 
     let vendor_manifest = serde_json::json!({
         "schema": "proofoven.pantry.vendor.v1",
-        "airgapped_ready": true,
+        "airgapped_ready": airgapped_ready,
+        "missing_offline_artifacts": missing_offline_artifacts,
         "manifest_blake3": lock.manifest_blake3,
         "workspace_blake3": lock.workspace_blake3,
         "lockfile_snapshot": lock_snapshot.display().to_string(),
@@ -168,6 +293,8 @@ pub(super) fn cmd_vendor(
             "lockfile_snapshot": lock_snapshot.display().to_string(),
             "vendored_packages": vendored_packages,
             "pack_count": lock.packs.len(),
+            "airgapped_ready": airgapped_ready,
+            "missing_offline_artifacts": missing_offline_artifacts,
             "workspace_blake3": lock.workspace_blake3,
         }));
     } else {

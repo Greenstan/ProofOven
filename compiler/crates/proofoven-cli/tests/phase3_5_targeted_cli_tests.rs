@@ -90,15 +90,16 @@ fn attack_target_json_breaks_weak_rsa_and_reports_horizon_for_strong() {
     assert_eq!(out.status.code(), Some(0), "stdout={}", String::from_utf8_lossy(&out.stdout));
     let json = parse_json(&out, "strong attack");
     let report = &json["concrete_audit"];
-    assert_eq!(report["verdict"], "NoAttackFound");
-    assert_eq!(report["horizon"]["verdict_label"], "NO ATTACK FOUND WITHIN MODEL");
+    // FAM-31 / Opus:RT-4-6: 2048-bit public RSA exceeds the 256-bit deterministic factoring cap.
+    assert_eq!(report["verdict"], "Underbaked");
+    assert_eq!(report["horizon"]["verdict_label"], "INCONCLUSIVE (CHECKS SKIPPED)");
     assert_eq!(report["witnesses"].as_array().unwrap().len(), 0);
 
-    // Plain output must carry the bounded no-attack label and never claim security.
+    // Plain output must carry the bounded inconclusive label and never claim security.
     let out = run_oven(&["attack", strong.to_str().unwrap(), "--format", "plain"]);
     assert_eq!(out.status.code(), Some(0));
     let plain = String::from_utf8_lossy(&out.stdout);
-    assert!(plain.contains("NO ATTACK FOUND WITHIN MODEL"), "plain={plain}");
+    assert!(plain.contains("INCONCLUSIVE (CHECKS SKIPPED)"), "plain={plain}");
     assert!(!plain.to_ascii_lowercase().contains("is secure"), "plain={plain}");
 }
 
@@ -228,14 +229,15 @@ fn attack_from_trace_v2_and_legacy_v1_extracts_ecdsa_reuse() {
         "--format",
         "json",
     ]);
-    assert_eq!(out.status.code(), Some(5), "stdout={}", String::from_utf8_lossy(&out.stdout));
+    // Unknown 32-bit curve without public_key refuses unverified KeyRecovery (anti-FP hardening).
+    assert_eq!(out.status.code(), Some(4), "stdout={}", String::from_utf8_lossy(&out.stdout));
     let json = parse_json(&out, "trace v2");
     assert_eq!(json["target_source_kind"], "trace");
     assert_eq!(json["trace_meta"]["version"], 2);
-    let witnesses = json["concrete_audit"]["witnesses"].as_array().expect("witnesses");
-    assert!(witnesses.iter().any(|w| {
-        w["attack_id"] == "BRK-ECDSA-HNP" && w["reexecuted_verified"] == true
-    }));
+    let diags = json["concrete_audit"]["diagnostics"].as_array().expect("diagnostics");
+    assert!(diags.iter().any(|d| d["code"] == "W_KEY_EC_UNVERIFIED"));
+    assert!(diags.iter().any(|d| d["code"] == "W_KEY_EC_SMALL"));
+    assert!(json["concrete_audit"]["witnesses"].as_array().expect("witnesses").is_empty());
 
     // Legacy v1 raw TraceEvent lines remain readable.
     let trace_v1 = write_file(
@@ -255,13 +257,11 @@ fn attack_from_trace_v2_and_legacy_v1_extracts_ecdsa_reuse() {
         "--format",
         "json",
     ]);
-    assert_eq!(out.status.code(), Some(5), "stdout={}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(out.status.code(), Some(4), "stdout={}", String::from_utf8_lossy(&out.stdout));
     let json = parse_json(&out, "trace v1");
-    assert!(json["concrete_audit"]["witnesses"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|w| w["attack_id"] == "BRK-ECDSA-HNP"));
+    let diags = json["concrete_audit"]["diagnostics"].as_array().expect("diagnostics");
+    assert!(diags.iter().any(|d| d["code"] == "W_KEY_EC_UNVERIFIED"));
+    assert!(diags.iter().any(|d| d["code"] == "W_KEY_EC_SMALL"));
 }
 
 #[test]
@@ -378,12 +378,12 @@ fn attack_trace_nested_sample_maps_are_extracted() {
         "--format",
         "json",
     ]);
-    assert_eq!(out.status.code(), Some(5), "stdout={}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(out.status.code(), Some(4), "stdout={}", String::from_utf8_lossy(&out.stdout));
     let json = parse_json(&out, "nested trace");
-    let witnesses = json["concrete_audit"]["witnesses"].as_array().expect("witnesses");
-    assert!(witnesses
-        .iter()
-        .any(|w| w["attack_id"] == "BRK-ECDSA-HNP" && w["reexecuted_verified"] == true));
+    let diags = json["concrete_audit"]["diagnostics"].as_array().expect("diagnostics");
+    assert!(diags.iter().any(|d| d["code"] == "W_KEY_EC_UNVERIFIED"));
+    assert!(diags.iter().any(|d| d["code"] == "W_KEY_EC_SMALL"));
+    assert!(json["concrete_audit"]["witnesses"].as_array().expect("witnesses").is_empty());
 }
 
 #[test]
@@ -536,5 +536,6 @@ fn attack_franklin_reiter_bellcore_and_param_overrides_end_to_end() {
     let json = parse_json(&out, "clean");
     let witnesses = json["concrete_audit"]["witnesses"].as_array().unwrap();
     assert!(witnesses.is_empty(), "witnesses={witnesses:?}");
-    assert_eq!(json["concrete_audit"]["horizon"]["verdict_label"], "NO ATTACK FOUND WITHIN MODEL");
+    // FAM-31 / Opus:RT-4-6: 2048-bit public RSA exceeds the 256-bit deterministic factoring cap.
+    assert_eq!(json["concrete_audit"]["horizon"]["verdict_label"], "INCONCLUSIVE (CHECKS SKIPPED)");
 }

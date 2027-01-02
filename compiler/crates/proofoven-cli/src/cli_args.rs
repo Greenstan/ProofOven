@@ -211,6 +211,9 @@ pub(crate) enum Commands {
         /// Optional expression to evaluate on each trial
         #[arg(long)]
         expr: Option<String>,
+        /// Filter sweep execution to a named scenario
+        #[arg(long)]
+        scenario: Option<String>,
         /// Number of seeded trials
         #[arg(long, default_value_t = 100)]
         runs: usize,
@@ -321,7 +324,7 @@ pub(crate) enum Commands {
         #[arg(long)]
         check: bool,
         /// Dev server port when launching Studio
-        #[arg(long, default_value_t = 4173)]
+        #[arg(long, default_value_t = 1420)]
         port: u16,
     },
     /// Evaluate the 24-protocol Exotic Completeness Matrix (EX-01..EX-24) against the 5-Axis Rubric

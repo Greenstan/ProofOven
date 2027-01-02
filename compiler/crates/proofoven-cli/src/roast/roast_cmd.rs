@@ -1,3 +1,4 @@
+use super::redact::redact_eval_report;
 use super::types::{is_hard_static_error, write_trace_jsonl, EvalOverrides};
 use crate::common::{
     apply_eval_overrides, build_eval_options, dedup_diagnostics, emit_io_error, parse_file_only,
@@ -29,7 +30,14 @@ pub fn cmd_roast(
         .filter(is_hard_static_error)
         .collect();
     if !static_errors.is_empty() {
-        if cfg.is_json() {
+        if cfg.is_sarif() {
+            cfg.print_json(&crate::sarif::build_sarif(
+                "roast",
+                &display,
+                &source,
+                &static_errors,
+            ));
+        } else if cfg.is_json() {
             cfg.print_json(&serde_json::json!({
                 "ok": false,
                 "verdict": OvenVerdict::Raw,
@@ -118,13 +126,16 @@ pub fn cmd_roast(
     let used_os_entropy = opts.seed_bytes.is_some();
     let used_device = opts.device.clone();
 
-    let report = match roast_file(&ast, opts) {
+    let mut report = match roast_file(&ast, opts) {
         Ok(r) => r,
         Err(e) => {
             emit_io_error(&display, &e, cfg);
             return 1;
         }
     };
+    if overrides.redact_secrets {
+        redact_eval_report(&mut report, &ast);
+    }
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
 
     if let Some(tp) = save_trace
@@ -138,6 +149,11 @@ pub fn cmd_roast(
     {
         emit_io_error(&tp.display().to_string(), &e, cfg);
         return 1;
+    }
+
+    if cfg.is_sarif() {
+        cfg.print_json(&crate::sarif::build_sarif("roast", &display, &source, &[]));
+        return 0;
     }
 
     if cfg.is_json() {

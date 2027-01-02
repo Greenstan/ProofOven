@@ -1,11 +1,14 @@
 level L1
 
-test "merkle_root_odd_count_duplication":
-  l0 = BLAKE3(hex"00" || Utf8("x"))
-  l1 = BLAKE3(hex"00" || Utf8("y"))
-  l2 = BLAKE3(hex"00" || Utf8("z"))
+fn tagged_leaf(b: Bytes) -> Bytes:
+  t = hex"05" || to_bytes_be(len(b), 8) || b
+  return BLAKE3(hex"00" || to_bytes_be(len(t), 8) || t)
+
+test "merkle_root_odd_count_promotion_cve_2012_2459":
+  l0 = tagged_leaf(Utf8("x"))
+  l1 = tagged_leaf(Utf8("y"))
+  l2 = tagged_leaf(Utf8("z"))
   n01 = BLAKE3(hex"01" || l0 || l1)
-  n22 = BLAKE3(hex"01" || l2 || l2)
-  expected = BLAKE3(hex"01" || n01 || n22)
+  expected = BLAKE3(hex"01" || n01 || l2)
   assert(merkle_root([Utf8("x"), Utf8("y"), Utf8("z")]) == expected)
-  assert(merkle_root([Utf8("x"), Utf8("y"), Utf8("z")]) == merkle_root([Utf8("x"), Utf8("y"), Utf8("z"), Utf8("z")]))
+  assert(merkle_root([Utf8("x"), Utf8("y"), Utf8("z")]) != merkle_root([Utf8("x"), Utf8("y"), Utf8("z"), Utf8("z")]))

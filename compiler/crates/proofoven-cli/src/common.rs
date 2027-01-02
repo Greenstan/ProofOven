@@ -2,7 +2,7 @@ use crate::kitchen::{resolve_dir_against_manifest, ResolvedConfig};
 use crate::render::{render_parse_errors, RenderConfig};
 use crate::sarif::{build_sarif_parse_errors, build_sarif_single_error};
 use proofoven_eval::EvalOptions;
-use proofoven_ir::bigo::MAX_BIGO_INPUT_VALUE;
+use proofoven_ir::bigo::{MAX_BIGO_INPUT_VALUE, MAX_VARY_SPAN};
 use proofoven_ir::{lower_and_check, DiagnosticEnvelope, Effect, OvenVerdict, Severity, TypedIr};
 use proofoven_prover::SecurityMetric;
 use proofoven_syntax::{
@@ -322,6 +322,28 @@ pub fn apply_io_sandbox(
     }
 }
 
+/// Apply explicit manifest configuration (from `--manifest` / `--profile`) when
+/// provided, otherwise discover the nearest `ProofOven.kitchen` for `file` (or `cwd`).
+/// Guarantees `opts.allow_io_dirs` is always populated so the FS sandbox fails closed.
+pub fn apply_manifest_or_discovered_io_sandbox(
+    opts: &mut EvalOptions,
+    file: Option<&Path>,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
+) {
+    if manifest_dir.is_some() || !resolved.allow_io_dirs.is_empty() || !resolved.src_dirs.is_empty() {
+        opts.max_steps = resolved.max_steps;
+        opts.search_dirs = resolved
+            .src_dirs
+            .iter()
+            .map(|d| absolutize_sandbox_dir(d, manifest_dir))
+            .collect();
+        apply_io_sandbox(opts, file, resolved, manifest_dir);
+    } else {
+        apply_discovered_io_sandbox(opts, file);
+    }
+}
+
 /// Discover manifest configuration for `file` (or `cwd`) and apply the unified
 /// IO sandbox + `max_steps`/`search_dirs` defaults. Used by entrypoints (`eval`,
 /// `repl`, `kernel`) that do not receive a pre-loaded `ResolvedConfig`.
@@ -386,6 +408,15 @@ fn eval_const_i128(expr: &Expr, env: &BTreeMap<String, i128>) -> ConstInt {
                         None
                     }
                 }
+                BinOp::Shl if r >= 0 => {
+                    if r >= 127 {
+                        None
+                    } else if let Some(factor) = 1i128.checked_shl(r as u32) {
+                        l.checked_mul(factor)
+                    } else {
+                        None
+                    }
+                }
                 _ => return ConstInt::Unknown,
             };
             match res {
@@ -431,7 +462,11 @@ fn validate_single_vary(
     env: &BTreeMap<String, i128>,
 ) -> Result<(), String> {
     match &range_expr.node {
-        Expr::Range { start, end, .. } => {
+        Expr::Range {
+            start,
+            end,
+            inclusive,
+        } => {
             let lo = validate_vary_bound(
                 bench_name,
                 var_name,
@@ -444,12 +479,18 @@ fn validate_single_vary(
                 "end",
                 eval_const_i128(&end.node, env),
             )?;
-            if let (Some(lo), Some(hi)) = (lo, hi)
-                && lo > hi
-            {
-                return Err(format!(
-                    "invalid vary range in bench `{bench_name}` for `{var_name}`: min ({lo}) > max ({hi})"
-                ));
+            if let (Some(lo), Some(hi)) = (lo, hi) {
+                if lo > hi {
+                    return Err(format!(
+                        "invalid vary range in bench `{bench_name}` for `{var_name}`: min ({lo}) > max ({hi})"
+                    ));
+                }
+                let span = hi - lo + if *inclusive { 1 } else { 0 };
+                if span > MAX_VARY_SPAN {
+                    return Err(format!(
+                        "invalid vary range in bench `{bench_name}` for `{var_name}`: span ({span}) exceeds maximum allowed span ({MAX_VARY_SPAN})"
+                    ));
+                }
             }
             Ok(())
         }
@@ -656,13 +697,21 @@ pub fn parse_and_lower_file(path: &Path, cfg: &RenderConfig) -> Result<LoadedFil
         }
     };
     let compiled = lower_and_check(ast.clone());
+    let mut diagnostics = compiled.diagnostics;
+    diagnostics.extend(crate::compile::validate_file_imports(
+        path,
+        &ast,
+        compiled.ir.level,
+        None,
+        None,
+    ));
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     Ok(LoadedFile {
         path: display,
         source,
         ast,
         ir: compiled.ir,
-        diagnostics: compiled.diagnostics,
+        diagnostics,
         elapsed_ms,
     })
 }

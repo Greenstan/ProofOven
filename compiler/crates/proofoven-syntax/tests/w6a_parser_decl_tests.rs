@@ -251,3 +251,35 @@ fn r2_sec_06_deeply_nested_decls_return_nesting_limit() {
     ok_mod.push_str("const x = 1\n");
     parse_ok(&ok_mod);
 }
+
+#[test]
+fn multidimensional_array_type_folds_outer_to_inner() {
+    let src = "fn f(rks: Byte[11][4][4]) -> Byte[4][4]:\n  return rks[0]\n";
+    let ast = parse_ok(src);
+    let proofoven_syntax::TopDecl::Fn { params, ret, .. } = &ast.items[0].node else {
+        panic!("expected fn");
+    };
+    let outer = params[0].ty.as_ref().expect("param type");
+    match outer {
+        proofoven_syntax::TypeExpr::Array { elem, len: Some(n11) } => {
+            assert!(matches!(n11.node, proofoven_syntax::Expr::Int(11)));
+            match elem.as_ref() {
+                proofoven_syntax::TypeExpr::Array { elem: inner, len: Some(n4a) } => {
+                    assert!(matches!(n4a.node, proofoven_syntax::Expr::Int(4)));
+                    assert!(matches!(
+                        inner.as_ref(),
+                        proofoven_syntax::TypeExpr::Array { len: Some(n4b), .. }
+                            if matches!(n4b.node, proofoven_syntax::Expr::Int(4))
+                    ));
+                }
+                other => panic!("expected inner array, got {other:?}"),
+            }
+        }
+        other => panic!("expected outer array, got {other:?}"),
+    }
+    assert!(matches!(
+        ret,
+        Some(proofoven_syntax::TypeExpr::Array { len: Some(n), .. })
+            if matches!(n.node, proofoven_syntax::Expr::Int(4))
+    ));
+}

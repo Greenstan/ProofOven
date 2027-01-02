@@ -223,6 +223,12 @@ fn cli_cook_latex_bib_writes_companion_bibtex_and_covers_primitives() {
 
     let oven_code = r#"level L2
 // Primitives: AES ML-KEM ML-DSA SHA3 ChaCha20 Schnorr ElGamal Shamir Bulletproofs PSI_CA Ristretto255 P256 BLS12_381
+assumption Bulletproofs:
+  game Real:
+    return 0
+  game Ideal:
+    return 0
+
 protocol HybridKem(lambda)
   requires Schnorr, ElGamal, Shamir, Bulletproofs
   assuming DDH, ML_KEM, ML_DSA

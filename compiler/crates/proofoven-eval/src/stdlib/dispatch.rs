@@ -159,7 +159,8 @@ fn validate_builtin_arity(
         if canonical.starts_with("Lattice.")
             || matches!(
                 canonical,
-                "Matrix"
+                "Lattice"
+                    | "Matrix"
                     | "uniform"
                     | "bernoulli"
                     | "cbd"

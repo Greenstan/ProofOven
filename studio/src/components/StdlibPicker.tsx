@@ -52,8 +52,8 @@ export const STDLIB_CATALOG: StdlibPrimitive[] = [
     snippet: `// AES-128-GCM AEAD encryption + tag verification
 k_gcm = hex"000102030405060708090a0b0c0d0e0f"
 iv_gcm = hex"cafebabefacedbaddecaf888"
-ct_gcm = AES_GCM.encrypt(k_gcm, iv_gcm, "header", "secret payload")
-pt_gcm = AES_GCM.decrypt(k_gcm, iv_gcm, "header", ct_gcm)`,
+(ct_gcm, tag_gcm) = AES_GCM.encrypt(k_gcm, iv_gcm, "header", "secret payload")
+pt_gcm = AES_GCM.decrypt(k_gcm, iv_gcm, "header", ct_gcm, tag_gcm)`,
   },
   {
     name: "ChaCha20_Poly1305",
@@ -66,8 +66,8 @@ pt_gcm = AES_GCM.decrypt(k_gcm, iv_gcm, "header", ct_gcm)`,
     snippet: `// RFC 8439 ChaCha20-Poly1305 AEAD
 k_cc = hex"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
 n_cc = hex"070000004041424344454647"
-ct_cc = ChaCha20_Poly1305.encrypt(k_cc, n_cc, "aad", "authenticated msg")
-pt_cc = ChaCha20_Poly1305.decrypt(k_cc, n_cc, "aad", ct_cc)`,
+(ct_cc, tag_cc) = ChaCha20_Poly1305.encrypt(k_cc, n_cc, "aad", "authenticated msg")
+pt_cc = ChaCha20_Poly1305.decrypt(k_cc, n_cc, "aad", ct_cc, tag_cc)`,
   },
   {
     name: "AES128",
@@ -80,7 +80,7 @@ pt_cc = ChaCha20_Poly1305.decrypt(k_cc, n_cc, "aad", ct_cc)`,
     snippet: `// FIPS 197 AES-128 single-block encrypt/decrypt
 aes_k = hex"2b7e151628aed2a6abf7158809cf4f3c"
 aes_p = hex"3243f6a8885a308d313198a2e0370734"
-aes_c = AES128.encrypt(aes_k, aes_p)`,
+aes_c = AES128.encrypt(key = aes_k, pt = aes_p)`,
   },
   {
     name: "ChaCha20",
@@ -105,7 +105,7 @@ cc_ct = ChaCha20.encrypt(cc_k, cc_n, 1, "stream message")`,
     description: "RFC 4493 AES-128-CMAC message authentication code (safe for variable lengths).",
     snippet: `// RFC 4493 AES-CMAC tag computation
 cmac_k = hex"2b7e151628aed2a6abf7158809cf4f3c"
-cmac_tag = AES_CMAC.mac(cmac_k, "authenticated message")`,
+cmac_tag = AES_CMAC.mac(key = cmac_k, msg = "authenticated message")`,
   },
   {
     name: "AES_CFB",
@@ -118,7 +118,7 @@ cmac_tag = AES_CMAC.mac(cmac_k, "authenticated message")`,
     snippet: `// AES-CFB mode (unauthenticated -- pair with HMAC_SHA256 or AES_CMAC)
 cfb_k = hex"2b7e151628aed2a6abf7158809cf4f3c"
 cfb_iv = hex"000102030405060708090a0b0c0d0e0f"
-cfb_ct = AES_CFB.encrypt(cfb_k, cfb_iv, "cfb plaintext")`,
+cfb_ct = AES_CFB.encrypt(key = cfb_k, iv = cfb_iv, data = "cfb plaintext")`,
   },
   {
     name: "AES_OFB",
@@ -131,7 +131,7 @@ cfb_ct = AES_CFB.encrypt(cfb_k, cfb_iv, "cfb plaintext")`,
     snippet: `// AES-OFB mode (unauthenticated -- pair with MAC)
 ofb_k = hex"2b7e151628aed2a6abf7158809cf4f3c"
 ofb_iv = hex"000102030405060708090a0b0c0d0e0f"
-ofb_ct = AES_OFB.encrypt(ofb_k, ofb_iv, "ofb plaintext")`,
+ofb_ct = AES_OFB.encrypt(key = ofb_k, iv = ofb_iv, data = "ofb plaintext")`,
   },
   {
     name: "AES_CTR",
@@ -144,7 +144,7 @@ ofb_ct = AES_OFB.encrypt(ofb_k, ofb_iv, "ofb plaintext")`,
     snippet: `// AES-CTR mode (unauthenticated -- pair with HMAC_SHA256 or use AES_GCM)
 ctr_k = hex"2b7e151628aed2a6abf7158809cf4f3c"
 ctr_iv = hex"f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
-ctr_ct = AES_CTR.encrypt(ctr_k, ctr_iv, "counter mode payload")`,
+ctr_ct = AES_CTR.encrypt(key = ctr_k, iv = ctr_iv, data = "counter mode payload")`,
   },
 
   // Hash & Trace
@@ -230,8 +230,8 @@ print("SHA-256 traced rounds:", len(sha_tr))`,
     description: "Emits round-by-round SubBytes/ShiftRows/MixColumns state trace for AES-128.",
     snippet: `// Inspect FIPS 197 AES-128 round states
 aes_tr = AES128_trace(
-  hex"2b7e151628aed2a6abf7158809cf4f3c",
-  hex"3243f6a8885a308d313198a2e0370734"
+  key = hex"2b7e151628aed2a6abf7158809cf4f3c",
+  pt = hex"3243f6a8885a308d313198a2e0370734"
 )
 print("AES-128 trace steps:", len(aes_tr))`,
   },
@@ -302,9 +302,9 @@ print("BLS12-381 GT:", gt)`,
     quantumBits: "0b (Shor)",
     description: "Multiplicative/exponential ElGamal encryption (IND-CPA under DDH).",
     snippet: `// ElGamal keygen & encryption
-eg_kp = ElGamal.keygen(Ristretto255)
-eg_ct = ElGamal.encrypt(eg_kp.pk, 42)
-eg_pt = ElGamal.decrypt(eg_kp.sk, eg_ct)`,
+(eg_pk, eg_sk) = ElGamal.keygen()
+eg_ct = ElGamal.encrypt(eg_pk, 42)
+eg_pt = ElGamal.decrypt(eg_sk, eg_ct)`,
   },
   {
     name: "Rabin",
@@ -314,10 +314,10 @@ eg_pt = ElGamal.decrypt(eg_kp.sk, eg_ct)`,
     classicalBits: "112b",
     quantumBits: "0b (Shor)",
     description: "Rabin quadratic-residue cryptosystem (provably as hard as factoring).",
-    snippet: `// Rabin encryption & 4-root decryption
-rab_kp = Rabin.keygen(512)
-rab_ct = Rabin.encrypt(rab_kp.pk, 12345)
-rab_roots = Rabin.decrypt(rab_kp.sk, rab_ct)`,
+    snippet: `// Rabin trapdoor eval & 4-root inversion
+(rab_n, rab_pq) = Rabin.keygen(64)
+rab_y = Rabin.eval(rab_n, 12345)
+rab_roots = Rabin.invert(rab_pq, rab_y)`,
   },
   {
     name: "GoldwasserMicali",
@@ -328,9 +328,9 @@ rab_roots = Rabin.decrypt(rab_kp.sk, rab_ct)`,
     quantumBits: "0b (Shor)",
     description: "Bit-wise probabilistic encryption (IND-CPA under Quadratic Residuosity).",
     snippet: `// Goldwasser-Micali XOR-homomorphic bit encryption
-gm_kp = GoldwasserMicali.keygen(512)
-gm_ct = GoldwasserMicali.encrypt_bit(gm_kp.pk, 1)
-gm_bit = GoldwasserMicali.decrypt_bit(gm_kp.sk, gm_ct)`,
+(gm_pk, gm_sk) = GoldwasserMicali.keygen(64)
+gm_ct = GoldwasserMicali.encrypt(gm_pk, 1)
+gm_bit = GoldwasserMicali.decrypt(gm_sk, gm_ct)`,
   },
   {
     name: "Paillier",
@@ -341,11 +341,9 @@ gm_bit = GoldwasserMicali.decrypt_bit(gm_kp.sk, gm_ct)`,
     quantumBits: "0b (Shor)",
     description: "Additively homomorphic public-key encryption (IND-CPA under DCR).",
     snippet: `// Paillier additively homomorphic encryption
-pai_kp = Paillier.keygen(512)
-c1 = Paillier.encrypt(pai_kp.pk, 15)
-c2 = Paillier.encrypt(pai_kp.pk, 27)
-c_sum = Paillier.add(pai_kp.pk, c1, c2)
-print("Paillier sum:", Paillier.decrypt(pai_kp.sk, c_sum))`,
+(pai_pk, pai_sk) = Paillier.keygen(64)
+c1 = Paillier.encrypt(pai_pk, 15)
+print("Paillier decrypted:", Paillier.decrypt(pai_sk, c1))`,
   },
   {
     name: "goldreich_levin_bit",
@@ -370,10 +368,10 @@ print("GL hardcore bit:", gl_bit)`,
     quantumBits: "174b",
     description: "NIST FIPS 203 Module-Lattice KEM (ML-KEM-512 / 768 / 1024).",
     snippet: `// NIST FIPS 203 ML-KEM-768 post-quantum key encapsulation
-kp = MLKEM.keygen(768)
-enc = MLKEM.encaps(kp.ek)
-ss_dec = MLKEM.decaps(kp.dk, enc.ct)
-assert(enc.ss == ss_dec, "ML-KEM-768 shared secret mismatch")`,
+(ek, dk) = MLKEM.keygen(768)
+(ct_kem, ss_enc) = MLKEM.encaps(ek)
+ss_dec = MLKEM.decaps(dk, ct_kem)
+assert(ss_enc == ss_dec, "ML-KEM-768 shared secret mismatch")`,
   },
   {
     name: "ntt",
@@ -408,7 +406,7 @@ print("INTT coeffs:", poly_rec)`,
     quantumBits: "Ring",
     description: "Emits butterfly-layer trace for NTT lattice polynomial multiplication.",
     snippet: `// Inspect NTT butterfly layers
-ntt_tr = NTT_trace([1, 2, 3, 4], 3329)
+ntt_tr = NTT_trace([1, 2, 3, 4])
 print("NTT butterfly layers:", len(ntt_tr))`,
   },
 
@@ -422,8 +420,8 @@ print("NTT butterfly layers:", len(ntt_tr))`,
     quantumBits: "0b (Shor)",
     description: "Ristretto255 Sigma-protocol & Bulletproofs IPA zero-knowledge prover/verifier.",
     snippet: `// SigmaBullets zero-knowledge proof over Ristretto255
-proof = SigmaBullets.prove("domain/stmt", stmt, witness)
-ok = SigmaBullets.verify("domain/stmt", stmt, proof)
+proof = SigmaBullets.prove("domain/stmt", 1337)
+ok = SigmaBullets.verify("domain/stmt", proof)
 assert(ok, "SigmaBullets proof verification failed")`,
   },
   {
@@ -440,13 +438,13 @@ rec = Shamir.reconstruct([shares[0], shares[2]], 65537)
 assert(rec == 1337, "Shamir reconstruction mismatch")`,
   },
   {
-    name: "OT",
-    modulePath: "std.crypto.OT",
+    name: "OT (Template)",
+    modulePath: "std.crypto.ElGamal",
     category: "ZKP & MPC",
     status: "SECURE",
     classicalBits: "128b",
     quantumBits: "0b (DDH)",
-    description: "1-of-2 Oblivious Transfer building block for Garbled Circuits & MPC.",
+    description: "1-of-2 Oblivious Transfer ideal functionality template for Garbled Circuits & MPC.",
     snippet: `// 1-of-2 Oblivious Transfer functionality stub
 functionality F_OT:
   parties: Sender, Receiver
@@ -542,7 +540,7 @@ print("Generator of Z_23*:", gen)`,
     quantumBits: "2.3b",
     description: "Monoalphabetic shift cipher (26 keys — trivial brute-force).",
     snippet: `// Classical Caesar shift cipher (TOY -- educational only)
-ct_caesar = Caesar.encrypt(3, "ATTACKATDAWN")
+ct_caesar = Caesar.encrypt("ATTACKATDAWN", 3)
 print("Caesar:", ct_caesar)`,
   },
   {
@@ -554,7 +552,7 @@ print("Caesar:", ct_caesar)`,
     quantumBits: "<10b",
     description: "Polyalphabetic substitution cipher (broken by Kasiski/Friedman).",
     snippet: `// Classical Vigenere cipher (TOY -- educational only)
-ct_vig = Vigenere.encrypt("LEMON", "ATTACKATDAWN")
+ct_vig = Vigenere.encrypt("ATTACKATDAWN", "LEMON")
 print("Vigenere:", ct_vig)`,
   },
   {
@@ -566,7 +564,7 @@ print("Vigenere:", ct_vig)`,
     quantumBits: "<5b",
     description: "Zig-zag transposition cipher (preserves letter frequencies).",
     snippet: `// Classical Rail Fence transposition cipher (TOY)
-ct_rf = RailFence.encrypt(3, "WEAREDISCOVEREDFLEEATONCE")
+ct_rf = RailFence.encrypt("WEAREDISCOVEREDFLEEATONCE", 3)
 print("RailFence:", ct_rf)`,
   },
   {
@@ -600,7 +598,7 @@ ddes_ct = DoubleDES.encrypt(hex"133457799bbcdff1", hex"0e329232ea6d0d73", hex"01
     quantumBits: "56b",
     description: "3DES EDE mode (Sweet32 64-bit block birthday risk; deprecated).",
     snippet: `// Triple-DES EDE (LEGACY: 64-bit block Sweet32 risk)
-tdes_ct = TripleDES.encrypt(hex"0123456789abcdef23456789abcdef01456789abcdef0123", hex"0123456789abcdef")`,
+tdes_ct = TripleDES.encrypt(hex"0123456789abcdef", hex"0123456789abcdef23456789abcdef01456789abcdef0123")`,
   },
   {
     name: "RC4",
@@ -644,7 +642,7 @@ sha1_h = SHA1("abc")`,
     quantumBits: "0b",
     description: "Raw CBC-MAC (insecure on variable-length messages; use AES_CMAC).",
     snippet: `// Raw CBC-MAC (LEGACY: variable-length forgery -- prefer AES_CMAC)
-cbc_tag = CBC_MAC.mac(hex"2b7e151628aed2a6abf7158809cf4f3c", "fixed-16-byte-msg")`,
+cbc_tag = CBC_MAC.mac(hex"2b7e151628aed2a6abf7158809cf4f3c", "fixed-16byte-msg")`,
   },
   {
     name: "TextbookRSA",
@@ -655,8 +653,8 @@ cbc_tag = CBC_MAC.mac(hex"2b7e151628aed2a6abf7158809cf4f3c", "fixed-16-byte-msg"
     quantumBits: "0b (Shor)",
     description: "Unpadded deterministic RSA (malleable, fails IND-CPA/IND-CCA).",
     snippet: `// Textbook RSA (BROKEN: deterministic & malleable -- demo only)
-rsa_c = TextbookRSA.encrypt(65537, 3233, 42)
-rsa_m = TextbookRSA.decrypt(2753, 3233, rsa_c)`,
+rsa_c = TextbookRSA.encrypt(42, 65537, 3233)
+rsa_m = TextbookRSA.decrypt(rsa_c, 2753, 3233)`,
   },
 ];
 

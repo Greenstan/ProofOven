@@ -32,18 +32,11 @@ pub(super) fn cook_to_latex(
     };
 
     if check {
-        let tex_path = match out_dir {
+        // DS:EXT-GW5-174: Prefer explicit `--out`, then manifest `[cook.latex].out_dir`,
+        // before falling back to an adjacent `<stem>.tex` file (avoids checking stale files).
+        let tex_path = match out_dir.or(kitchen_out_dir) {
             Some(dir) => dir.join(format!("{stem}.tex")),
-            None => {
-                let adjacent = file.with_extension("tex");
-                if adjacent.exists() {
-                    adjacent
-                } else if let Some(kdir) = kitchen_out_dir {
-                    kdir.join(format!("{stem}.tex"))
-                } else {
-                    adjacent
-                }
-            }
+            None => file.with_extension("tex"),
         };
         let existing = match fs::read_to_string(&tex_path) {
             Ok(s) => s,

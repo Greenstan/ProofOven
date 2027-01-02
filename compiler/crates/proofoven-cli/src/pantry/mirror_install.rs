@@ -1,5 +1,6 @@
 use super::catalog::PackSpec;
 use super::fs_hash::{normalize_rel_path, sha256_hex};
+use super::local_trust::{compute_files_blake3, read_regular_file_under};
 use super::mirror::{
     copy_extracted_files, locate_mirror_pack_payload, resolve_mirror_path, try_extract_tar,
     validate_extracted_pack,
@@ -7,6 +8,7 @@ use super::mirror::{
 use crate::common::emit_io_error;
 use crate::kitchen::{LoadedKitchen, LockedPack};
 use crate::render::RenderConfig;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -62,7 +64,7 @@ pub(super) fn install_pack_from_mirror(
         return Err(1);
     }
 
-    let payload_bytes = match fs::read(&staged_payload) {
+    let payload_bytes = match read_regular_file_under(&staging_dir, &staged_payload) {
         Ok(b) => b,
         Err(e) => {
             let _ = fs::remove_dir_all(&staging_dir);
@@ -165,7 +167,48 @@ pub(super) fn install_pack_from_mirror(
     };
 
     let packs_root = kitchen.dir.join(".proofoven/pantry/packs");
+    if let Err(e) = fs::create_dir_all(&packs_root) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        let _ = fs::remove_dir(&staging_root);
+        emit_io_error(
+            target,
+            &format!("failed to create packs root `{}`: {e}", packs_root.display()),
+            cfg,
+        );
+        return Err(1);
+    }
+    if let (Ok(canon_kitchen), Ok(canon_packs)) = (
+        fs::canonicalize(&kitchen.dir),
+        fs::canonicalize(&packs_root),
+    ) && !canon_packs.starts_with(&canon_kitchen)
+    {
+        let _ = fs::remove_dir_all(&staging_dir);
+        let _ = fs::remove_dir(&staging_root);
+        emit_io_error(
+            target,
+            "refusing to install pack: `.proofoven/pantry/packs` escapes workspace root",
+            cfg,
+        );
+        return Err(1);
+    }
+
     let install_dir = packs_root.join(pack_short);
+    if let Ok(meta) = fs::symlink_metadata(&install_dir)
+        && meta.file_type().is_symlink()
+    {
+        let _ = fs::remove_dir_all(&staging_dir);
+        let _ = fs::remove_dir(&staging_root);
+        emit_io_error(
+            target,
+            &format!(
+                "refusing to install pack: pre-existing symlink at `{}`",
+                install_dir.display()
+            ),
+            cfg,
+        );
+        return Err(1);
+    }
+
     let tmp_install_dir = packs_root.join(format!(".tmp-{pack_short}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp_install_dir);
     if let Err(e) =
@@ -177,6 +220,28 @@ pub(super) fn install_pack_from_mirror(
         emit_io_error(target, &e, cfg);
         return Err(1);
     }
+
+    let mut file_blake3s: BTreeMap<String, String> = BTreeMap::new();
+    for rel in &extracted_files {
+        let installed_file = tmp_install_dir.join(rel);
+        match read_regular_file_under(&tmp_install_dir, &installed_file) {
+            Ok(bytes) => {
+                file_blake3s.insert(rel.clone(), blake3::hash(&bytes).to_hex().to_string());
+            }
+            Err(e) => {
+                let _ = fs::remove_dir_all(&tmp_install_dir);
+                let _ = fs::remove_dir_all(&staging_dir);
+                let _ = fs::remove_dir(&staging_root);
+                emit_io_error(
+                    target,
+                    &format!("failed to hash extracted pack file `{rel}`: {e}"),
+                    cfg,
+                );
+                return Err(1);
+            }
+        }
+    }
+    let files_blake3 = compute_files_blake3(&file_blake3s);
 
     let has_live_binary = spec
         .binaries
@@ -194,8 +259,10 @@ pub(super) fn install_pack_from_mirror(
         "status": pack_status,
         "sha256": actual_sha256,
         "blake3": actual_blake3,
+        "files_blake3": files_blake3,
         "payload_file": located.payload_filename,
         "extracted_files": extracted_files,
+        "file_blake3s": file_blake3s,
         "mirror": mirror_raw,
     });
     if let Ok(receipt_str) = serde_json::to_string_pretty(&receipt) {
@@ -252,6 +319,7 @@ pub(super) fn install_pack_from_mirror(
 
     probed.status = pack_status;
     probed.blake3 = actual_blake3.clone();
+    probed.files_blake3 = Some(files_blake3);
     probed
         .detected
         .insert("sha256".to_string(), actual_sha256.clone());

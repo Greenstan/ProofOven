@@ -53,6 +53,9 @@ pub(crate) struct TraceArgs {
     /// Emit step-by-step subcomponent traces for built-in SHA256 and AES128 calls
     #[arg(long = "into-primitives")]
     pub(crate) into_primitives: bool,
+    /// Redact secret values in displayed output/traces
+    #[arg(long)]
+    pub(crate) redact_secrets: bool,
 }
 
 #[derive(Debug, Args)]

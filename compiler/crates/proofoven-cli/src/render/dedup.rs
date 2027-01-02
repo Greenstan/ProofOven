@@ -105,25 +105,13 @@ pub fn deduplicate_witnesses(witnesses: &[AttackWitness]) -> DeduplicatedAttackV
     let mut folded_count = 0usize;
     for folded in deferred_folds {
         let stem = inverse_helper_stem(&folded.target_name);
-        let target_idx = stem
-            .as_deref()
-            .and_then(|st| {
-                items.iter().position(|it| {
-                    it.primary.attack_id == folded.attack_id
-                        && has_nontrivial_secret(it.primary)
-                        && it.primary.target_name.to_ascii_lowercase().starts_with(st)
-                })
+        let target_idx = stem.as_deref().and_then(|st| {
+            items.iter().position(|it| {
+                it.primary.attack_id == folded.attack_id
+                    && has_nontrivial_secret(it.primary)
+                    && it.primary.target_name.to_ascii_lowercase().starts_with(st)
             })
-            .or_else(|| {
-                items.iter().position(|it| {
-                    it.primary.attack_id == folded.attack_id && has_nontrivial_secret(it.primary)
-                })
-            })
-            .or_else(|| {
-                items
-                    .iter()
-                    .position(|it| it.primary.attack_id == folded.attack_id)
-            });
+        });
 
         if let Some(idx) = target_idx {
             if !items[idx].also_affected.contains(&folded.target_name) {

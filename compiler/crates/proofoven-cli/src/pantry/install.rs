@@ -68,10 +68,11 @@ pub(super) fn cmd_install(
     } else {
         toml::Value::String(req.clone())
     };
-    deps_tbl
-        .as_table_mut()
-        .unwrap()
-        .insert(target.to_string(), dep_val);
+    let Some(deps_map) = deps_tbl.as_table_mut() else {
+        emit_io_error(target, "failed to access `[dependencies]` table in ProofOven.kitchen", cfg);
+        return 1;
+    };
+    deps_map.insert(target.to_string(), dep_val);
 
     if let Err(e) = save_manifest_table(&kitchen.path, &table) {
         emit_io_error(target, &e, cfg);

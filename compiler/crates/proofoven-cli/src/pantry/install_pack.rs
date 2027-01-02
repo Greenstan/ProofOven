@@ -61,9 +61,11 @@ pub(super) fn cmd_install_pack(
     if !pantry_tbl.is_table() {
         *pantry_tbl = toml::Value::Table(toml::Table::new());
     }
-    let packs_tbl = pantry_tbl
-        .as_table_mut()
-        .unwrap()
+    let Some(pantry_map) = pantry_tbl.as_table_mut() else {
+        emit_io_error(target, "failed to access `[pantry]` table in ProofOven.kitchen", cfg);
+        return 1;
+    };
+    let packs_tbl = pantry_map
         .entry("packs".to_string())
         .or_insert_with(|| toml::Value::Table(toml::Table::new()));
     if !packs_tbl.is_table() {
@@ -88,10 +90,11 @@ pub(super) fn cmd_install_pack(
             toml::Value::String(mr.sha256.clone()),
         );
     }
-    packs_tbl
-        .as_table_mut()
-        .unwrap()
-        .insert(target.to_string(), toml::Value::Table(pack_entry));
+    let Some(packs_map) = packs_tbl.as_table_mut() else {
+        emit_io_error(target, "failed to access `[pantry.packs]` table in ProofOven.kitchen", cfg);
+        return 1;
+    };
+    packs_map.insert(target.to_string(), toml::Value::Table(pack_entry));
 
     // Keep [solvers].tier2_packs in sync if [solvers] exists
     if let Some(solvers) = table.get_mut("solvers").and_then(|v| v.as_table_mut()) {

@@ -18,6 +18,7 @@ mod emit_comp_bin;
 mod emit_core;
 mod emit_expr;
 mod emit_stmt;
+mod ident;
 mod simplify;
 mod types;
 

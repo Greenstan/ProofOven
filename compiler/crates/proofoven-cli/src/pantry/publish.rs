@@ -1,6 +1,6 @@
 use super::audit::is_license_allowed;
 use super::lock::require_kitchen;
-use super::semver::parse_semver;
+use super::semver::{parse_semver, validate_package_name};
 use crate::common::{emit_io_error, short_digest};
 use crate::kitchen::{build_lockfile, LoadedKitchen};
 use crate::render::{render_card, RenderConfig};
@@ -47,6 +47,11 @@ pub(super) fn cmd_publish(dry_run: bool, loaded_kitchen: Option<&LoadedKitchen>,
             return 1;
         }
     };
+
+    if let Err(e) = validate_package_name(&name) {
+        emit_io_error("pantry publish", &e, cfg);
+        return 1;
+    }
 
     if let Err(e) = parse_semver(&version) {
         emit_io_error("pantry publish", &e, cfg);
@@ -117,7 +122,30 @@ pub(super) fn cmd_publish(dry_run: bool, loaded_kitchen: Option<&LoadedKitchen>,
             );
             return 1;
         }
-        Some(rel_dir.join(format!("{name}-{version}.receipt.json")))
+        let canon_rel_dir = match fs::canonicalize(&rel_dir) {
+            Ok(p) => p,
+            Err(e) => {
+                emit_io_error(
+                    "pantry publish",
+                    &format!("failed to canonicalize `{}`: {e}", rel_dir.display()),
+                    cfg,
+                );
+                return 1;
+            }
+        };
+        let filename = format!("{name}-{version}.receipt.json");
+        let candidate = canon_rel_dir.join(&filename);
+        if candidate.parent() != Some(canon_rel_dir.as_path())
+            || !candidate.starts_with(&canon_rel_dir)
+        {
+            emit_io_error(
+                "pantry publish",
+                &format!("refusing to write release receipt outside `{}`", canon_rel_dir.display()),
+                cfg,
+            );
+            return 1;
+        }
+        Some(candidate)
     };
 
     let receipt = serde_json::json!({

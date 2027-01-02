@@ -1,8 +1,11 @@
 use crate::witness::{AccessModel, AttackGoal, AttackWitness};
 use num_bigint::BigInt;
 use proofoven_ir::{BurnCause, DiagnosticEnvelope};
-use proofoven_syntax::{BinOp, Expr, LambdaBody, Pattern, Span, Stmt, UnaryOp};
-use std::collections::BTreeSet;
+use proofoven_syntax::{
+    BinOp, Expr, LambdaBody, Param, Pattern, ProtoStmt, Span, Spanned, Stmt, TopDecl, TypeExpr,
+    UnaryOp,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 // ---------------------------------------------------------------------------
 // 1. Structural protocol detectors (replay, ZKP verification, Frozen Heart,
@@ -74,26 +77,468 @@ pub(super) fn mod_inv_bigint(a: &BigInt, modulus: &BigInt) -> Option<BigInt> {
     Some(eg.x.mod_floor(modulus))
 }
 
-pub(super) fn expr_calls_verify(expr: &Expr) -> bool {
+fn expr_dotted_path(expr: &Expr) -> Option<String> {
     match expr {
-        Expr::Call { callee, args, .. } => {
-            let name = match &callee.node {
-                Expr::Ident(s) => s.as_str(),
-                Expr::Field { field, .. } => field.as_str(),
-                _ => "",
-            };
-            if matches!(name, "verify" | "zkpVfy" | "zkp_vfy") {
-                return true;
-            }
-            expr_calls_verify(&callee.node)
-                || args.iter().any(|a| expr_calls_verify(&a.value.node))
+        Expr::Ident(s) => Some(s.clone()),
+        Expr::Field { base, field } => {
+            let mut prefix = expr_dotted_path(&base.node)?;
+            prefix.push('.');
+            prefix.push_str(field);
+            Some(prefix)
         }
-        Expr::Unary { expr, .. } => expr_calls_verify(&expr.node),
-        Expr::Binary { lhs, rhs, .. } => {
-            expr_calls_verify(&lhs.node) || expr_calls_verify(&rhs.node)
+        _ => None,
+    }
+}
+
+fn field_dotted_path(base: &Expr, field: &str) -> Option<String> {
+    let mut prefix = expr_dotted_path(base)?;
+    prefix.push('.');
+    prefix.push_str(field);
+    Some(prefix)
+}
+
+fn is_local_unverified_field_call(
+    base: &Expr,
+    field: &str,
+    local_fns: &BTreeSet<String>,
+) -> bool {
+    if let Some(dotted) = field_dotted_path(base, field) {
+        if local_fns.contains(&dotted) {
+            return true;
+        }
+        let suffix = format!(".{dotted}");
+        if local_fns.iter().any(|k| k.ends_with(&suffix)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn callee_ends_with_threshold_exp(expr: &Expr) -> bool {
+    expr_dotted_path(expr).is_some_and(|p| {
+        matches!(
+            p.as_str(),
+            "ThresholdExp" | "ElGamal.ThresholdExp" | "std.elgamal.ThresholdExp"
+        ) || p.ends_with(".ElGamal.ThresholdExp")
+    })
+}
+
+fn expr_is_threshold_exp_ctor(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, .. } => callee_ends_with_threshold_exp(&callee.node),
+        _ => false,
+    }
+}
+
+fn type_is_threshold_exp(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { path, .. } => path.last().is_some_and(|seg| seg == "ThresholdExp"),
+        _ => false,
+    }
+}
+
+fn expr_is_threshold_receiver(expr: &Expr, threshold_receivers: &BTreeSet<String>) -> bool {
+    match expr {
+        Expr::Ident(s) => threshold_receivers.contains(s.as_str()) || s == "ThresholdExp",
+        Expr::Field { .. } => expr_dotted_path(expr).is_some_and(|p| {
+            threshold_receivers.contains(&p)
+                || matches!(
+                    p.as_str(),
+                    "ThresholdExp" | "ElGamal.ThresholdExp" | "std.elgamal.ThresholdExp"
+                )
+                || p.ends_with(".ElGamal.ThresholdExp")
+        }),
+        Expr::Call { callee, .. } => callee_ends_with_threshold_exp(&callee.node),
+        _ => false,
+    }
+}
+
+/// Collect receivers known to originate from `ThresholdExp` (parameters typed with
+/// `ThresholdExp`, variables assigned from calls whose callee ends in `ThresholdExp`,
+/// plus the literal `"ThresholdExp"`).
+pub(super) fn collect_threshold_receivers(
+    params: &[Param],
+    body: &[Spanned<ProtoStmt>],
+) -> BTreeSet<String> {
+    fn scan_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
+        match stmt {
+            Stmt::Assign { pattern, ty, value } => {
+                if ty.as_ref().is_some_and(type_is_threshold_exp)
+                    || expr_is_threshold_exp_ctor(&value.node)
+                {
+                    let mut names = Vec::new();
+                    collect_pattern_idents(pattern, &mut names);
+                    out.extend(names);
+                }
+            }
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                for s in then_branch {
+                    scan_stmt(&s.node, out);
+                }
+                if let Some(eb) = else_branch {
+                    for s in eb {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    for s in body {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn scan_proto(stmts: &[Spanned<ProtoStmt>], out: &mut BTreeSet<String>) {
+        for item in stmts {
+            match &item.node {
+                ProtoStmt::State(fields) => {
+                    for (name, expr) in fields {
+                        if expr_is_threshold_exp_ctor(&expr.node) {
+                            out.insert(name.clone());
+                        }
+                    }
+                }
+                ProtoStmt::ManualRound { body, .. }
+                | ProtoStmt::LoopRound { body, .. }
+                | ProtoStmt::Phase { body, .. } => scan_proto(body, out),
+                ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                    for s in body {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+                ProtoStmt::Stmt(s) => scan_stmt(s, out),
+                ProtoStmt::SendArrow { .. } => {}
+            }
+        }
+    }
+
+    let mut out = BTreeSet::new();
+    out.insert("ThresholdExp".to_string());
+    for param in params {
+        if param.ty.as_ref().is_some_and(type_is_threshold_exp)
+            || param
+                .default
+                .as_ref()
+                .is_some_and(|e| expr_is_threshold_exp_ctor(&e.node))
+        {
+            out.insert(param.name.clone());
+        }
+    }
+    scan_proto(body, &mut out);
+    out
+}
+
+pub(super) fn is_ignored_verify_callee(
+    callee: &Expr,
+    local_fns: &BTreeSet<String>,
+    threshold_receivers: &BTreeSet<String>,
+) -> bool {
+    match callee {
+        Expr::Ident(s) => {
+            s == "verify_partial_dec"
+                || (matches!(s.as_str(), "verify" | "zkpVfy" | "zkp_vfy")
+                    && local_fns.contains(s.as_str()))
+        }
+        Expr::Field { base, field } => {
+            is_local_unverified_field_call(&base.node, field, local_fns)
+                || (field == "verify_partial_dec"
+                    && !expr_is_threshold_receiver(&base.node, threshold_receivers))
         }
         _ => false,
     }
+}
+
+pub(super) fn expr_calls_verify_excluding_local_fns(
+    expr: &Expr,
+    local_fns: &BTreeSet<String>,
+    threshold_receivers: &BTreeSet<String>,
+) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            let is_verify_call = match &callee.node {
+                Expr::Ident(s) => {
+                    matches!(s.as_str(), "verify" | "zkpVfy" | "zkp_vfy")
+                        && !local_fns.contains(s.as_str())
+                }
+                Expr::Field { base, field } => {
+                    if is_local_unverified_field_call(&base.node, field, local_fns) {
+                        false
+                    } else if field == "verify_partial_dec" {
+                        expr_is_threshold_receiver(&base.node, threshold_receivers)
+                    } else {
+                        matches!(field.as_str(), "verify" | "zkpVfy" | "zkp_vfy")
+                    }
+                }
+                _ => false,
+            };
+            if is_verify_call {
+                return true;
+            }
+            expr_calls_verify_excluding_local_fns(&callee.node, local_fns, threshold_receivers)
+                || args.iter().any(|a| {
+                    expr_calls_verify_excluding_local_fns(
+                        &a.value.node,
+                        local_fns,
+                        threshold_receivers,
+                    )
+                })
+        }
+        Expr::Unary { expr, .. } => {
+            expr_calls_verify_excluding_local_fns(&expr.node, local_fns, threshold_receivers)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_calls_verify_excluding_local_fns(&lhs.node, local_fns, threshold_receivers)
+                || expr_calls_verify_excluding_local_fns(&rhs.node, local_fns, threshold_receivers)
+        }
+        _ => false,
+    }
+}
+
+struct VerifyResolveCtx<'a> {
+    prefix: &'a [String],
+    all_local_names: &'a BTreeSet<String>,
+    calls_real_verify: &'a BTreeSet<String>,
+}
+
+impl VerifyResolveCtx<'_> {
+    fn resolve(&self, target: &str) -> Option<bool> {
+        for len in (0..=self.prefix.len()).rev() {
+            let cand = if len == 0 {
+                target.to_string()
+            } else {
+                format!("{}.{target}", self.prefix[..len].join("."))
+            };
+            if self.all_local_names.contains(&cand) {
+                return Some(self.calls_real_verify.contains(&cand));
+            }
+        }
+        if target.contains('.') {
+            let suffix = format!(".{target}");
+            let mut found = false;
+            let mut all_real = true;
+            for k in self.all_local_names {
+                if k.ends_with(&suffix) {
+                    found = true;
+                    if !self.calls_real_verify.contains(k) {
+                        all_real = false;
+                        break;
+                    }
+                }
+            }
+            if found {
+                return Some(all_real);
+            }
+        }
+        None
+    }
+}
+
+fn expr_calls_real_verify(expr: &Expr, ctx: &VerifyResolveCtx<'_>) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            let is_real = match &callee.node {
+                Expr::Ident(s) => match ctx.resolve(s) {
+                    Some(real) => real,
+                    None => matches!(s.as_str(), "verify" | "zkpVfy" | "zkp_vfy"),
+                },
+                Expr::Field { base, field } => {
+                    let resolved = field_dotted_path(&base.node, field)
+                        .and_then(|dotted| ctx.resolve(&dotted));
+                    match resolved {
+                        Some(real) => real,
+                        None => matches!(
+                            field.as_str(),
+                            "verify" | "verify_partial_dec" | "zkpVfy" | "zkp_vfy"
+                        ),
+                    }
+                }
+                _ => false,
+            };
+            is_real
+                || expr_calls_real_verify(&callee.node, ctx)
+                || args.iter().any(|a| expr_calls_real_verify(&a.value.node, ctx))
+        }
+        Expr::Unary { expr, .. }
+        | Expr::InlineSample(expr)
+        | Expr::Card(expr)
+        | Expr::Prob(expr) => expr_calls_real_verify(&expr.node, ctx),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_calls_real_verify(&lhs.node, ctx) || expr_calls_real_verify(&rhs.node, ctx)
+        }
+        Expr::Field { base, .. } => expr_calls_real_verify(&base.node, ctx),
+        Expr::Index { base, index } => {
+            expr_calls_real_verify(&base.node, ctx) || expr_calls_real_verify(&index.node, ctx)
+        }
+        Expr::Slice {
+            base, start, end, ..
+        } => {
+            expr_calls_real_verify(&base.node, ctx)
+                || start.as_ref().is_some_and(|e| expr_calls_real_verify(&e.node, ctx))
+                || end.as_ref().is_some_and(|e| expr_calls_real_verify(&e.node, ctx))
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            xs.iter().any(|x| expr_calls_real_verify(&x.node, ctx))
+        }
+        Expr::Map(pairs) => pairs.iter().any(|(k, v)| {
+            expr_calls_real_verify(&k.node, ctx) || expr_calls_real_verify(&v.node, ctx)
+        }),
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_calls_real_verify(&cond.node, ctx)
+                || expr_calls_real_verify(&then_expr.node, ctx)
+                || expr_calls_real_verify(&else_expr.node, ctx)
+        }
+        Expr::Lambda {
+            body: LambdaBody::Expr(e),
+            ..
+        } => expr_calls_real_verify(&e.node, ctx),
+        Expr::Lambda {
+            body: LambdaBody::Block(ss),
+            ..
+        } => ss.iter().any(|s| stmt_calls_real_verify(&s.node, ctx)),
+        _ => false,
+    }
+}
+
+fn stmt_calls_real_verify(stmt: &Stmt, ctx: &VerifyResolveCtx<'_>) -> bool {
+    match stmt {
+        Stmt::Assign { value, .. } => expr_calls_real_verify(&value.node, ctx),
+        Stmt::Sample { dist, .. } => expr_calls_real_verify(&dist.node, ctx),
+        Stmt::Recv { source, .. } => expr_calls_real_verify(&source.node, ctx),
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            expr_calls_real_verify(&cond.node, ctx)
+        }
+        Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => expr_calls_real_verify(&e.node, ctx),
+        Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+            expr_calls_real_verify(&msg.node, ctx)
+        }
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => expr_calls_real_verify(&e.node, ctx),
+        Stmt::Leak(args) => args.iter().any(|a| expr_calls_real_verify(&a.value.node, ctx)),
+        Stmt::For { iter, body, .. } => {
+            expr_calls_real_verify(&iter.node, ctx)
+                || body.iter().any(|s| stmt_calls_real_verify(&s.node, ctx))
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_calls_real_verify(&cond.node, ctx)
+                || body.iter().any(|s| stmt_calls_real_verify(&s.node, ctx))
+        }
+        Stmt::Loop { body } => body.iter().any(|s| stmt_calls_real_verify(&s.node, ctx)),
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            expr_calls_real_verify(&cond.node, ctx)
+                || then_branch.iter().any(|s| stmt_calls_real_verify(&s.node, ctx))
+                || else_branch
+                    .as_ref()
+                    .is_some_and(|eb| eb.iter().any(|s| stmt_calls_real_verify(&s.node, ctx)))
+        }
+        Stmt::Match { scrutinee, arms } => {
+            expr_calls_real_verify(&scrutinee.node, ctx)
+                || arms
+                    .iter()
+                    .any(|(_, body)| body.iter().any(|s| stmt_calls_real_verify(&s.node, ctx)))
+        }
+        _ => false,
+    }
+}
+
+fn collect_fn_bodies_from_slice<'a>(
+    decls: &'a [Spanned<TopDecl>],
+    prefix: &[String],
+    out: &mut BTreeMap<String, (Vec<String>, Vec<&'a [Spanned<Stmt>]>)>,
+) {
+    for decl in decls {
+        collect_fn_body_one(decl, prefix, out);
+    }
+}
+
+fn collect_fn_body_one<'a>(
+    decl: &'a Spanned<TopDecl>,
+    prefix: &[String],
+    out: &mut BTreeMap<String, (Vec<String>, Vec<&'a [Spanned<Stmt>]>)>,
+) {
+    match &decl.node {
+        TopDecl::Fn { name, body, .. } => {
+            let qname = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{}.{name}", prefix.join("."))
+            };
+            let entry = out
+                .entry(qname)
+                .or_insert_with(|| (prefix.to_vec(), Vec::new()));
+            entry.1.push(body.as_slice());
+        }
+        TopDecl::Module { name, body, .. } | TopDecl::Scheme { name, body, .. } => {
+            let mut next = prefix.to_vec();
+            next.push(name.clone());
+            collect_fn_bodies_from_slice(body.as_slice(), &next, out);
+        }
+        TopDecl::Impl { path, body, .. } => {
+            let mut next = prefix.to_vec();
+            next.extend(path.iter().cloned());
+            collect_fn_bodies_from_slice(body.as_slice(), &next, out);
+        }
+        _ => {}
+    }
+}
+
+/// Collect local user-defined `TopDecl::Fn` names (including module-, scheme-,
+/// and impl-qualified dotted names) whose bodies do not transitively invoke a
+/// non-local primitive verifier (computed via fixpoint).
+pub(super) fn collect_local_unverified_verify_fns(decls: &[&Spanned<TopDecl>]) -> BTreeSet<String> {
+    let mut fn_bodies: BTreeMap<String, (Vec<String>, Vec<&[Spanned<Stmt>]>)> = BTreeMap::new();
+    for decl in decls {
+        collect_fn_body_one(decl, &[], &mut fn_bodies);
+    }
+    let all_local_names: BTreeSet<String> = fn_bodies.keys().cloned().collect();
+    let mut calls_real_verify: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for (name, (prefix, bodies)) in &fn_bodies {
+            if calls_real_verify.contains(name) {
+                continue;
+            }
+            let ctx = VerifyResolveCtx {
+                prefix: prefix.as_slice(),
+                all_local_names: &all_local_names,
+                calls_real_verify: &calls_real_verify,
+            };
+            if !bodies.is_empty()
+                && bodies
+                    .iter()
+                    .all(|body| body.iter().any(|s| stmt_calls_real_verify(&s.node, &ctx)))
+            {
+                calls_real_verify.insert(name.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    all_local_names
+        .difference(&calls_real_verify)
+        .cloned()
+        .collect()
 }
 
 pub(super) fn collect_pattern_idents(pat: &Pattern, out: &mut Vec<String>) {

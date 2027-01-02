@@ -90,12 +90,24 @@ pub(super) fn check_cert_v3_source_binding(
         }
         recompiled.push((thm.theorem_name.clone(), scheme_name, synth));
     }
+    let mut used_report = vec![false; prover_report.theorems.len()];
     for thm_item in &ir.theorem_items {
-        if !prover_report
+        let short_name = super::source_bind_common::unqualified_decl_name(&thm_item.name);
+        let matched_ri = prover_report
             .theorems
             .iter()
-            .any(|t| t.theorem_name == thm_item.name)
-        {
+            .enumerate()
+            .position(|(ri, t)| !used_report[ri] && t.theorem_name == thm_item.name)
+            .or_else(|| {
+                prover_report
+                    .theorems
+                    .iter()
+                    .enumerate()
+                    .position(|(ri, t)| !used_report[ri] && t.theorem_name == short_name)
+            });
+        if let Some(ri) = matched_ri {
+            used_report[ri] = true;
+        } else {
             mismatches.push(format!(
                 "source `{}` declares theorem `{}` which was not proved/re-synthesized",
                 src_path.display(),

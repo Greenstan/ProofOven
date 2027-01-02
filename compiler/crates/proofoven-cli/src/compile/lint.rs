@@ -19,6 +19,10 @@ pub fn cmd_lint(file: &Path, deny_warnings: bool, cfg: &RenderConfig) -> i32 {
             .into_iter()
             .chain(check_adequacy(&loaded.ir))
             .chain(DetectorRegistry::validate_oven_plugins(&loaded.ast))
+            .chain(crate::bake::validate_claim_notion_resolution(
+                &loaded.ast,
+                &loaded.ir,
+            ))
             .collect(),
     );
     let errors = diags

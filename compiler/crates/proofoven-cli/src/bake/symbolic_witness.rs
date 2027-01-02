@@ -3,7 +3,7 @@ use proofoven_cryptanalysis::symbolic_msr::{MsrVerdict, SymbolicProtocolReport};
 use proofoven_engines::{EngineVerdictKind, SymbolicFragment};
 use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, Severity, TypedIr};
 use proofoven_syntax::Span;
-use super::symbolic::{SymbolicEnginePassOutput, protocol_has_security_header};
+use super::symbolic::{SymbolicEnginePassOutput, symbolic_result_has_security_header};
 
 pub(super) fn symbolic_results_to_witnesses(
     pass: &SymbolicEnginePassOutput,
@@ -12,7 +12,7 @@ pub(super) fn symbolic_results_to_witnesses(
 ) -> (Vec<AttackWitness>, Vec<DiagnosticEnvelope>) {
     let mut witnesses = Vec::new();
     let mut diags = Vec::new();
-    for res in &pass.results {
+    for (idx, res) in pass.results.iter().enumerate() {
         match res.verdict {
             EngineVerdictKind::Burnt => {
                 for rv in res
@@ -149,8 +149,9 @@ pub(super) fn symbolic_results_to_witnesses(
                 }
             }
             EngineVerdictKind::Unknown => {
-                let has_sec_hdr =
-                    ir.is_some_and(|typed| protocol_has_security_header(typed, &res.protocol_name));
+                let has_sec_hdr = ir.is_some_and(|typed| {
+                    symbolic_result_has_security_header(pass, idx, typed, &res.protocol_name)
+                });
                 let is_lowering_failure = res
                     .notes
                     .iter()

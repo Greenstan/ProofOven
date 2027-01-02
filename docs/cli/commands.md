@@ -1095,7 +1095,7 @@ Usage: studio [OPTIONS] [FILE]
 | Option | Description |
 | :--- | :--- |
 | `--check` | Probe Studio workspace, oven binary, bun/npm, and Lean 4 readiness · possible values: `true`, `false` |
-| `--port <PORT>` | Dev server port when launching Studio · default: `4173` |
+| `--port <PORT>` | Dev server port when launching Studio · default: `1420` |
 
 ### `oven sweep`
 
@@ -1120,6 +1120,7 @@ Usage: sweep [OPTIONS] [FILE]
 | `--input <INPUT_OVERRIDES>` | Override a party input (`Party.port=val`, repeatable) |
 | `--random-inputs` | Randomize protocol inputs using seed · possible values: `true`, `false` |
 | `--runs <RUNS>` | Number of seeded trials · default: `100` |
+| `--scenario <SCENARIO>` | Filter sweep execution to a named scenario |
 
 ### `oven test`
 
@@ -1155,6 +1156,7 @@ Usage: trace [OPTIONS] [FILE]
 | :--- | :--- |
 | `--break-on <BREAK_ON>` | Highlight/filter trace events matching breakpoint (abort | oracle:<name> | nonce_reuse | round:<r>) |
 | `--into-primitives` | Emit step-by-step subcomponent traces for built-in SHA256 and AES128 calls · possible values: `true`, `false` |
+| `--redact-secrets` | Redact secret values in displayed output/traces · possible values: `true`, `false` |
 | `--save-trace <SAVE_TRACE>` | Save execution trace as JSONL |
 | `--tui` | Launch interactive ratatui Time-Travel Trace Debugger · possible values: `true`, `false` |
 | `--using <USING_OVERRIDES>` | Override concrete/stub binding (`NAME=IMPL`) |

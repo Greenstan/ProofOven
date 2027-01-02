@@ -319,9 +319,9 @@ module DeclaredGameNotion:
 
   scheme X is SymEnc:
     fn encrypt(pt: Byte[16], k: Byte[16]) -> Byte[16]:
-      return [ pt[i] xor k[i] | i in 0..16 ]
+      return AES128.encrypt(key = k, pt = pt)
     fn decrypt(ct: Byte[16], k: Byte[16]) -> Byte[16]:
-      return [ ct[i] xor k[i] | i in 0..16 ]
+      return AES128.decrypt(key = k, ct = ct)
 
   theorem x_my_notion
     claim: X is MyNotion

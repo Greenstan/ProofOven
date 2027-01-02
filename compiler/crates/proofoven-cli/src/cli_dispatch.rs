@@ -196,11 +196,14 @@ where
         Commands::Eval {
             args,
             using_overrides,
-        } => roast::cmd_eval(&args, &using_overrides, seed, device, &cfg),
-        Commands::Repl { files } => repl::cmd_repl(&files, seed, device, &cfg),
+        } => roast::cmd_eval(&args, &using_overrides, seed, device, resolved, manifest_dir, &cfg),
+        Commands::Repl { files } => {
+            repl::cmd_repl(&files, seed, device, resolved, manifest_dir, &cfg)
+        }
         Commands::Sweep {
             file,
             expr,
+            scenario,
             runs,
             input_overrides,
             gen_override,
@@ -211,7 +214,7 @@ where
                 Err(code) => return code,
             };
             let ov = roast::EvalOverrides {
-                scenario: None,
+                scenario: scenario.as_deref(),
                 inputs: &input_overrides,
                 gen_override: gen_override.as_deref(),
                 random_inputs,
@@ -238,6 +241,7 @@ where
                 a.tui,
                 a.break_on.as_deref(),
                 a.into_primitives,
+                a.redact_secrets,
                 resolved,
                 manifest_dir,
                 &cfg,
@@ -305,9 +309,38 @@ where
         Commands::Doctor => doctor::cmd_doctor(&cfg),
         Commands::Workers { action } => workers::cmd_workers(&action, &cfg),
         Commands::Completions { shell } => {
+            if cfg.is_sarif() {
+                common::emit_io_error(
+                    "completions",
+                    "SARIF output is not supported for `oven completions`",
+                    &cfg,
+                );
+                return 1;
+            }
             let mut cmd = Cli::command();
-            clap_complete::generate(shell, &mut cmd, "oven", &mut std::io::stdout());
-            0
+            let mut buf = Vec::new();
+            clap_complete::generate(shell, &mut cmd, "oven", &mut buf);
+            if cfg.is_json() {
+                cfg.print_json(&serde_json::json!({
+                    "ok": true,
+                    "shell": format!("{shell:?}").to_ascii_lowercase(),
+                    "script": String::from_utf8_lossy(&buf),
+                }));
+                return 0;
+            }
+            use std::io::Write;
+            match std::io::stdout().write_all(&buf) {
+                Ok(()) => 0,
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+                Err(e) => {
+                    common::emit_io_error(
+                        "completions",
+                        &format!("failed to write completions: {e}"),
+                        &cfg,
+                    );
+                    1
+                }
+            }
         }
         Commands::Lsp { stdio } => lsp::cmd_lsp(stdio),
         Commands::Kernel(a) => kernel::cmd_kernel(
@@ -318,6 +351,8 @@ where
             a.stdio,
             seed,
             device,
+            resolved,
+            manifest_dir,
             &cfg,
         ),
         Commands::Studio { file, check, port } => {

@@ -3,7 +3,7 @@ use crate::common::{
     parse_errors_to_diags, promote_verdict, to_json, validate_target_bits, wasm_provenance,
     WasmDiag,
 };
-use crate::stage_gate::run_extra_cryptanalysis_checks;
+use crate::stage_gate::{run_extra_cryptanalysis_checks, run_wasm_stage1_stage2_gate};
 use proofoven_cryptanalysis::{attack_summary, run_l1_falsifier};
 use proofoven_ir::{
     lower_and_check, BurnCause, ClaimProvenance, DiagnosticEnvelope, OvenVerdict,
@@ -90,6 +90,7 @@ pub(crate) fn attack(source: &str) -> String {
 #[derive(Serialize)]
 struct EstimateResponse {
     ok: bool,
+    verdict: String,
     pub provenance: ClaimProvenance,
     estimates: serde_json::Value,
     diagnostics: Vec<WasmDiag>,
@@ -102,6 +103,7 @@ pub(crate) fn estimate(source: &str, target_bits: f64, quantum: bool) -> String 
         Err(msg) => {
             return to_json(&EstimateResponse {
                 ok: false,
+                verdict: "Raw".to_string(),
                 provenance: wasm_provenance(),
                 estimates: serde_json::Value::Array(vec![]),
                 diagnostics: vec![invalid_target_bits_diag(&msg)],
@@ -115,6 +117,7 @@ pub(crate) fn estimate(source: &str, target_bits: f64, quantum: bool) -> String 
         Err(errs) => {
             return to_json(&EstimateResponse {
                 ok: false,
+                verdict: "Raw".to_string(),
                 provenance: wasm_provenance(),
                 estimates: serde_json::Value::Array(vec![]),
                 diagnostics: parse_errors_to_diags(source, &errs),
@@ -124,6 +127,7 @@ pub(crate) fn estimate(source: &str, target_bits: f64, quantum: bool) -> String 
     };
 
     let compiled = lower_and_check(ast);
+    let gate = run_wasm_stage1_stage2_gate(source, &compiled);
     let cfg = ProverConfig {
         target_bits,
         quantum,
@@ -195,14 +199,32 @@ pub(crate) fn estimate(source: &str, target_bits: f64, quantum: bool) -> String 
     all_env.extend(omitted_diags);
     all_env = dedup_diagnostics(all_env);
 
-    let estimates: Vec<ComplexityEstimate> = prover_report
+    let mut wasm_diags = gate.diagnostics;
+    let gate_codes: BTreeSet<(String, String, usize, usize)> = wasm_diags
+        .iter()
+        .map(|d| (d.code.clone(), d.message.clone(), d.line, d.col))
+        .collect();
+    for d in env_diags_to_wasm(source, &all_env) {
+        if !gate_codes.contains(&(d.code.clone(), d.message.clone(), d.line, d.col)) {
+            wasm_diags.push(d);
+        }
+    }
+
+    let mut estimates: Vec<ComplexityEstimate> = prover_report
         .theorems
         .iter()
         .filter_map(|t| t.complexity.clone())
         .collect();
+    let (folded_prover_verdict, has_any_err) = fold_error_diagnostics(prover_report.verdict, &all_env);
+    let folded_verdict = promote_verdict(gate.verdict, folded_prover_verdict);
+    if gate.failed || is_failing_verdict(folded_verdict) {
+        for est in &mut estimates {
+            est.meets_target = false;
+        }
+    }
     let any_below_target = estimates.iter().any(|e| !e.meets_target);
-    let (folded_verdict, has_any_err) = fold_error_diagnostics(prover_report.verdict, &all_env);
-    let ok = !has_any_err
+    let ok = !gate.failed
+        && !has_any_err
         && !has_admit
         && !has_omitted_proof
         && !has_failing_thm
@@ -212,9 +234,10 @@ pub(crate) fn estimate(source: &str, target_bits: f64, quantum: bool) -> String 
 
     to_json(&EstimateResponse {
         ok,
+        verdict: format!("{folded_verdict:?}"),
         provenance: wasm_provenance(),
         estimates: serde_json::to_value(&estimates).unwrap_or(serde_json::Value::Array(vec![])),
-        diagnostics: env_diags_to_wasm(source, &all_env),
+        diagnostics: wasm_diags,
         error: None,
     })
 }

@@ -185,6 +185,7 @@ pub(super) fn run_inline_tests_for_bake(
         .map(|p| p.display().to_string());
     eval_opts.max_steps = if max_steps > 0 { max_steps } else { 500_000 };
     eval_opts.default_property_trials = property_trials.or(Some(32));
+    crate::common::apply_discovered_io_sandbox(&mut eval_opts, Some(file));
 
     let mut diags = Vec::new();
     match proofoven_eval::runner::execute_tests(ast, eval_opts) {

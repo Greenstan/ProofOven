@@ -22,10 +22,34 @@ use proofoven_prover::{HopStatus, HopVerification, ProverReport, TheoremProofRep
 use proofoven_syntax::{Spanned, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
+fn find_theorem_item<'a>(
+    ir: &'a TypedIr,
+    thm_name: &str,
+    used_ir_items: &mut [bool],
+) -> Option<&'a proofoven_ir::TheoremItem> {
+    if let Some((idx, item)) = ir
+        .theorem_items
+        .iter()
+        .enumerate()
+        .find(|(idx, t)| !used_ir_items[*idx] && t.name == thm_name)
+    {
+        used_ir_items[idx] = true;
+        return Some(item);
+    }
+    if let Some((idx, item)) = ir.theorem_items.iter().enumerate().find(|(idx, t)| {
+        !used_ir_items[*idx] && t.name.rsplit('.').next().unwrap_or(&t.name) == thm_name
+    }) {
+        used_ir_items[idx] = true;
+        return Some(item);
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn try_emit_theorem_v2(
     ir: &TypedIr,
     thm: &TheoremProofReport,
+    item: Option<&proofoven_ir::TheoremItem>,
     ast_games: &BTreeMap<String, GameIr>,
     ast_reductions: &BTreeMap<String, AstReduction<'_>>,
     ast_assumptions: &BTreeMap<String, (Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)>,
@@ -33,7 +57,6 @@ fn try_emit_theorem_v2(
     rigor_level: RigorLevel,
     limits: &CheckLimits,
 ) -> Result<Vec<ProofCertificateV2>, String> {
-    let item = ir.theorem_items.iter().find(|t| t.name == thm.theorem_name);
     let typed_ir_blake3 = canonical_typed_ir_blake3(ir, Some(thm));
     // Spec 14 PRF-17: NEVER mutate or inflate `claimed_bound`!
     let claimed_bound = parse_rat_bound(&thm.claimed_bound);
@@ -405,10 +428,13 @@ pub fn try_emit_certcheck_v2(
                 .to_string()
         });
 
+    let mut used_ir_items = vec![false; ir.theorem_items.len()];
     for thm in &report.theorems {
+        let item = find_theorem_item(ir, &thm.theorem_name, &mut used_ir_items);
         certs.extend(try_emit_theorem_v2(
             ir,
             thm,
+            item,
             &ast_games,
             &ast_reductions,
             &ast_assumptions,
@@ -450,10 +476,13 @@ pub fn emit_certcheck_v2_with_errors(
                 .to_string()
         });
 
+    let mut used_ir_items = vec![false; ir.theorem_items.len()];
     for thm in &report.theorems {
+        let item = find_theorem_item(ir, &thm.theorem_name, &mut used_ir_items);
         match try_emit_theorem_v2(
             ir,
             thm,
+            item,
             &ast_games,
             &ast_reductions,
             &ast_assumptions,

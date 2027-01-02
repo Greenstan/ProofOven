@@ -290,6 +290,26 @@ pub(super) fn check_binary_op(
             _ => CanonType::Any,
         },
         BinOp::Xor | BinOp::BitAnd | BinOp::BitOr | BinOp::ClMul => {
+            if op == BinOp::Xor
+                && (matches!(lhs, CanonType::Bool) || matches!(rhs, CanonType::Bool))
+            {
+                if lhs.is_concrete_non_bool() || rhs.is_concrete_non_bool() {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_MISMATCH",
+                            OvenVerdict::Raw,
+                            span,
+                            format!(
+                                "logical operator `xor` requires `Bool` operands, got `{lhs}` and `{rhs}`"
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair("Use boolean expressions with `xor`, or matching integer/bitvector operands."),
+                    );
+                    return CanonType::Any;
+                }
+                return wrap_secret(is_secret, CanonType::Bool);
+            }
             if matches!(lhs, CanonType::Str | CanonType::Bool | CanonType::Float)
                 || matches!(rhs, CanonType::Str | CanonType::Bool | CanonType::Float)
             {

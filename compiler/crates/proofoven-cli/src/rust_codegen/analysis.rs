@@ -6,7 +6,7 @@ use super::analysis_lut::{compute_lut_fns, compute_pure_total_fns};
 use super::analysis_stats::scan_body_stats;
 use super::types::{FnSig, PreparedFn, ProgramAnalysis, RustType};
 use proofoven_syntax::{Spanned, Stmt};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Checks if `promoted` has the same nesting depth and base scalar type as `declared`.
 fn is_shape_refinement_of(promoted: &RustType, declared: &RustType) -> bool {
@@ -28,10 +28,10 @@ fn is_shape_refinement_of(promoted: &RustType, declared: &RustType) -> bool {
 }
 
 fn decide_local_types_from_stats(
-    stats: &HashMap<String, VarUseStats>,
+    stats: &BTreeMap<String, VarUseStats>,
     fn_ret_elem_is_u8: bool,
-) -> HashMap<String, RustType> {
-    let mut locals = HashMap::new();
+) -> BTreeMap<String, RustType> {
+    let mut locals = BTreeMap::new();
     for (name, st) in stats {
         if st.has_explicit_ty || st.whole_assign_types.is_empty() {
             continue;
@@ -86,8 +86,8 @@ fn decide_local_types_from_stats(
 pub(super) fn analyze_program(
     fns: &[PreparedFn],
     main_stmts: &[Spanned<Stmt>],
-    const_types: &HashMap<String, RustType>,
-    const_ints: &HashMap<String, i64>,
+    const_types: &BTreeMap<String, RustType>,
+    const_ints: &BTreeMap<String, i64>,
     has_hex_import: bool,
 ) -> ProgramAnalysis {
     let recursive_fns = find_recursive_fns(fns);
@@ -96,10 +96,10 @@ pub(super) fn analyze_program(
     let lut_fns = compute_lut_fns(fns, &pure_total, &byte_masked);
 
     // Determine which array parameters are read-only (never mutated in function body).
-    let mut readonly_params: HashMap<String, Vec<bool>> = HashMap::new();
-    let mut fn_sigs: HashMap<String, FnSig> = HashMap::new();
+    let mut readonly_params: BTreeMap<String, Vec<bool>> = BTreeMap::new();
+    let mut fn_sigs: BTreeMap<String, FnSig> = BTreeMap::new();
     for f in fns {
-        let mut mutated = HashSet::new();
+        let mut mutated = BTreeSet::new();
         collect_mutated_vars_stmts(&f.body, &mut mutated);
         let ro: Vec<bool> = f
             .params
@@ -130,17 +130,17 @@ pub(super) fn analyze_program(
         );
     }
 
-    let mut local_types: HashMap<String, HashMap<String, RustType>> = HashMap::new();
+    let mut local_types: BTreeMap<String, BTreeMap<String, RustType>> = BTreeMap::new();
 
     // Fixed-point shape inference (converges in 2-4 iterations).
     for _iter in 0..8 {
         let mut changed = false;
-        let mut all_call_sites: HashMap<String, Vec<Vec<Option<RustType>>>> = HashMap::new();
-        let mut next_ret_types: HashMap<String, RustType> = HashMap::new();
+        let mut all_call_sites: BTreeMap<String, Vec<Vec<Option<RustType>>>> = BTreeMap::new();
+        let mut next_ret_types: BTreeMap<String, RustType> = BTreeMap::new();
 
         for f in fns {
             let sig = fn_sigs[&f.name].clone();
-            let mut var_types: HashMap<String, RustType> = HashMap::new();
+            let mut var_types: BTreeMap<String, RustType> = BTreeMap::new();
             for (p, ty) in f.params.iter().zip(sig.params.iter()) {
                 var_types.insert(p.name.clone(), ty.clone());
             }
@@ -149,8 +149,8 @@ pub(super) fn analyze_program(
                     var_types.insert(k.clone(), v.clone());
                 }
             }
-            let mut intervals = HashMap::new();
-            let mut stats = HashMap::new();
+            let mut intervals = BTreeMap::new();
+            let mut stats = BTreeMap::new();
             let mut ret_expr_types = Vec::new();
             let ret_hint = if f.declared_ret != RustType::Unit {
                 Some(&f.declared_ret)
@@ -197,8 +197,8 @@ pub(super) fn analyze_program(
         // Scan `main` statements
         {
             let mut var_types = local_types.get("__main__").cloned().unwrap_or_default();
-            let mut intervals = HashMap::new();
-            let mut stats = HashMap::new();
+            let mut intervals = BTreeMap::new();
+            let mut stats = BTreeMap::new();
             let mut unused_rets = Vec::new();
             scan_body_stats(
                 main_stmts,
@@ -240,7 +240,9 @@ pub(super) fn analyze_program(
                 continue;
             }
             let ro = &readonly_params[&f.name];
-            let sig = fn_sigs.get_mut(&f.name).unwrap();
+            let Some(sig) = fn_sigs.get_mut(&f.name) else {
+                continue;
+            };
             for (p_idx, &is_ro) in ro.iter().enumerate() {
                 if !is_ro {
                     continue;

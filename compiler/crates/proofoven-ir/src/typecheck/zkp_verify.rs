@@ -2,16 +2,25 @@ use proofoven_syntax::*;
 use std::collections::BTreeSet;
 
 use crate::diag::DiagnosticEnvelope;
-use crate::lower::{collect_expr_idents, collect_pattern_idents, expr_contains_verify_call};
+use crate::lower::{
+    collect_expr_idents, collect_pattern_idents, expr_contains_verify_call_excluding_local_fns,
+};
 
-use super::zkp_collect::{collect_sent_proto_vars, collect_state_vars, collect_tuple_sample_vars_zkp, collect_verify_referenced_vars, collect_zkp_data_used_vars, proto_has_any_verify};
+use super::zkp_collect::{
+    collect_sent_proto_vars, collect_state_vars, collect_threshold_receivers,
+    collect_tuple_sample_vars_zkp, collect_verify_referenced_vars, collect_zkp_data_used_vars,
+    proto_has_any_verify,
+};
 
 pub(super) fn check_missing_zkp_verify(
     proto_name: &str,
+    params: &[Param],
     body: &[Spanned<ProtoStmt>],
     proto_span: Span,
+    local_fake_fns: &BTreeSet<String>,
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
+    let threshold_receivers = collect_threshold_receivers(params, body);
     let mut state_vars = BTreeSet::new();
     collect_state_vars(body, &mut state_vars);
 
@@ -28,14 +37,14 @@ pub(super) fn check_missing_zkp_verify(
         let mut sent = BTreeSet::new();
         collect_sent_proto_vars(body, &mut sent);
         let mut verify_refs = BTreeSet::new();
-        collect_verify_referenced_vars(body, &mut verify_refs);
+        collect_verify_referenced_vars(body, local_fake_fns, &threshold_receivers, &mut verify_refs);
         let sent_filtered: BTreeSet<String> = sent
             .into_iter()
             .filter(|v| !data_used.contains(v))
             .collect();
         if !verify_refs.is_empty() {
             proof_like.extend(sent_filtered.intersection(&verify_refs).cloned());
-        } else if !proto_has_any_verify(body) {
+        } else if !proto_has_any_verify(body, local_fake_fns, &threshold_receivers) {
             proof_like.extend(sent_filtered);
         }
     }
@@ -53,6 +62,8 @@ pub(super) fn check_missing_zkp_verify(
         body,
         &state_vars,
         &proof_like,
+        local_fake_fns,
+        &threshold_receivers,
         &mut received_proofs,
         &mut verified_any,
         &mut verified_vars,
@@ -103,6 +114,8 @@ fn walk_zkp_proto(
     stmts: &[Spanned<ProtoStmt>],
     state_vars: &BTreeSet<String>,
     proof_like: &BTreeSet<String>,
+    local_fake_fns: &BTreeSet<String>,
+    threshold_receivers: &BTreeSet<String>,
     received_proofs: &mut Vec<(String, Span)>,
     verified_any: &mut bool,
     verified_vars: &mut BTreeSet<String>,
@@ -129,6 +142,8 @@ fn walk_zkp_proto(
                     body,
                     state_vars,
                     proof_like,
+                    local_fake_fns,
+                    threshold_receivers,
                     received_proofs,
                     verified_any,
                     verified_vars,
@@ -141,6 +156,8 @@ fn walk_zkp_proto(
                     body,
                     state_vars,
                     proof_like,
+                    local_fake_fns,
+                    threshold_receivers,
                     received_proofs,
                     verified_any,
                     verified_vars,
@@ -154,6 +171,8 @@ fn walk_zkp_proto(
                     item.span,
                     state_vars,
                     proof_like,
+                    local_fake_fns,
+                    threshold_receivers,
                     received_proofs,
                     verified_any,
                     verified_vars,
@@ -171,6 +190,8 @@ fn walk_zkp_stmts(
     stmts: &[Spanned<Stmt>],
     state_vars: &BTreeSet<String>,
     proof_like: &BTreeSet<String>,
+    local_fake_fns: &BTreeSet<String>,
+    threshold_receivers: &BTreeSet<String>,
     received_proofs: &mut Vec<(String, Span)>,
     verified_any: &mut bool,
     verified_vars: &mut BTreeSet<String>,
@@ -183,6 +204,8 @@ fn walk_zkp_stmts(
             s.span,
             state_vars,
             proof_like,
+            local_fake_fns,
+            threshold_receivers,
             received_proofs,
             verified_any,
             verified_vars,
@@ -198,6 +221,8 @@ fn walk_zkp_stmt(
     span: Span,
     state_vars: &BTreeSet<String>,
     proof_like: &BTreeSet<String>,
+    local_fake_fns: &BTreeSet<String>,
+    threshold_receivers: &BTreeSet<String>,
     received_proofs: &mut Vec<(String, Span)>,
     verified_any: &mut bool,
     verified_vars: &mut BTreeSet<String>,
@@ -218,8 +243,12 @@ fn walk_zkp_stmt(
         }
         Stmt::Verify { cond, .. } => {
             // Only a cryptographic verification unlocks a pending proof-like value;
-            // a length/non-cryptographic verify does not clear it.
-            if expr_contains_verify_call(&cond.node) {
+            // a length/non-cryptographic verify or dummy local fn does not clear it.
+            if expr_contains_verify_call_excluding_local_fns(
+                &cond.node,
+                local_fake_fns,
+                threshold_receivers,
+            ) {
                 *verified_any = true;
                 let mut refs = BTreeSet::new();
                 collect_expr_idents(&cond.node, &mut refs);
@@ -230,7 +259,13 @@ fn walk_zkp_stmt(
                 }
             }
         }
-        Stmt::Expr(e) if expr_contains_verify_call(&e.node) => {
+        Stmt::Expr(e)
+            if expr_contains_verify_call_excluding_local_fns(
+                &e.node,
+                local_fake_fns,
+                threshold_receivers,
+            ) =>
+        {
             *verified_any = true;
             let mut refs = BTreeSet::new();
             collect_expr_idents(&e.node, &mut refs);
@@ -278,6 +313,8 @@ fn walk_zkp_stmt(
                 body,
                 state_vars,
                 proof_like,
+                local_fake_fns,
+                threshold_receivers,
                 received_proofs,
                 verified_any,
                 verified_vars,
@@ -290,6 +327,8 @@ fn walk_zkp_stmt(
                 then_branch,
                 state_vars,
                 proof_like,
+                local_fake_fns,
+                threshold_receivers,
                 received_proofs,
                 verified_any,
                 verified_vars,
@@ -301,6 +340,8 @@ fn walk_zkp_stmt(
                     eb,
                     state_vars,
                     proof_like,
+                    local_fake_fns,
+                    threshold_receivers,
                     received_proofs,
                     verified_any,
                     verified_vars,
@@ -315,6 +356,8 @@ fn walk_zkp_stmt(
                     body,
                     state_vars,
                     proof_like,
+                    local_fake_fns,
+                    threshold_receivers,
                     received_proofs,
                     verified_any,
                     verified_vars,

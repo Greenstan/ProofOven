@@ -1,5 +1,5 @@
 use super::expr_eval::eval_expr;
-use super::types::{merge_elem_uses, FlowVal, FunctionFlowSummary, ParamFlow};
+use super::types::{merge_elem_uses, DomainPadTracker, FlowVal, FunctionFlowSummary, ParamFlow};
 use proofoven_syntax::{BinOp, Expr, Pattern, Span, Spanned, Stmt, UnaryOp};
 use std::collections::BTreeMap;
 
@@ -121,22 +121,159 @@ pub(super) fn merge_param_flows(dst: &mut [ParamFlow], branches: &[Vec<ParamFlow
     }
 }
 
+fn pattern_is_irrefutable_simple(pat: &Pattern) -> bool {
+    match pat {
+        Pattern::Wildcard => true,
+        Pattern::Ident(s) => !s.chars().next().is_some_and(|c| c.is_ascii_uppercase()),
+        Pattern::Tuple(ps) => ps.iter().all(pattern_is_irrefutable_simple),
+        _ => false,
+    }
+}
+
+fn stmts_definitely_exit(stmts: &[Spanned<Stmt>]) -> bool {
+    stmts.iter().any(|s| match &s.node {
+        Stmt::Return(_) | Stmt::Abort(_) | Stmt::Break(_) | Stmt::Continue => true,
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => match eval_const_bool(&cond.node) {
+            Some(true) => stmts_definitely_exit(then_branch),
+            Some(false) => else_branch.as_deref().is_some_and(stmts_definitely_exit),
+            None => {
+                stmts_definitely_exit(then_branch)
+                    && else_branch.as_deref().is_some_and(stmts_definitely_exit)
+            }
+        },
+        Stmt::Match { arms, .. } => {
+            !arms.is_empty()
+                && arms.iter().any(|(pat, _)| pattern_is_irrefutable_simple(pat))
+                && arms.iter().all(|(_, body)| stmts_definitely_exit(body))
+        }
+        _ => false,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn eval_stmts(
     stmts: &[Spanned<Stmt>],
     env: &mut BTreeMap<String, FlowVal>,
     param_flows: &mut [ParamFlow],
+    pads: &mut DomainPadTracker,
     output: &mut FlowVal,
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
     suffix_index: &BTreeMap<String, Option<String>>,
 ) {
-    for s in stmts {
+    for idx in 0..stmts.len() {
+        let s = &stmts[idx];
+        if matches!(
+            s.node,
+            Stmt::Return(_) | Stmt::Abort(_) | Stmt::Break(_) | Stmt::Continue
+        ) {
+            eval_stmt(
+                &s.node,
+                s.span,
+                env,
+                param_flows,
+                pads,
+                output,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            break;
+        }
+        if let Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } = &s.node
+        {
+            if eval_const_bool(&cond.node).is_none() && idx + 1 < stmts.len() {
+                let then_exits = stmts_definitely_exit(then_branch);
+                let else_exits = else_branch.as_deref().is_some_and(stmts_definitely_exit);
+                if then_exits || else_exits {
+                    let cv = eval_expr(
+                        &cond.node,
+                        env,
+                        param_flows,
+                        pads,
+                        scope,
+                        summaries,
+                        suffix_index,
+                    );
+                    pads.invalidate(&cv.deferred_pads);
+                    let tail = &stmts[idx + 1..];
+
+                    let mut then_env = env.clone();
+                    let mut then_flows = param_flows.to_vec();
+                    let mut then_pads = pads.clone();
+                    eval_stmts(
+                        then_branch,
+                        &mut then_env,
+                        &mut then_flows,
+                        &mut then_pads,
+                        output,
+                        scope,
+                        summaries,
+                        suffix_index,
+                    );
+                    if !then_exits {
+                        eval_stmts(
+                            tail,
+                            &mut then_env,
+                            &mut then_flows,
+                            &mut then_pads,
+                            output,
+                            scope,
+                            summaries,
+                            suffix_index,
+                        );
+                    }
+
+                    let mut else_env = env.clone();
+                    let mut else_flows = param_flows.to_vec();
+                    let mut else_pads = pads.clone();
+                    else_pads.next_id = then_pads.next_id;
+                    if let Some(eb) = else_branch {
+                        eval_stmts(
+                            eb,
+                            &mut else_env,
+                            &mut else_flows,
+                            &mut else_pads,
+                            output,
+                            scope,
+                            summaries,
+                            suffix_index,
+                        );
+                    }
+                    if !else_exits {
+                        eval_stmts(
+                            tail,
+                            &mut else_env,
+                            &mut else_flows,
+                            &mut else_pads,
+                            output,
+                            scope,
+                            summaries,
+                            suffix_index,
+                        );
+                    }
+
+                    merge_param_flows(param_flows, &[then_flows, else_flows]);
+                    pads.merge_branches(&[then_pads, else_pads]);
+                    *env = merge_envs(&then_env, &else_env);
+                    break;
+                }
+            }
+        }
         eval_stmt(
             &s.node,
             s.span,
             env,
             param_flows,
+            pads,
             output,
             scope,
             summaries,
@@ -206,6 +343,7 @@ fn eval_stmt(
     span: Span,
     env: &mut BTreeMap<String, FlowVal>,
     param_flows: &mut [ParamFlow],
+    pads: &mut DomainPadTracker,
     output: &mut FlowVal,
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
@@ -213,48 +351,144 @@ fn eval_stmt(
 ) {
     match stmt {
         Stmt::Assign { pattern, value, .. } => {
-            let val = eval_expr(&value.node, env, param_flows, scope, summaries, suffix_index);
+            let mut val = eval_expr(
+                &value.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            if !matches!(pattern, Pattern::Ident(n) if n != "_") {
+                pads.invalidate(&val.deferred_pads);
+                val.deferred_pads.clear();
+            }
             bind_pattern(pattern, &val, env);
         }
         Stmt::Sample { pattern, dist, .. } => {
-            let mut val = eval_expr(&dist.node, env, param_flows, scope, summaries, suffix_index);
+            let mut val = eval_expr(
+                &dist.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&val.deferred_pads);
+            val.deferred_pads.clear();
             val.random = true;
             bind_pattern(pattern, &val, env);
         }
         Stmt::Recv {
             pattern, source, ..
         } => {
-            let val = eval_expr(&source.node, env, param_flows, scope, summaries, suffix_index);
+            let mut val = eval_expr(
+                &source.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&val.deferred_pads);
+            val.deferred_pads.clear();
             bind_pattern(pattern, &val, env);
         }
         Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
-            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, suffix_index);
+            let v = eval_expr(
+                &cond.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&v.deferred_pads);
         }
         Stmt::Print(xs) | Stmt::Log(xs) => {
             for x in xs {
-                let _ = eval_expr(&x.node, env, param_flows, scope, summaries, suffix_index);
+                let v = eval_expr(
+                    &x.node,
+                    env,
+                    param_flows,
+                    pads,
+                    scope,
+                    summaries,
+                    suffix_index,
+                );
+                pads.invalidate(&v.deferred_pads);
             }
         }
         Stmt::Output(e) | Stmt::Yield(e) => {
-            let v = eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index);
+            let v = eval_expr(
+                &e.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&v.deferred_pads);
             output.union_assign(&v);
         }
         Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
-            let _ = eval_expr(&msg.node, env, param_flows, scope, summaries, suffix_index);
+            let v = eval_expr(
+                &msg.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&v.deferred_pads);
         }
         Stmt::Leak(args) | Stmt::Plot { args } => {
             for a in args {
-                let _ = eval_expr(&a.value.node, env, param_flows, scope, summaries, suffix_index);
+                let v = eval_expr(
+                    &a.value.node,
+                    env,
+                    param_flows,
+                    pads,
+                    scope,
+                    summaries,
+                    suffix_index,
+                );
+                pads.invalidate(&v.deferred_pads);
             }
         }
         Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
-            let v = eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index);
+            let v = eval_expr(
+                &e.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&v.deferred_pads);
             output.union_assign(&v);
         }
         Stmt::For {
             var, iter, body, ..
         } => {
-            let it = eval_expr(&iter.node, env, param_flows, scope, summaries, suffix_index);
+            let mut it = eval_expr(
+                &iter.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&it.deferred_pads);
+            it.deferred_pads.clear();
             let trips = static_for_trip_count(&iter.node);
             if trips == Some(0) {
                 return;
@@ -262,7 +496,16 @@ fn eval_stmt(
             bind_pattern(var, &it, env);
             let iters = if trips == Some(1) { 1 } else { 2 };
             for _ in 0..iters {
-                eval_stmts(body, env, param_flows, output, scope, summaries, suffix_index);
+                eval_stmts(
+                    body,
+                    env,
+                    param_flows,
+                    pads,
+                    output,
+                    scope,
+                    summaries,
+                    suffix_index,
+                );
             }
         }
         Stmt::While {
@@ -270,20 +513,56 @@ fn eval_stmt(
             expected_iters,
             body,
         } => {
-            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, suffix_index);
+            let cv = eval_expr(
+                &cond.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&cv.deferred_pads);
             if let Some(it) = expected_iters {
-                let _ = eval_expr(&it.node, env, param_flows, scope, summaries, suffix_index);
+                let iv = eval_expr(
+                    &it.node,
+                    env,
+                    param_flows,
+                    pads,
+                    scope,
+                    summaries,
+                    suffix_index,
+                );
+                pads.invalidate(&iv.deferred_pads);
             }
             if eval_const_bool(&cond.node) == Some(false) {
                 return;
             }
             for _ in 0..2 {
-                eval_stmts(body, env, param_flows, output, scope, summaries, suffix_index);
+                eval_stmts(
+                    body,
+                    env,
+                    param_flows,
+                    pads,
+                    output,
+                    scope,
+                    summaries,
+                    suffix_index,
+                );
             }
         }
         Stmt::Loop { body } => {
             for _ in 0..2 {
-                eval_stmts(body, env, param_flows, output, scope, summaries, suffix_index);
+                eval_stmts(
+                    body,
+                    env,
+                    param_flows,
+                    pads,
+                    output,
+                    scope,
+                    summaries,
+                    suffix_index,
+                );
             }
         }
         Stmt::If {
@@ -291,13 +570,23 @@ fn eval_stmt(
             then_branch,
             else_branch,
         } => {
-            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, suffix_index);
+            let cv = eval_expr(
+                &cond.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&cv.deferred_pads);
             match eval_const_bool(&cond.node) {
                 Some(true) => {
                     eval_stmts(
                         then_branch,
                         env,
                         param_flows,
+                        pads,
                         output,
                         scope,
                         summaries,
@@ -310,6 +599,7 @@ fn eval_stmt(
                             eb,
                             env,
                             param_flows,
+                            pads,
                             output,
                             scope,
                             summaries,
@@ -320,10 +610,12 @@ fn eval_stmt(
                 None => {
                     let mut then_env = env.clone();
                     let mut then_flows = param_flows.to_vec();
+                    let mut then_pads = pads.clone();
                     eval_stmts(
                         then_branch,
                         &mut then_env,
                         &mut then_flows,
+                        &mut then_pads,
                         output,
                         scope,
                         summaries,
@@ -331,11 +623,14 @@ fn eval_stmt(
                     );
                     let mut else_env = env.clone();
                     let mut else_flows = param_flows.to_vec();
+                    let mut else_pads = pads.clone();
+                    else_pads.next_id = then_pads.next_id;
                     if let Some(eb) = else_branch {
                         eval_stmts(
                             eb,
                             &mut else_env,
                             &mut else_flows,
+                            &mut else_pads,
                             output,
                             scope,
                             summaries,
@@ -343,35 +638,45 @@ fn eval_stmt(
                         );
                     }
                     merge_param_flows(param_flows, &[then_flows, else_flows]);
+                    pads.merge_branches(&[then_pads, else_pads]);
                     *env = merge_envs(&then_env, &else_env);
                 }
             }
         }
         Stmt::Match { scrutinee, arms } => {
-            let _ = eval_expr(
+            let sv = eval_expr(
                 &scrutinee.node,
                 env,
                 param_flows,
+                pads,
                 scope,
                 summaries,
                 suffix_index,
             );
+            pads.invalidate(&sv.deferred_pads);
             let mut merged: Option<BTreeMap<String, FlowVal>> = None;
             let mut arm_flows = Vec::with_capacity(arms.len());
+            let mut arm_pads = Vec::with_capacity(arms.len());
+            let mut next_pad_id = pads.next_id;
             for (pat, body) in arms {
                 let mut arm_env = env.clone();
                 let mut af = param_flows.to_vec();
+                let mut ap = pads.clone();
+                ap.next_id = next_pad_id;
                 bind_pattern(pat, &FlowVal::default(), &mut arm_env);
                 eval_stmts(
                     body,
                     &mut arm_env,
                     &mut af,
+                    &mut ap,
                     output,
                     scope,
                     summaries,
                     suffix_index,
                 );
+                next_pad_id = ap.next_id;
                 arm_flows.push(af);
+                arm_pads.push(ap);
                 merged = Some(match merged {
                     Some(prev) => merge_envs(&prev, &arm_env),
                     None => arm_env,
@@ -379,24 +684,70 @@ fn eval_stmt(
             }
             if !arm_flows.is_empty() {
                 merge_param_flows(param_flows, &arm_flows);
+                pads.merge_branches(&arm_pads);
             }
             if let Some(m) = merged {
                 *env = merge_envs(env, &m);
             }
         }
         Stmt::Expr(e) | Stmt::StepRound { round: e } => {
-            let _ = eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index);
+            let v = eval_expr(
+                &e.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&v.deferred_pads);
         }
         Stmt::Time { expr, iters, .. } => {
-            let _ = eval_expr(&expr.node, env, param_flows, scope, summaries, suffix_index);
+            let v = eval_expr(
+                &expr.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&v.deferred_pads);
             if let Some(it) = iters {
-                let _ = eval_expr(&it.node, env, param_flows, scope, summaries, suffix_index);
+                let iv = eval_expr(
+                    &it.node,
+                    env,
+                    param_flows,
+                    pads,
+                    scope,
+                    summaries,
+                    suffix_index,
+                );
+                pads.invalidate(&iv.deferred_pads);
             }
         }
         Stmt::BigO { target, vary } => {
-            let _ = eval_expr(&target.node, env, param_flows, scope, summaries, suffix_index);
+            let tv = eval_expr(
+                &target.node,
+                env,
+                param_flows,
+                pads,
+                scope,
+                summaries,
+                suffix_index,
+            );
+            pads.invalidate(&tv.deferred_pads);
             for (_, e) in vary {
-                let _ = eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index);
+                let ev = eval_expr(
+                    &e.node,
+                    env,
+                    param_flows,
+                    pads,
+                    scope,
+                    summaries,
+                    suffix_index,
+                );
+                pads.invalidate(&ev.deferred_pads);
             }
         }
         _ => {

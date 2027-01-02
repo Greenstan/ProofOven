@@ -244,3 +244,34 @@ pub fn run_zk_bake_checks(
     }
     ac4_reports
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofoven_prover::InfoFlowFinding;
+
+    #[test]
+    fn infoflow_report_to_diags_preserves_qualified_protocol() {
+        let report = InfoFlowReport {
+            ok: false,
+            secret_vars: vec!["sk".to_string()],
+            declassified_vars: Vec::new(),
+            findings: vec![InfoFlowFinding {
+                code: "E_INFOFLOW_SECRET_LEAK".to_string(),
+                protocol: "ModA.P".to_string(),
+                variable: "sk".to_string(),
+                sink: "Alice -> Bob".to_string(),
+                message: "leaks in ModA.P".to_string(),
+                repair_hint: "encrypt sk".to_string(),
+                span: Span::default(),
+            }],
+        };
+        let diags = infoflow_report_to_diags(&report);
+        assert_eq!(diags.len(), 1);
+        assert!(
+            diags[0].message.contains("[protocol `ModA.P`]"),
+            "unexpected diagnostic message: {}",
+            diags[0].message
+        );
+    }
+}

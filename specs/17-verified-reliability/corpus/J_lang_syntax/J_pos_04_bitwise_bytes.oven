@@ -8,7 +8,7 @@ fn mix_words(a: Bits(16), b: Bits(16)) -> Bits(32):
   w <<= 2
   w >>= 1
   r1 = (w <<< 3) xor (w >>> 5)
-  return (a || b) xor (r1 & 0xFFFF)
+  return (a || b) xor (0x0000:16 || (r1 & 0xFFFF))
 
 test "bitwise byte and word mixing":
   assert((~hex"0f") == hex"f0")

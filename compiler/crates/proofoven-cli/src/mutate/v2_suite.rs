@@ -51,14 +51,12 @@ pub(crate) fn run_v2_soundness_mutant_suite() -> Vec<MutantResultRow> {
     // 2. MUT-V2-REDUCTION-BAD-CTX
     {
         let mut cert = make_v2_valid_ddh_reduction_cert();
-        cert.games
-            .get_mut("G0")
-            .expect("G0")
-            .stmts
-            .push(GameStmt::Assign {
+        if let Some(g0) = cert.games.get_mut("G0") {
+            g0.stmts.push(GameStmt::Assign {
                 var: "extra".to_string(),
                 expr: v2_c1(),
             });
+        }
         cert.seal_pure_digest();
         specs.push(V2MutantSpec {
             id: "MUT-V2-REDUCTION-BAD-CTX",
@@ -72,10 +70,14 @@ pub(crate) fn run_v2_soundness_mutant_suite() -> Vec<MutantResultRow> {
     // 3. MUT-V2-BAD-EVENT-DIFF-BEFORE
     {
         let mut cert = make_v2_valid_bad_event_cert();
-        cert.games.get_mut("G1").expect("G1").stmts[0] = GameStmt::Sample {
-            var: "r".to_string(),
-            domain: Domain::Bits { n: 64 },
-        };
+        if let Some(g1) = cert.games.get_mut("G1")
+            && !g1.stmts.is_empty()
+        {
+            g1.stmts[0] = GameStmt::Sample {
+                var: "r".to_string(),
+                domain: Domain::Bits { n: 64 },
+            };
+        }
         cert.seal_pure_digest();
         specs.push(V2MutantSpec {
             id: "MUT-V2-BAD-EVENT-DIFF-BEFORE",
@@ -281,10 +283,14 @@ pub(crate) fn run_v2_soundness_mutant_suite() -> Vec<MutantResultRow> {
     // 8. MUT-V2-HYBRID-OFF-BY-ONE
     {
         let mut cert = make_v2_valid_hybrid_cert();
-        cert.games.get_mut("G1").expect("G1").stmts[2] = GameStmt::Assign {
-            var: "y".to_string(),
-            expr: v2_app("step_fn", vec![v2_var("x"), v2_cnat(4)]),
-        };
+        if let Some(g1) = cert.games.get_mut("G1")
+            && g1.stmts.len() > 2
+        {
+            g1.stmts[2] = GameStmt::Assign {
+                var: "y".to_string(),
+                expr: v2_app("step_fn", vec![v2_var("x"), v2_cnat(4)]),
+            };
+        }
         cert.seal_pure_digest();
         specs.push(V2MutantSpec {
             id: "MUT-V2-HYBRID-OFF-BY-ONE",

@@ -22,6 +22,7 @@ module N_Pos11_SemiHonestOT(secparam lambda = 128):
     threat semi-honest static (1-of-2, PPT)
     oracles H: RandomOracle("n_pos11/ot")
   :
+    state: stored = (0, 0)
     round 1:
       S: a <-$ Z_q
          A = g^a

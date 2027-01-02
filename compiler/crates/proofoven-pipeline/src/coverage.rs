@@ -43,6 +43,8 @@ pub fn is_strict_blocking_security_warning(d: &DiagnosticEnvelope) -> bool {
             | "E_INFOFLOW_SECRET_LEAK"
             | "W_SCHEME_ROUNDTRIP_UNTESTABLE"
             | "W_ATTACK_INCONCLUSIVE"
+            | "W_MISSING_ZKP_VFY"
+            | "W_HEURISTIC_FINDING"
     )
 }
 
@@ -110,7 +112,8 @@ fn claim_expr_mentions_ident(expr: &Expr, target: &str) -> bool {
 
 fn collect_ast_theorems_for_coverage<'a>(
     items: &'a [Spanned<TopDecl>],
-    out: &mut Vec<(&'a str, Option<&'a Spanned<Expr>>, &'a [Spanned<ProofItem>])>,
+    mod_prefix: &str,
+    out: &mut Vec<(String, &'a str, Option<&'a Spanned<Expr>>, &'a [Spanned<ProofItem>])>,
 ) {
     for it in items {
         match &it.node {
@@ -126,12 +129,26 @@ fn collect_ast_theorems_for_coverage<'a>(
                 proof,
                 ..
             } => {
-                out.push((name.as_str(), headers.claim.as_ref(), proof.as_slice()));
+                out.push((
+                    mod_prefix.to_string(),
+                    name.as_str(),
+                    headers.claim.as_ref(),
+                    proof.as_slice(),
+                ));
             }
-            TopDecl::Module { body, .. }
-            | TopDecl::Algebra { body, .. }
+            TopDecl::Module { name, body, .. } => {
+                let next_prefix = if mod_prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{mod_prefix}.{name}")
+                };
+                collect_ast_theorems_for_coverage(body, &next_prefix, out);
+            }
+            TopDecl::Algebra { body, .. }
             | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => collect_ast_theorems_for_coverage(body, out),
+            | TopDecl::Impl { body, .. } => {
+                collect_ast_theorems_for_coverage(body, mod_prefix, out);
+            }
             _ => {}
         }
     }
@@ -143,16 +160,41 @@ fn target_covered_by_proved_theorem(
     v3_certified_indices: &BTreeSet<usize>,
     target_name: &str,
 ) -> bool {
+    let (target_mod, target_short) = match target_name.rsplit_once('.') {
+        Some((m, s)) => (m, s),
+        None => ("", target_name),
+    };
     let mut ast_thms = Vec::new();
-    collect_ast_theorems_for_coverage(&ast.items, &mut ast_thms);
+    collect_ast_theorems_for_coverage(&ast.items, "", &mut ast_thms);
+    let mut short_name_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, ast_name, _, _) in &ast_thms {
+        *short_name_counts.entry(*ast_name).or_insert(0) += 1;
+    }
     let mut used_report = vec![false; prover_report.theorems.len()];
-    for (ast_name, claim_opt, proof) in ast_thms {
-        let Some(report_idx) = prover_report
+    for (thm_mod, ast_name, claim_opt, proof) in ast_thms {
+        let ast_qualified_name = if thm_mod.is_empty() {
+            ast_name.to_string()
+        } else {
+            format!("{thm_mod}.{ast_name}")
+        };
+        let unique_short = short_name_counts.get(ast_name).copied().unwrap_or(0) == 1;
+        let report_idx = prover_report
             .theorems
             .iter()
             .enumerate()
-            .position(|(ri, rt)| !used_report[ri] && rt.theorem_name == ast_name)
-        else {
+            .position(|(ri, rt)| !used_report[ri] && rt.theorem_name == ast_qualified_name)
+            .or_else(|| {
+                if unique_short {
+                    prover_report
+                        .theorems
+                        .iter()
+                        .enumerate()
+                        .position(|(ri, rt)| !used_report[ri] && rt.theorem_name == ast_name)
+                } else {
+                    None
+                }
+            });
+        let Some(report_idx) = report_idx else {
             continue;
         };
         used_report[report_idx] = true;
@@ -160,11 +202,17 @@ fn target_covered_by_proved_theorem(
         if !theorem_passes_for_coverage(thm_report, v3_certified_indices.contains(&report_idx)) {
             continue;
         }
-        let in_claim = claim_opt.is_some_and(|c| claim_expr_mentions_ident(&c.node, target_name));
+        let same_scope_short = thm_mod == target_mod;
+        let in_claim = claim_opt.is_some_and(|c| {
+            claim_expr_mentions_ident(&c.node, target_name)
+                || (same_scope_short && claim_expr_mentions_ident(&c.node, target_short))
+        });
         let mut endpoints = BTreeSet::new();
         let mut local_games = BTreeMap::new();
         collect_proof_item_games_and_refs(proof, &mut local_games, &mut endpoints);
-        let in_endpoints = endpoints.iter().any(|e| e == target_name);
+        let in_endpoints = endpoints
+            .iter()
+            .any(|e| e == target_name || (same_scope_short && e == target_short));
         if in_claim || in_endpoints {
             return true;
         }
@@ -190,13 +238,26 @@ pub fn collect_uncovered_security_target_diags(
         if !has_security_header {
             continue;
         }
+        let proto_short = proto.name.rsplit('.').next().unwrap_or(&proto.name);
         if target_covered_by_proved_theorem(ast, prover_report, v3_certified_indices, &proto.name) {
             continue;
         }
-        if symbolic_proved_protos.contains(proto.name.as_str()) {
+        if symbolic_proved_protos.contains(proto.name.as_str())
+            || (symbolic_proved_protos.contains(proto_short)
+                && !ir
+                    .proto_items
+                    .iter()
+                    .any(|p| p.name != proto.name && p.name.rsplit('.').next().unwrap_or(&p.name) == proto_short))
+        {
             continue;
         }
-        if symbolic_unknown_protos.contains(proto.name.as_str()) {
+        if symbolic_unknown_protos.contains(proto.name.as_str())
+            || (symbolic_unknown_protos.contains(proto_short)
+                && !ir
+                    .proto_items
+                    .iter()
+                    .any(|p| p.name != proto.name && p.name.rsplit('.').next().unwrap_or(&p.name) == proto_short))
+        {
             any_underbaked = true;
             continue;
         }
@@ -241,4 +302,123 @@ pub fn collect_uncovered_security_target_diags(
         any_underbaked = true;
     }
     (diags, any_underbaked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofoven_syntax::parse;
+
+    fn mock_thm(name: &str, verdict: OvenVerdict) -> TheoremProofReport {
+        TheoremProofReport {
+            theorem_name: name.to_string(),
+            protocol_blake3: String::new(),
+            verdict,
+            regime: proofoven_prover::SecurityRegime::Computational,
+            claimed_bound: String::new(),
+            summed_hop_bound: "0".to_string(),
+            bound_algebra_valid: true,
+            hops: Vec::new(),
+            admit_count: 0,
+            complexity: None,
+            linkage_note: None,
+            scheme_notion_claim: None,
+            sim_claim: None,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn coverage_matches_qualified_theorems_and_blocks_homonymous_cross_match() {
+        let src = r#"
+level L2
+module M1:
+  protocol P():
+    parties: [Alice, Bob]
+    round 1:
+      Alice -> Bob: 1
+  theorem t
+    claim: P === P
+  proof:
+    P ~> P by egg | loss: 0
+module M2:
+  protocol P():
+    parties: [Alice, Bob]
+    round 1:
+      Alice -> Bob: 1
+  theorem t
+    claim: P === P
+  proof:
+    P ~> P by egg | loss: 0
+"#;
+        let ast = parse(src).expect("parse");
+        let empty = BTreeSet::new();
+
+        // Reordered qualified reports: M2.t proved, M1.t burnt.
+        let reordered = ProverReport {
+            verdict: OvenVerdict::Burnt,
+            theorems: vec![
+                mock_thm("M2.t", OvenVerdict::Baked),
+                mock_thm("M1.t", OvenVerdict::Burnt),
+            ],
+            diagnostics: Vec::new(),
+        };
+        assert!(!target_covered_by_proved_theorem(
+            &ast,
+            &reordered,
+            &empty,
+            "M1.P"
+        ));
+        assert!(target_covered_by_proved_theorem(
+            &ast,
+            &reordered,
+            &empty,
+            "M2.P"
+        ));
+
+        // Ambiguous unqualified reports MUST NOT cross-match homonymous M1.t / M2.t.
+        let unqualified_ambig = ProverReport {
+            verdict: OvenVerdict::Baked,
+            theorems: vec![mock_thm("t", OvenVerdict::Baked)],
+            diagnostics: Vec::new(),
+        };
+        assert!(!target_covered_by_proved_theorem(
+            &ast,
+            &unqualified_ambig,
+            &empty,
+            "M1.P"
+        ));
+        assert!(!target_covered_by_proved_theorem(
+            &ast,
+            &unqualified_ambig,
+            &empty,
+            "M2.P"
+        ));
+
+        // Unique unqualified short name still falls back cleanly.
+        let unique_src = r#"
+level L2
+module M1:
+  protocol P():
+    parties: [Alice, Bob]
+    round 1:
+      Alice -> Bob: 1
+  theorem unique_t
+    claim: P === P
+  proof:
+    P ~> P by egg | loss: 0
+"#;
+        let unique_ast = parse(unique_src).expect("parse unique");
+        let unique_rep = ProverReport {
+            verdict: OvenVerdict::Baked,
+            theorems: vec![mock_thm("unique_t", OvenVerdict::Baked)],
+            diagnostics: Vec::new(),
+        };
+        assert!(target_covered_by_proved_theorem(
+            &unique_ast,
+            &unique_rep,
+            &empty,
+            "M1.P"
+        ));
+    }
 }

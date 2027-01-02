@@ -26,7 +26,14 @@ use super::certify_types::{
 };
 use super::certify_v1::certify_prover_report;
 use super::options::BakeOptions;
-use super::symbolic::{SymbolicEnginePassOutput, protocol_has_security_header};
+use super::symbolic::{
+    SymbolicEnginePassOutput,
+    infoflow_diag_protocol,
+    qualify_sim_cert_protocol,
+    sim_cert_covers_protocol,
+    symbolic_result_has_security_header,
+    symbolic_result_matches_proto,
+};
 
 pub(super) struct BakeStage34Result {
     pub(super) prover_report: ProverReport,
@@ -109,10 +116,10 @@ pub(super) fn run_bake_stage3_and_4(
         .iter()
         .any(|d| attack_inconclusive_in_scope(claims, d));
     let has_symbolic_unknown_in_file = symbolic_pass.as_ref().is_some_and(|sp| {
-        sp.results.iter().any(|r| {
+        sp.results.iter().enumerate().any(|(idx, r)| {
             r.verdict == EngineVerdictKind::Unknown
                 && (sym_explicit
-                    || protocol_has_security_header(ir, &r.protocol_name)
+                    || symbolic_result_has_security_header(sp, idx, ir, &r.protocol_name)
                     || r.notes
                         .iter()
                         .any(|n| n.starts_with("symbolic lowering failed:")))
@@ -196,10 +203,18 @@ pub(super) fn run_bake_stage3_and_4(
         final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
     }
 
-    // R5-VRD-04: Under `--strict`, high-severity security warnings MUST prevent `✓ BAKED` /
-    // `◌ PROOFED` and exit non-zero.
-    if opts.strict && all_diags.iter().any(is_strict_blocking_security_warning) {
-        final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+    // R5-VRD-04 / RT-H2: Under `--strict`, high-severity security warnings MUST escalate to
+    // `Severity::Error` and prevent `✓ BAKED` / `◌ PROOFED` (exit non-zero).
+    if opts.strict {
+        for d in &mut all_diags {
+            if is_strict_blocking_security_warning(d) && d.severity != Severity::Error {
+                d.severity = Severity::Error;
+                d.verdict_impact = combine_verdict(d.verdict_impact, OvenVerdict::Underbaked);
+            }
+        }
+        if all_diags.iter().any(is_strict_blocking_security_warning) {
+            final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+        }
     }
 
     // Belt-and-suspenders: a file with zero claims and zero proved theorems can NEVER
@@ -345,15 +360,16 @@ pub(super) fn run_bake_stage3_and_4(
                 if !sym_eligible {
                     continue;
                 }
-                if sp.results.iter().any(|r| {
-                    r.protocol_name == proto.name
+                if sp.results.iter().enumerate().any(|(idx, r)| {
+                    symbolic_result_matches_proto(sp, ir, idx, &r.protocol_name, &proto.name)
                         && r.verdict == EngineVerdictKind::Proved
                         && !r.experimental_badge
                         && (r.tamarin_report.is_some() || r.proverif_report.is_some())
                 }) {
                     symbolic_proved_protos.insert(proto.name.as_str());
-                } else if sp.results.iter().any(|r| {
-                    r.protocol_name == proto.name && r.verdict == EngineVerdictKind::Unknown
+                } else if sp.results.iter().enumerate().any(|(idx, r)| {
+                    symbolic_result_matches_proto(sp, ir, idx, &r.protocol_name, &proto.name)
+                        && r.verdict == EngineVerdictKind::Unknown
                 }) {
                     symbolic_unknown_protos.insert(proto.name.as_str());
                 }
@@ -383,27 +399,41 @@ pub(super) fn run_bake_stage3_and_4(
         .filter_map(|t| t.complexity.clone())
         .collect();
 
-    // R5-VRD-04: Re-check `--strict` blocking security warnings after Stage 4 diagnostics.
-    if opts.strict && all_diags.iter().any(is_strict_blocking_security_warning) {
-        final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+    // R5-VRD-04 / RT-H2: Re-check and escalate `--strict` blocking security warnings after Stage 4 diagnostics.
+    if opts.strict {
+        for d in &mut all_diags {
+            if is_strict_blocking_security_warning(d) && d.severity != Severity::Error {
+                d.severity = Severity::Error;
+                d.verdict_impact = combine_verdict(d.verdict_impact, OvenVerdict::Underbaked);
+            }
+        }
+        if all_diags.iter().any(is_strict_blocking_security_warning) {
+            final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+        }
     }
 
     // RT-BAKE-01: In default mode (not just `--strict`), an `E_INFOFLOW_SECRET_LEAK` on any
     // protocol NOT covered by an accepted `CoreV3Sim` simulation certificate MUST downgrade
     // `final_verdict` to `Underbaked` (never `Proofed` / `Baked` with `ok: true`).
-    let sim_certified_protocols: BTreeSet<&str> = v3_outcomes
+    let sim_certified_protocols: BTreeSet<String> = v3_outcomes
         .iter()
         .filter(|item| {
             item.outcome.rust_accepted && !stage4.v3_failed_indices.contains(&item.theorem_index)
         })
         .filter_map(|item| match item.outcome.certificate.as_ref() {
-            Some(V3AnyCert::Simulation(c)) => Some(c.protocol_name.as_str()),
+            Some(V3AnyCert::Simulation(c)) => Some(qualify_sim_cert_protocol(
+                ir,
+                &item.theorem_name,
+                &c.protocol_name,
+            )),
             _ => None,
         })
         .collect();
     let has_uncertified_infoflow_leak = infoflow_report.findings.iter().any(|f| {
         f.code == "E_INFOFLOW_SECRET_LEAK"
-            && !sim_certified_protocols.contains(f.protocol.as_str())
+            && !sim_certified_protocols
+                .iter()
+                .any(|p| sim_cert_covers_protocol(ir, p, &f.protocol))
     });
     if has_uncertified_infoflow_leak {
         final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
@@ -414,8 +444,10 @@ pub(super) fn run_bake_stage3_and_4(
         for d in &mut all_diags {
             if d.code == "E_INFOFLOW_SECRET_LEAK"
                 && d.severity == Severity::Error
-                && sim_certified_protocols.iter().any(|p| {
-                    d.message.starts_with(&format!("[protocol `{p}`]"))
+                && infoflow_diag_protocol(&d.message).is_some_and(|qp| {
+                    sim_certified_protocols
+                        .iter()
+                        .any(|p| sim_cert_covers_protocol(ir, p, qp))
                 })
             {
                 d.severity = Severity::Warning;

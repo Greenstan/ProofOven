@@ -1,6 +1,6 @@
 use super::badge::{
-    format_badge_status_text, print_artifact_summary_card, render_verification_badge_svg,
-    ArtifactBadgeV1, ArtifactFileReport, VerifyArtifactOptions,
+    build_artifact_sarif, format_badge_status_text, print_artifact_summary_card,
+    render_verification_badge_svg, ArtifactBadgeV1, ArtifactFileReport, VerifyArtifactOptions,
 };
 use super::stage4::{resolve_cert_mode, ArtifactCertMode};
 use super::strict_audit::run_strict_audit;
@@ -13,6 +13,7 @@ use proofoven_ir::audit_types::{StageAudit, StageRunStatus};
 use proofoven_ir::{ClaimAuditRecord, OvenVerdict};
 use proofoven_syntax::Level;
 use rayon::prelude::*;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
@@ -27,23 +28,76 @@ fn normalize_posix_path(path: &Path) -> String {
         .join("/")
 }
 
-fn collect_oven_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return;
-    };
+/// Walk `dir` recursively while preventing symlink traversal outside `canon_root`
+/// and symlink directory cycles (`DS:EXT-GW5-191`).
+fn collect_oven_files_recursive(
+    dir: &Path,
+    canon_root: &Path,
+    visited_dirs: &mut BTreeSet<PathBuf>,
+    visited_files: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let canon_dir = fs::canonicalize(dir)
+        .map_err(|e| format!("failed to canonicalize `{}`: {e}", dir.display()))?;
+    if !canon_dir.starts_with(canon_root) {
+        return Ok(());
+    }
+    if !visited_dirs.insert(canon_dir) {
+        return Ok(());
+    }
+    let rd = fs::read_dir(dir)
+        .map_err(|e| format!("failed to read directory `{}`: {e}", dir.display()))?;
     let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
     for path in entries {
-        if path.is_dir() {
+        let Ok(sym_meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let is_symlink = sym_meta.file_type().is_symlink();
+        if is_symlink {
+            let Ok(canon_target) = fs::canonicalize(&path) else {
+                continue;
+            };
+            if !canon_target.starts_with(canon_root) {
+                continue;
+            }
+            if canon_target.is_dir() {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if matches!(name, "target" | ".git" | ".lake" | "node_modules") {
+                    continue;
+                }
+                if !visited_dirs.contains(&canon_target) {
+                    collect_oven_files_recursive(
+                        &path,
+                        canon_root,
+                        visited_dirs,
+                        visited_files,
+                        out,
+                    )?;
+                }
+            } else if canon_target.is_file()
+                && path.extension().and_then(|e| e.to_str()) == Some("oven")
+                && visited_files.insert(canon_target)
+            {
+                out.push(path);
+            }
+            continue;
+        }
+        if sym_meta.is_dir() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if matches!(name, "target" | ".git" | ".lake" | "node_modules") {
                 continue;
             }
-            collect_oven_files_recursive(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("oven") {
+            collect_oven_files_recursive(&path, canon_root, visited_dirs, visited_files, out)?;
+        } else if sym_meta.is_file()
+            && path.extension().and_then(|e| e.to_str()) == Some("oven")
+            && let Ok(canon_file) = fs::canonicalize(&path)
+            && visited_files.insert(canon_file)
+        {
             out.push(path);
         }
     }
+    Ok(())
 }
 
 fn build_badge_stage_audits(
@@ -162,8 +216,30 @@ pub fn cmd_verify_artifact(
                 l.is_file().then_some(l),
             )
         } else {
+            let canon_root = match fs::canonicalize(target) {
+                Ok(c) => c,
+                Err(e) => {
+                    emit_io_error(
+                        &target.display().to_string(),
+                        &format!("failed to canonicalize artifact directory: {e}"),
+                        cfg,
+                    );
+                    return 1;
+                }
+            };
+            let mut visited_dirs = BTreeSet::new();
+            let mut visited_files = BTreeSet::new();
             let mut files = Vec::new();
-            collect_oven_files_recursive(target, &mut files);
+            if let Err(e) = collect_oven_files_recursive(
+                target,
+                &canon_root,
+                &mut visited_dirs,
+                &mut visited_files,
+                &mut files,
+            ) {
+                emit_io_error(&target.display().to_string(), &e, cfg);
+                return 1;
+            }
             let mut entries: Vec<(String, PathBuf)> = files
                 .into_iter()
                 .map(|p| {
@@ -197,12 +273,33 @@ pub fn cmd_verify_artifact(
     if let Some(ref kp) = kitchen_path {
         match fs::read(kp) {
             Ok(bytes) => {
-                if let Ok(raw_toml) = std::str::from_utf8(&bytes)
-                    && let Ok(manifest) = KitchenManifest::parse_toml(raw_toml)
-                    && let Some(ref lvl_raw) = manifest.project.level
-                    && let Ok(lvl) = parse_level(lvl_raw)
-                {
-                    kitchen_min_level = Some(lvl);
+                // DS:EXT-GW5-67: Fail closed on malformed ProofOven.kitchen instead of swallowing errors.
+                let raw_toml = match std::str::from_utf8(&bytes) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        emit_io_error(
+                            &kp.display().to_string(),
+                            &format!("invalid UTF-8 in ProofOven.kitchen: {e}"),
+                            cfg,
+                        );
+                        return 1;
+                    }
+                };
+                let manifest = match KitchenManifest::parse_toml(raw_toml) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        emit_io_error(&kp.display().to_string(), &e, cfg);
+                        return 1;
+                    }
+                };
+                if let Some(ref lvl_raw) = manifest.project.level {
+                    match parse_level(lvl_raw) {
+                        Ok(lvl) => kitchen_min_level = Some(lvl),
+                        Err(e) => {
+                            emit_io_error(&kp.display().to_string(), &e, cfg);
+                            return 1;
+                        }
+                    }
                 }
                 hash_items.push(("ProofOven.kitchen".to_string(), bytes));
                 kitchen_included = true;
@@ -262,6 +359,7 @@ pub fn cmd_verify_artifact(
     let mut open_admits = 0usize;
     let mut total_errors = 0usize;
     let mut attack_witnesses = 0usize;
+    let mut unclaimed_verified_witnesses = 0usize;
     let mut tests_total = 0usize;
     let mut tests_passed = 0usize;
     let mut tests_failed = 0usize;
@@ -320,6 +418,7 @@ pub fn cmd_verify_artifact(
         open_admits += rep.open_admits;
         total_errors += rep.errors;
         attack_witnesses += rep.attack_witnesses;
+        unclaimed_verified_witnesses += rep.unclaimed_verified_witnesses;
         tests_total += rep.tests_total;
         tests_passed += rep.tests_passed;
         tests_failed += rep.tests_failed;
@@ -376,7 +475,9 @@ pub fn cmd_verify_artifact(
 
     let is_gold = v3_semantic_certified
         && overall_verdict == OvenVerdict::Baked
-        && structurally_checked_l3;
+        && structurally_checked_l3
+        && !opts.no_lean
+        && matches!(cert_mode, ArtifactCertMode::LeanOnly | ArtifactCertMode::Both);
 
     let cert_backend = if total_theorems == 0 {
         "None".to_string()
@@ -392,13 +493,33 @@ pub fn cmd_verify_artifact(
         "Uncertified".to_string()
     };
 
+    // DEEP-AUX-12 + Kimi:RT-4-20:
+    // - Never award Silver / Functional to empty/comment-only files (0 theorems, 0 tests, NoClaims)
+    //   or files containing unclaimed verified cryptanalysis witnesses.
+    // - Align exit codes with `oven bake`: Burnt -> 5, BurntWeak -> 4, Underbaked -> 3,
+    //   strict ParBaked -> 2, Raw/error -> 1, Proofed/Baked (clean) -> 0.
+    let is_empty_no_claims = !is_failed
+        && overall_verdict == OvenVerdict::NoClaims
+        && total_theorems == 0
+        && tests_passed == 0
+        && tests_total == 0;
+    let has_unclaimed_broken = !is_failed && unclaimed_verified_witnesses > 0;
+
     let (badge_tier, ok, exit_code) = if is_failed {
-        let code = if matches!(overall_verdict, OvenVerdict::Burnt | OvenVerdict::Underbaked) {
-            3
-        } else {
-            1
+        let code = match overall_verdict {
+            OvenVerdict::Burnt => 5,
+            OvenVerdict::BurntWeak => 4,
+            OvenVerdict::Underbaked => 3,
+            OvenVerdict::ParBaked if opts.strict => 2,
+            OvenVerdict::Raw => 1,
+            _ if attack_witnesses > 0 || unclaimed_verified_witnesses > 0 => 5,
+            _ => 1,
         };
         ("Failed".to_string(), false, code)
+    } else if has_unclaimed_broken {
+        ("Unverified / Attack Found".to_string(), false, 5)
+    } else if is_empty_no_claims {
+        ("Unverified / No Claims".to_string(), false, 1)
     } else if is_gold {
         ("Gold / Certified".to_string(), true, 0)
     } else {
@@ -424,6 +545,7 @@ pub fn cmd_verify_artifact(
     let mut receipt = ArtifactBadgeV1 {
         schema: "ArtifactBadgeV1",
         ok,
+        exit_code,
         target: target.display().to_string(),
         badge_tier,
         badge_label,
@@ -439,6 +561,7 @@ pub fn cmd_verify_artifact(
         open_admits,
         total_errors,
         attack_witnesses,
+        unclaimed_verified_witnesses,
         tests_total,
         tests_passed,
         tests_failed,
@@ -475,6 +598,11 @@ pub fn cmd_verify_artifact(
             return 1;
         }
         receipt.badge_svg_path = Some(svg_path.display().to_string());
+    }
+
+    if cfg.is_sarif() {
+        cfg.print_json(&build_artifact_sarif(&receipt));
+        return exit_code;
     }
 
     if cfg.is_json() {

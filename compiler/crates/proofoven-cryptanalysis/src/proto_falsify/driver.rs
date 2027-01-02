@@ -5,6 +5,7 @@ use proofoven_ir::type_canon::{CanonType, TypeAliasTable, canonicalize_type};
 use proofoven_syntax::{Param, Span, Spanned, TopDecl, TypeExpr};
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::ast_helpers::{collect_local_unverified_verify_fns, collect_threshold_receivers};
 use super::eval_dispatch::analyze_cipher_functions_via_eval;
 use super::frozen_heart::{detect_frozen_heart_in_proto, detect_frozen_heart_in_stmts};
 use super::key_reuse_match::probe_key_reuse_eval;
@@ -242,7 +243,10 @@ pub fn falsify_protocols_with_options(
         .map(|p| (p.name.as_str(), p))
         .collect();
 
-    let decls = collect_top_decls(&ir.ast.items);
+    let root_decls: Vec<&Spanned<TopDecl>> = ir.ast.items.iter().collect();
+    let local_unverified_verify_fns = collect_local_unverified_verify_fns(&root_decls);
+    let mut decls: Vec<(Vec<String>, &Spanned<TopDecl>)> = Vec::new();
+    collect_top_decls_with_prefix(&ir.ast.items, &[], &mut decls);
     let mut fn_candidates: Vec<CandidateFn<'_>> = Vec::new();
     let mut seen_fns: BTreeSet<String> = BTreeSet::new();
     let scheme_infos: BTreeMap<String, &SchemeInfo> = ir
@@ -265,12 +269,32 @@ pub fn falsify_protocols_with_options(
     let scheme_role_map = build_scheme_info_map(ir);
     let key_param_slots = build_key_param_slots(&fn_candidates);
 
-    for decl in decls {
+    for (prefix, decl) in decls {
         match &decl.node {
             TopDecl::Protocol { name, params, requires, body, .. } => {
                 let proto_item = proto_map.get(name.as_str()).copied();
+                let threshold_receivers = collect_threshold_receivers(params, body);
+                let mut scoped_local_fns =
+                    scope_local_fns(&local_unverified_verify_fns, &prefix).into_owned();
+                for p in params {
+                    if matches!(
+                        p.ty.as_ref(),
+                        Some(TypeExpr::Named { path, .. }) if path.len() == 1 && path[0] == "Any"
+                    ) {
+                        for m in ["verify", "zkp_vfy", "zkpVfy", "verify_partial_dec"] {
+                            scoped_local_fns.insert(format!("{}.{m}", p.name));
+                        }
+                    }
+                }
                 detect_replay(name, requires, body, proto_item, decl.span, &mut out.witnesses);
-                detect_missing_zkp_vfy(name, body, decl.span, &mut out.witnesses);
+                detect_missing_zkp_vfy(
+                    name,
+                    body,
+                    decl.span,
+                    &scoped_local_fns,
+                    &threshold_receivers,
+                    &mut out.witnesses,
+                );
                 detect_frozen_heart_in_proto(
                     name,
                     params,
@@ -341,23 +365,51 @@ pub fn falsify_protocols_with_options(
     out
 }
 
-fn collect_top_decls(decls: &[Spanned<TopDecl>]) -> Vec<&Spanned<TopDecl>> {
-    let mut out = Vec::new();
+fn collect_top_decls_with_prefix<'a>(
+    decls: &'a [Spanned<TopDecl>],
+    prefix: &[String],
+    out: &mut Vec<(Vec<String>, &'a Spanned<TopDecl>)>,
+) {
     for d in decls {
-        out.push(d);
+        out.push((prefix.to_vec(), d));
         match &d.node {
-            TopDecl::Module { body, .. }
-            | TopDecl::Algebra { body, .. }
-            | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => {
-                out.extend(collect_top_decls(body));
+            TopDecl::Module { name, body, .. } | TopDecl::Scheme { name, body, .. } => {
+                let mut next = prefix.to_vec();
+                next.push(name.clone());
+                collect_top_decls_with_prefix(body, &next, out);
+            }
+            TopDecl::Algebra { body, .. } => {
+                collect_top_decls_with_prefix(body, prefix, out);
+            }
+            TopDecl::Impl { path, body, .. } => {
+                let mut next = prefix.to_vec();
+                next.extend(path.iter().cloned());
+                collect_top_decls_with_prefix(body, &next, out);
             }
             TopDecl::Assumption { games, .. } => {
-                out.extend(collect_top_decls(games));
+                collect_top_decls_with_prefix(games, prefix, out);
             }
             _ => {}
         }
     }
-    out
+}
+
+fn scope_local_fns<'a>(
+    local_fns: &'a BTreeSet<String>,
+    prefix: &[String],
+) -> std::borrow::Cow<'a, BTreeSet<String>> {
+    if prefix.is_empty() || local_fns.is_empty() {
+        return std::borrow::Cow::Borrowed(local_fns);
+    }
+    let mut scoped = local_fns.clone();
+    for len in 1..=prefix.len() {
+        let ns = format!("{}.", prefix[..len].join("."));
+        for entry in local_fns {
+            if let Some(rest) = entry.strip_prefix(&ns) {
+                scoped.insert(rest.to_string());
+            }
+        }
+    }
+    std::borrow::Cow::Owned(scoped)
 }
 

@@ -1,7 +1,7 @@
 use super::scheme_helpers::{
     bind_output_into_params, build_method_args, call_scheme_method, check_hash_fixed_width,
     collect_verify_aux_params, destructure_pair, find_method_by_role, method_is_callable,
-    sample_missing_params,
+    sample_missing_params, sample_scheme_missing_params,
 };
 use crate::eval::EvalSession;
 use crate::stdlib;
@@ -36,7 +36,7 @@ pub(super) fn run_scheme_trial(
                 trace_vars.push((k_name.to_string(), k));
             }
 
-            sample_missing_params(enc, &mut bindings, trace_vars, session)?;
+            sample_scheme_missing_params(kind, roles, enc, &mut bindings, trace_vars, session)?;
             let m = bindings
                 .get(msg_name)
                 .cloned()
@@ -86,7 +86,7 @@ pub(super) fn run_scheme_trial(
             trace_vars.push((pk_name.to_string(), pk));
             trace_vars.push((sk_name.to_string(), sk));
 
-            sample_missing_params(enc, &mut bindings, trace_vars, session)?;
+            sample_scheme_missing_params(kind, roles, enc, &mut bindings, trace_vars, session)?;
             let m = bindings
                 .get(msg_name)
                 .cloned()
@@ -260,7 +260,7 @@ pub(super) fn run_scheme_trial(
             let dec = find_method_by_role(scheme, "decode").ok_or("missing decode")?;
             let msg_name = roles.msg.as_deref().ok_or("missing input role")?;
 
-            sample_missing_params(enc, &mut bindings, trace_vars, session)?;
+            sample_scheme_missing_params(kind, roles, enc, &mut bindings, trace_vars, session)?;
             let x = bindings
                 .get(msg_name)
                 .cloned()

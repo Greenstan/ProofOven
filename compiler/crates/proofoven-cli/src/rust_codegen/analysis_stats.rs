@@ -5,26 +5,26 @@ use super::analysis_collect::{collect_mutated_vars_stmts, eval_const_i64};
 use super::analysis_types::{eval_interval, expr_guaranteed_byte, infer_expr_type};
 use super::types::{FnSig, RustType};
 use proofoven_syntax::{Expr, Pattern, Spanned, Stmt};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn scan_body_stats(
     stmts: &[Spanned<Stmt>],
     is_fn_top: bool,
     fn_ret_hint: Option<&RustType>,
-    var_types: &mut HashMap<String, RustType>,
-    intervals: &mut HashMap<String, (i64, i64)>,
-    stats: &mut HashMap<String, VarUseStats>,
+    var_types: &mut BTreeMap<String, RustType>,
+    intervals: &mut BTreeMap<String, (i64, i64)>,
+    stats: &mut BTreeMap<String, VarUseStats>,
     return_types: &mut Vec<Option<RustType>>,
-    call_sites: &mut HashMap<String, Vec<Vec<Option<RustType>>>>,
-    const_types: &HashMap<String, RustType>,
-    const_ints: &HashMap<String, i64>,
-    fn_sigs: &HashMap<String, FnSig>,
+    call_sites: &mut BTreeMap<String, Vec<Vec<Option<RustType>>>>,
+    const_types: &BTreeMap<String, RustType>,
+    const_ints: &BTreeMap<String, i64>,
+    fn_sigs: &BTreeMap<String, FnSig>,
     has_hex_import: bool,
 ) {
     let record_calls = |expr: &Expr,
-                        vt: &HashMap<String, RustType>,
-                        cs: &mut HashMap<String, Vec<Vec<Option<RustType>>>>| {
+                        vt: &BTreeMap<String, RustType>,
+                        cs: &mut BTreeMap<String, Vec<Vec<Option<RustType>>>>| {
         collect_call_sites_expr(expr, vt, const_types, const_ints, fn_sigs, has_hex_import, cs);
     };
 
@@ -34,7 +34,7 @@ pub(super) fn scan_body_stats(
         match &s.node {
             Stmt::Assign { pattern, ty, value } => {
                 record_calls(&value.node, var_types, call_sites);
-                let mut reads = HashSet::new();
+                let mut reads = BTreeSet::new();
                 collect_reads_expr(&value.node, &mut reads);
                 for r in reads {
                     if let Some(st) = stats.get_mut(&r) {
@@ -81,7 +81,7 @@ pub(super) fn scan_body_stats(
                     }
                     Pattern::Index { base, index } => {
                         record_calls(&index.node, var_types, call_sites);
-                        let mut idx_reads = HashSet::new();
+                        let mut idx_reads = BTreeSet::new();
                         collect_reads_expr(&index.node, &mut idx_reads);
                         for r in idx_reads {
                             if let Some(st) = stats.get_mut(&r) {
@@ -132,14 +132,14 @@ pub(super) fn scan_body_stats(
             }
             Stmt::For { var, iter, body } => {
                 record_calls(&iter.node, var_types, call_sites);
-                let mut reads = HashSet::new();
+                let mut reads = BTreeSet::new();
                 collect_reads_expr(&iter.node, &mut reads);
                 for r in reads {
                     if let Some(st) = stats.get_mut(&r) {
                         st.ever_read = true;
                     }
                 }
-                let mut mutated = HashSet::new();
+                let mut mutated = BTreeSet::new();
                 collect_mutated_vars_stmts(body, &mut mutated);
                 for m in &mutated {
                     intervals.remove(m);
@@ -194,14 +194,14 @@ pub(super) fn scan_body_stats(
             }
             Stmt::While { cond, body, .. } => {
                 record_calls(&cond.node, var_types, call_sites);
-                let mut reads = HashSet::new();
+                let mut reads = BTreeSet::new();
                 collect_reads_expr(&cond.node, &mut reads);
                 for r in reads {
                     if let Some(st) = stats.get_mut(&r) {
                         st.ever_read = true;
                     }
                 }
-                let mut mutated = HashSet::new();
+                let mut mutated = BTreeSet::new();
                 collect_mutated_vars_stmts(body, &mut mutated);
                 for m in &mutated {
                     intervals.remove(m);
@@ -224,7 +224,7 @@ pub(super) fn scan_body_stats(
                 );
             }
             Stmt::Loop { body } => {
-                let mut mutated = HashSet::new();
+                let mut mutated = BTreeSet::new();
                 collect_mutated_vars_stmts(body, &mut mutated);
                 for m in &mutated {
                     intervals.remove(m);
@@ -252,7 +252,7 @@ pub(super) fn scan_body_stats(
                 else_branch,
             } => {
                 record_calls(&cond.node, var_types, call_sites);
-                let mut reads = HashSet::new();
+                let mut reads = BTreeSet::new();
                 collect_reads_expr(&cond.node, &mut reads);
                 for r in reads {
                     if let Some(st) = stats.get_mut(&r) {
@@ -275,7 +275,7 @@ pub(super) fn scan_body_stats(
                     fn_sigs,
                     has_hex_import,
                 );
-                let mut mutated = HashSet::new();
+                let mut mutated = BTreeSet::new();
                 collect_mutated_vars_stmts(then_branch, &mut mutated);
                 if let Some(eb) = else_branch {
                     let mut e_iv = intervals.clone();
@@ -307,7 +307,7 @@ pub(super) fn scan_body_stats(
                         st.returned_directly = true;
                     }
                 } else {
-                    let mut reads = HashSet::new();
+                    let mut reads = BTreeSet::new();
                     collect_reads_expr(&e.node, &mut reads);
                     for r in reads {
                         if let Some(st) = stats.get_mut(&r) {
@@ -334,7 +334,7 @@ pub(super) fn scan_body_stats(
                             st.returned_directly = true;
                         }
                     } else {
-                        let mut reads = HashSet::new();
+                        let mut reads = BTreeSet::new();
                         collect_reads_expr(&e.node, &mut reads);
                         for r in reads {
                             if let Some(st) = stats.get_mut(&r) {
@@ -353,7 +353,7 @@ pub(super) fn scan_body_stats(
                     );
                     return_types.push(rt);
                 } else {
-                    let mut reads = HashSet::new();
+                    let mut reads = BTreeSet::new();
                     collect_reads_expr(&e.node, &mut reads);
                     for r in reads {
                         if let Some(st) = stats.get_mut(&r) {
@@ -364,7 +364,7 @@ pub(super) fn scan_body_stats(
             }
             Stmt::Assert { cond, .. } => {
                 record_calls(&cond.node, var_types, call_sites);
-                let mut reads = HashSet::new();
+                let mut reads = BTreeSet::new();
                 collect_reads_expr(&cond.node, &mut reads);
                 for r in reads {
                     if let Some(st) = stats.get_mut(&r) {
@@ -375,7 +375,7 @@ pub(super) fn scan_body_stats(
             Stmt::Print(args) => {
                 for a in args {
                     record_calls(&a.node, var_types, call_sites);
-                    let mut reads = HashSet::new();
+                    let mut reads = BTreeSet::new();
                     collect_reads_expr(&a.node, &mut reads);
                     for r in reads {
                         if let Some(st) = stats.get_mut(&r) {

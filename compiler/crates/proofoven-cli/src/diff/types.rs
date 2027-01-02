@@ -7,6 +7,13 @@ pub struct DeclEntry {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BodyDiff {
+    pub kind: String,
+    pub name: String,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct ProtoMeta {
     pub(super) threat: Option<String>,
@@ -46,4 +53,6 @@ pub struct SecurityDelta {
     pub delta_bits: Option<f64>,
     pub v1_bottleneck: Option<String>,
     pub v2_bottleneck: Option<String>,
+    pub changed: bool,
+    pub regressed: bool,
 }

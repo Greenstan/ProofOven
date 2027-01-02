@@ -1,5 +1,6 @@
 use super::analysis_collect::is_literal_or_const_pure;
 use super::emit_core::Codegen;
+use super::ident::mangle_rust_ident;
 use super::types::RustType;
 use proofoven_syntax::{BinOp, Expr, Pattern, Spanned};
 
@@ -17,6 +18,11 @@ impl Codegen {
             Pattern::Ident(n) => n.clone(),
             Pattern::Wildcard => "_".to_string(),
             _ => return Err("unsupported list comprehension pattern".to_string()),
+        };
+        let cbind_name = if bind_name == "_" {
+            "_".to_string()
+        } else {
+            mangle_rust_ident(&bind_name)
         };
 
         // Fast path 1: Stack-allocated fixed-size array comprehension `[ expr | ... ]` (no filter)
@@ -57,12 +63,12 @@ impl Codegen {
                                     let op = if *inclusive { "..=" } else { ".." };
                                     let code = if s == 0 && !*inclusive && bind_name != "_" {
                                         format!(
-                                            "{{ let mut {arr_tmp} = [{zero}; {target_len}]; for {bind_name} in 0i64..{e}i64 {{ {arr_tmp}[({bind_name}) as usize] = {coerced_elem}; }} {arr_tmp} }}"
+                                            "{{ let mut {arr_tmp} = [{zero}; {target_len}]; for {cbind_name} in 0i64..{e}i64 {{ {arr_tmp}[({cbind_name}) as usize] = {coerced_elem}; }} {arr_tmp} }}"
                                         )
                                     } else {
                                         let idx_tmp = self.next_tmp();
                                         format!(
-                                            "{{ let mut {arr_tmp} = [{zero}; {target_len}]; let mut {idx_tmp}: usize = 0; for {bind_name} in {s}i64{op}{e}i64 {{ {arr_tmp}[{idx_tmp}] = {coerced_elem}; {idx_tmp} += 1; }} {arr_tmp} }}"
+                                            "{{ let mut {arr_tmp} = [{zero}; {target_len}]; let mut {idx_tmp}: usize = 0; for {cbind_name} in {s}i64{op}{e}i64 {{ {arr_tmp}[{idx_tmp}] = {coerced_elem}; {idx_tmp} += 1; }} {arr_tmp} }}"
                                         )
                                     };
                                     return Ok((
@@ -88,9 +94,9 @@ impl Codegen {
                                     let bind_line = if bind_name == "_" {
                                         format!("let _ = &{src_tmp}[{idx_tmp}]; ")
                                     } else if iter_elem_ty.is_copy() {
-                                        format!("let {bind_name} = {src_tmp}[{idx_tmp}]; ")
+                                        format!("let {cbind_name} = {src_tmp}[{idx_tmp}]; ")
                                     } else {
-                                        format!("let {bind_name} = {src_tmp}[{idx_tmp}].clone(); ")
+                                        format!("let {cbind_name} = {src_tmp}[{idx_tmp}].clone(); ")
                                     };
                                     let code = format!(
                                         "{{ let {src_tmp} = &({ic}); let mut {arr_tmp} = [{zero}; {target_len}]; let mut {idx_tmp}: usize = 0; while {idx_tmp} < {target_len} {{ {bind_line}{arr_tmp}[{idx_tmp}] = {coerced_elem}; {idx_tmp} += 1; }} {arr_tmp} }}"
@@ -138,6 +144,11 @@ impl Codegen {
             }
 
             let (bind_name, iter_code, iter_elem_ty) = self.emit_for_header(var, &iter.node, None)?;
+            let cbind_name = if bind_name == "_" {
+                "_".to_string()
+            } else {
+                mangle_rust_ident(&bind_name)
+            };
             self.push_scope();
             if bind_name != "_" {
                 self.define_var(&bind_name, iter_elem_ty);
@@ -147,7 +158,7 @@ impl Codegen {
             let final_elem_ty = elem_hint.cloned().unwrap_or_else(|| et.to_owned_value_type());
             let coerced_elem = self.coerce(ec, &et, &final_elem_ty)?;
             let code = format!(
-                "({iter_code}).map(|{bind_name}| {coerced_elem}).collect::<Vec<{}>>()",
+                "({iter_code}).map(|{cbind_name}| {coerced_elem}).collect::<Vec<{}>>()",
                 final_elem_ty.to_rust_str()
             );
             return Ok((code, RustType::Vec(Box::new(final_elem_ty))));
@@ -155,11 +166,19 @@ impl Codegen {
 
         // General path: Filtered Vec comprehension (borrowing iterable with zero input clone)
         let (bind_name, iter_code, iter_elem_ty) = self.emit_for_header(var, &iter.node, None)?;
+        let cbind_name = if bind_name == "_" {
+            "_".to_string()
+        } else {
+            mangle_rust_ident(&bind_name)
+        };
         self.push_scope();
         if bind_name != "_" {
             self.define_var(&bind_name, iter_elem_ty);
         }
-        let f = filter.unwrap();
+        let Some(f) = filter else {
+            self.pop_scope();
+            return Err("internal error: missing filter expression".to_string());
+        };
         let (fc, ft) = self.emit_expr(&f.node, Some(&RustType::Bool))?;
         if ft != RustType::Bool {
             self.pop_scope();
@@ -171,7 +190,7 @@ impl Codegen {
         let coerced_elem = self.coerce(ec, &et, &final_elem_ty)?;
         let acc_tmp = self.next_tmp();
         let code = format!(
-            "{{ let mut {acc_tmp}: Vec<{}> = Vec::new(); for {bind_name} in {iter_code} {{ if {fc} {{ {acc_tmp}.push({coerced_elem}); }} }} {acc_tmp} }}",
+            "{{ let mut {acc_tmp}: Vec<{}> = Vec::new(); for {cbind_name} in {iter_code} {{ if {fc} {{ {acc_tmp}.push({coerced_elem}); }} }} {acc_tmp} }}",
             final_elem_ty.to_rust_str()
         );
         Ok((code, RustType::Vec(Box::new(final_elem_ty))))
@@ -266,10 +285,10 @@ impl Codegen {
                 let l = Self::as_i64_expr(lc, &lt);
                 let r = Self::as_i64_expr(rc, &rt);
                 let code = match op {
-                    BinOp::Add => format!("(({l}).wrapping_add({r}))"),
-                    BinOp::Sub => format!("(({l}).wrapping_sub({r}))"),
-                    BinOp::Mul => format!("(({l}).wrapping_mul({r}))"),
-                    BinOp::Div => format!("(({l}) / ({r}))"),
+                    BinOp::Add => format!("__po_add({l}, {r})"),
+                    BinOp::Sub => format!("__po_sub({l}, {r})"),
+                    BinOp::Mul => format!("__po_mul({l}, {r})"),
+                    BinOp::Div => format!("(({l}).div_euclid({r}))"),
                     BinOp::Mod => format!("(({l}).rem_euclid({r}))"),
                     BinOp::BitAnd => format!("(({l}) & ({r}))"),
                     BinOp::BitOr => format!("(({l}) | ({r}))"),

@@ -86,6 +86,7 @@ pub struct AttackTuiApp {
     pub detail_scroll: u16,
     pub heatmap: HeatmapView,
     pub horizon: EpistemicHorizonReceipt,
+    pub verdict_override: Option<String>,
     pub should_quit: bool,
 }
 
@@ -104,21 +105,7 @@ fn parse_heatmap_grid(raw: &str) -> Vec<Vec<bool>> {
             grid.push(cells);
         }
     }
-    if grid.is_empty() {
-        // Default canonical 4-round AES Wide Trail minimal pattern (4 + 1 + 4 + 16 = 25)
-        let mut fallback = vec![vec![false; 16]; 4];
-        for b in fallback[0].iter_mut().take(4) {
-            *b = true;
-        }
-        fallback[1][0] = true;
-        for b in fallback[2].iter_mut().take(4) {
-            *b = true;
-        }
-        for b in &mut fallback[3] {
-            *b = true;
-        }
-        return fallback;
-    }
+    // R4-UI-04: never fabricate a default AES 4-round grid when no real grid was emitted.
     grid
 }
 
@@ -165,15 +152,13 @@ fn merge_horizons(
         }
     }
 
-    if searched.is_empty() {
-        searched.push("Wide Trail active S-box & differential/linear S-box audit".to_string());
-    }
+    // R4-UI-04: never fabricate a "Wide Trail active S-box" claim when no checks ran.
     if unmodeled.is_empty() {
         unmodeled.push("Physical side-channels (timing, power, EM, fault injection)".to_string());
         unmodeled.push("Unmodeled algebraic/structural attacks outside the declared horizon".to_string());
     }
     let horizon_bounds = if bounds_parts.is_empty() {
-        "Bounded in-process cryptanalysis audit".to_string()
+        "No bounded check horizon reported by active pillar(s)".to_string()
     } else {
         bounds_parts.join(" | ")
     };
@@ -181,6 +166,8 @@ fn merge_horizons(
     EpistemicHorizonReceipt {
         verdict_label: if has_findings {
             ATTACK_FOUND_VERDICT_LABEL.to_string()
+        } else if searched.is_empty() {
+            "NO CHECKS RECORDED IN TUI VIEW".to_string()
         } else {
             NO_ATTACK_VERDICT_LABEL.to_string()
         },
@@ -195,32 +182,20 @@ fn build_zk_heatmap(findings: &[AttackFindingItem]) -> HeatmapView {
         .iter()
         .find(|f| f.pillar.eq_ignore_ascii_case("zk"))
         .map(|f| f.target.clone())
-        .unwrap_or_else(|| "zk_tx".to_string());
+        .unwrap_or_else(|| "(none analyzed)".to_string());
 
-    let mut rows: Vec<(String, bool, String)> = Vec::new();
-    for f in findings.iter().filter(|f| f.pillar.eq_ignore_ascii_case("zk")) {
-        rows.push((
-            format!("{} ({})", f.code, f.target),
-            false,
-            f.witness
-                .clone()
-                .unwrap_or_else(|| f.message.clone()),
-        ));
-    }
-
-    // Add baseline soundness constraint checks that were not flagged as failing.
-    let baseline_checks = [
-        ("E_ZK_UNCONSTRAINED_WITNESS", "private_witness_binding", "All private inputs referenced in require"),
-        ("E_ZK_MISSING_RANGE_CHECK", "field_range_check", "Amount/value comparisons bounded"),
-        ("E_ZK_WEAK_NULLIFIER", "nullifier_domain_sep", "Nullifier binds secret key + commitment"),
-        ("E_ZK_MERKLE_UNCHECKED", "merkle_path_verify", "Merkle root membership verified"),
-    ];
-    for (code, label, desc) in baseline_checks {
-        let flagged = findings.iter().any(|f| f.code == code);
-        if !flagged {
-            rows.push((label.to_string(), true, desc.to_string()));
-        }
-    }
+    // R4-UI-04: display only real findings; never fabricate passing `■ OK` baseline rows.
+    let rows: Vec<(String, bool, String)> = findings
+        .iter()
+        .filter(|f| f.pillar.eq_ignore_ascii_case("zk"))
+        .map(|f| {
+            (
+                format!("{} ({})", f.code, f.target),
+                false,
+                f.witness.clone().unwrap_or_else(|| f.message.clone()),
+            )
+        })
+        .collect();
 
     HeatmapView::ZkCircuitMatrix { circuit_name, rows }
 }
@@ -330,9 +305,6 @@ impl AttackTuiApp {
                 });
                 rows.push((cls.clone(), hit));
             }
-            if rows.is_empty() {
-                rows.push(("L1 Falsifier Suite".to_string(), !findings.is_empty()));
-            }
             HeatmapView::ProtocolMatrix { rows }
         };
 
@@ -346,8 +318,36 @@ impl AttackTuiApp {
             detail_scroll: 0,
             heatmap,
             horizon,
+            verdict_override: None,
             should_quit: false,
         }
+    }
+
+    /// Attach additional findings from non-L1 pillars (`equiv`, `ac4`, `concrete`, `bv`, `nt`).
+    pub fn with_extra_findings(mut self, extra: Vec<AttackFindingItem>) -> Self {
+        for item in extra {
+            let exists = self.findings.iter().any(|f| {
+                f.code == item.code
+                    && f.target == item.target
+                    && f.strategy_id == item.strategy_id
+            });
+            if !exists {
+                self.findings.push(item);
+            }
+        }
+        if !self.findings.is_empty() {
+            self.horizon.verdict_label = ATTACK_FOUND_VERDICT_LABEL.to_string();
+        }
+        self
+    }
+
+    /// Override the displayed status badge with the actual attack outcome verdict
+    /// (ensuring the TUI never prints `NO ATTACK FOUND` on a `BURNT` exit code).
+    pub fn with_verdict_override(mut self, label: impl Into<String>) -> Self {
+        let lbl = label.into();
+        self.horizon.verdict_label = lbl.clone();
+        self.verdict_override = Some(lbl);
+        self
     }
 
     fn push_plugin_finding(findings: &mut Vec<AttackFindingItem>, pf: &PluginFinding) {
@@ -373,11 +373,16 @@ impl AttackTuiApp {
         self.findings.get(self.selected_finding)
     }
 
-    pub fn status_badge(&self) -> &'static str {
-        if self.findings.is_empty() {
-            "NO ATTACK FOUND"
-        } else {
+    pub fn status_badge(&self) -> &str {
+        if let Some(ref lbl) = self.verdict_override {
+            return lbl.as_str();
+        }
+        if !self.findings.is_empty() {
             "ATTACK FOUND"
+        } else if self.horizon.searched_attacks.is_empty() {
+            "NO CHECKS RECORDED"
+        } else {
+            "NO ATTACK FOUND"
         }
     }
 
@@ -443,15 +448,28 @@ impl AttackTuiApp {
 
         // 1. Header bar
         let badge = self.status_badge();
-        let badge_style = if self.findings.is_empty() {
+        let is_clean = self.findings.is_empty()
+            && !self.horizon.searched_attacks.is_empty()
+            && self.verdict_override.is_none();
+        let is_attack = !self.findings.is_empty()
+            || self
+                .verdict_override
+                .as_deref()
+                .is_some_and(|v| v.contains("ATTACK") || v.contains("BURNT"));
+        let badge_style = if is_attack {
+            Style::default()
+                .fg(Color::White)
+                .bg(Color::Rgb(220, 38, 38))
+                .add_modifier(Modifier::BOLD)
+        } else if is_clean {
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Rgb(52, 211, 153))
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
-                .fg(Color::White)
-                .bg(Color::Rgb(220, 38, 38))
+                .fg(Color::Black)
+                .bg(Color::Rgb(245, 194, 66))
                 .add_modifier(Modifier::BOLD)
         };
         let header_line = Line::from(vec![
@@ -496,9 +514,25 @@ impl AttackTuiApp {
 
         // Left pane: scrollable Findings list
         let items: Vec<ListItem> = if self.findings.is_empty() {
+            let (msg, color) = if is_attack {
+                (
+                    "▲ Attack reported by active pillar(s) — see CLI output for details",
+                    Color::Rgb(248, 113, 113),
+                )
+            } else if self.horizon.searched_attacks.is_empty() {
+                (
+                    "○ No checks recorded in this TUI view (run without --tui for full pillar output)",
+                    Color::Rgb(245, 194, 66),
+                )
+            } else {
+                (
+                    "✓ No attacks found within modeled horizon",
+                    Color::Rgb(52, 211, 153),
+                )
+            };
             vec![ListItem::new(Line::from(Span::styled(
-                "✓ No attacks found within modeled horizon",
-                Style::default().fg(Color::Rgb(52, 211, 153)),
+                msg,
+                Style::default().fg(color),
             )))]
         } else {
             self.findings
@@ -637,6 +671,12 @@ impl AttackTuiApp {
                         Span::raw("  (4×4 state columns)"),
                     ]),
                 ];
+                if grid.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        "(no heatmap grid emitted)",
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                }
                 for (r_idx, row) in grid.iter().enumerate() {
                     let active_cnt = row.iter().filter(|&&b| b).count();
                     let mut spans: Vec<Span<'static>> = vec![Span::styled(
@@ -703,6 +743,12 @@ impl AttackTuiApp {
                         ),
                     ]),
                 ];
+                if rows.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        "(no ZK circuits analyzed or no constraint findings emitted)",
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                }
                 for (name, is_ok, note) in rows {
                     let (glyph, style) = if *is_ok {
                         (
@@ -735,6 +781,12 @@ impl AttackTuiApp {
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ))];
+                if rows.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        "(no attack classes recorded in this TUI view)",
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                }
                 for (cls, hit) in rows {
                     let (glyph, style) = if *hit {
                         (

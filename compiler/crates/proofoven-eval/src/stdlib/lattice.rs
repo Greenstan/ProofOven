@@ -233,6 +233,55 @@ fn extract_delta_arg(
     Ok(delta)
 }
 
+fn get_unique_alias_arg<'a>(
+    pos_args: &'a [Value],
+    named_args: &'a [(String, Value)],
+    pos_idx: usize,
+    name_a: &str,
+    name_b: &str,
+    ctx: &str,
+) -> Result<Option<&'a Value>, String> {
+    let mut val_a: Option<&Value> = None;
+    let mut val_b: Option<&Value> = None;
+    for (k, v) in named_args {
+        if k == name_a {
+            if val_a.is_some() {
+                return Err(format!("{ctx}: duplicate named argument '{name_a}'"));
+            }
+            val_a = Some(v);
+        } else if k == name_b {
+            if val_b.is_some() {
+                return Err(format!("{ctx}: duplicate named argument '{name_b}'"));
+            }
+            val_b = Some(v);
+        }
+    }
+    if val_a.is_some() && val_b.is_some() {
+        return Err(format!(
+            "{ctx}: cannot pass both '{name_a}' and '{name_b}' named arguments"
+        ));
+    }
+    let named = val_a
+        .map(|v| (name_a, v))
+        .or_else(|| val_b.map(|v| (name_b, v)));
+    if let Some((name, v)) = named {
+        if pos_args.get(pos_idx).is_some() {
+            return Err(format!(
+                "{ctx}: argument '{name}' supplied both positionally and by name"
+            ));
+        }
+        return Ok(Some(v));
+    }
+    Ok(pos_args.get(pos_idx))
+}
+
+fn value_to_lattice_bigint(v: &Value) -> Result<BigInt, String> {
+    if matches!(v, Value::Bool(_)) {
+        return Err(format!("expected integer, got {}", v.type_name()));
+    }
+    value_to_bigint(v)
+}
+
 fn extract_int_vec(v: &Value, ctx: &str) -> Result<Vec<BigInt>, String> {
     let elems = match v {
         Value::List(xs) | Value::Tuple(xs) => xs,
@@ -246,7 +295,7 @@ fn extract_int_vec(v: &Value, ctx: &str) -> Result<Vec<BigInt>, String> {
     let mut out = Vec::with_capacity(elems.len());
     for (i, x) in elems.iter().enumerate() {
         out.push(
-            value_to_bigint(x).map_err(|e| format!("{ctx}: element {i}: {e}"))?,
+            value_to_lattice_bigint(x).map_err(|e| format!("{ctx}: element {i}: {e}"))?,
         );
     }
     Ok(out)
@@ -268,7 +317,7 @@ fn extract_int_matrix(v: &Value, ctx: &str) -> Result<Vec<Vec<BigInt>>, String> 
                 for c in 0..*cols {
                     let cell = &data[r * *cols + c];
                     row.push(
-                        value_to_bigint(cell)
+                        value_to_lattice_bigint(cell)
                             .map_err(|e| format!("{ctx}: entry ({r}, {c}): {e}"))?,
                     );
                 }
@@ -312,7 +361,7 @@ fn extract_int_matrix(v: &Value, ctx: &str) -> Result<Vec<Vec<BigInt>>, String> 
                 let mut row = Vec::with_capacity(elems.len());
                 for (c, cell) in elems.iter().enumerate() {
                     row.push(
-                        value_to_bigint(cell)
+                        value_to_lattice_bigint(cell)
                             .map_err(|e| format!("{ctx}: entry ({r}, {c}): {e}"))?,
                     );
                 }
@@ -337,8 +386,13 @@ pub fn call(
     match name {
         "Lattice" => Some((|| {
             check_allowed_named_args(named_args, &["rows", "basis"], "Lattice")?;
-            let arg = get_arg(pos_args, named_args, 0, "rows")
-                .or_else(|| get_arg(pos_args, named_args, 0, "basis"))
+            if pos_args.len() > 1 {
+                return Err(format!(
+                    "Lattice(rows) expects 1 argument, got {}",
+                    pos_args.len()
+                ));
+            }
+            let arg = get_unique_alias_arg(pos_args, named_args, 0, "rows", "basis", "Lattice")?
                 .ok_or_else(|| "Lattice(rows) expects 1 argument".to_string())?;
             let rows = extract_int_matrix(arg, "Lattice")?;
             if !proofoven_lattice::is_full_rank(&rows) {
@@ -360,9 +414,21 @@ pub fn call(
                 &["rows", "generators"],
                 "Lattice.from_generating_set",
             )?;
-            let arg = get_arg(pos_args, named_args, 0, "rows")
-                .or_else(|| get_arg(pos_args, named_args, 0, "generators"))
-                .ok_or_else(|| "Lattice.from_generating_set(rows) expects 1 argument".to_string())?;
+            if pos_args.len() > 1 {
+                return Err(format!(
+                    "Lattice.from_generating_set(rows) expects 1 argument, got {}",
+                    pos_args.len()
+                ));
+            }
+            let arg = get_unique_alias_arg(
+                pos_args,
+                named_args,
+                0,
+                "rows",
+                "generators",
+                "Lattice.from_generating_set",
+            )?
+            .ok_or_else(|| "Lattice.from_generating_set(rows) expects 1 argument".to_string())?;
             let rows = extract_int_matrix(arg, "Lattice.from_generating_set")?;
             let h = proofoven_lattice::hnf(&rows);
             if h.is_empty() {
@@ -447,12 +513,18 @@ pub fn call(
                 &["basis", "lattice", "target", "weight"],
                 "Lattice.kannan",
             )?;
-            let src_val = get_arg(pos_args, named_args, 0, "basis")
-                .or_else(|| get_arg(pos_args, named_args, 0, "lattice"))
-                .ok_or_else(|| {
-                    "Lattice.kannan(L_or_rows, target, weight?) expects basis/lattice and target"
-                        .to_string()
-                })?;
+            let src_val = get_unique_alias_arg(
+                pos_args,
+                named_args,
+                0,
+                "basis",
+                "lattice",
+                "Lattice.kannan",
+            )?
+            .ok_or_else(|| {
+                "Lattice.kannan(L_or_rows, target, weight?) expects basis/lattice and target"
+                    .to_string()
+            })?;
             let target_val = get_arg(pos_args, named_args, 1, "target")
                 .ok_or_else(|| "Lattice.kannan(L_or_rows, target, weight?) expects target".to_string())?;
             let weight = match get_arg(pos_args, named_args, 2, "weight") {

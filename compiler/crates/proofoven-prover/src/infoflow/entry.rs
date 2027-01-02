@@ -284,10 +284,15 @@ impl InfoFlowAnalyzer {
                         env.set_overwrite(&p.name, val);
                         self.mark_param_metadata(p, &scope, &mut env);
                     }
-                    let prev_proto = self.active_protocol.replace(name.clone());
+                    let qualified_proto = if scope.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{}.{name}", scope.join("."))
+                    };
+                    let prev_proto = self.active_protocol.replace(qualified_proto.clone());
                     let prev_consumed = std::mem::take(&mut self.stmt_consumed_masks);
                     let prev_term = self.call_term_pc.take();
-                    self.visit_proto_stmts(name, body, &mut env, PcState::PUBLIC);
+                    self.visit_proto_stmts(&qualified_proto, body, &mut env, PcState::PUBLIC);
                     self.call_term_pc = prev_term;
                     self.stmt_consumed_masks = prev_consumed;
                     self.active_protocol = prev_proto;
@@ -321,7 +326,12 @@ impl InfoFlowAnalyzer {
                         self.mark_param_metadata(p, &scope, &mut env);
                         self.secret_vars.insert(p.name.clone());
                     }
-                    let prev_proto = self.active_protocol.replace(name.clone());
+                    let qualified_zk = if scope.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{}.{name}", scope.join("."))
+                    };
+                    let prev_proto = self.active_protocol.replace(qualified_zk.clone());
                     let prev_consumed = std::mem::take(&mut self.stmt_consumed_masks);
                     let prev_term = self.call_term_pc.take();
                     for (k, v) in state {
@@ -339,7 +349,7 @@ impl InfoFlowAnalyzer {
                         }
                         env.set_overwrite(k, stored);
                     }
-                    self.visit_stmts(name, None, requires, &mut env, PcState::PUBLIC);
+                    self.visit_stmts(&qualified_zk, None, requires, &mut env, PcState::PUBLIC);
                     self.call_term_pc = prev_term;
                     self.stmt_consumed_masks = prev_consumed;
                     self.active_protocol = prev_proto;
@@ -388,10 +398,15 @@ impl InfoFlowAnalyzer {
                         env.set_overwrite(&p.name, val);
                         self.mark_param_metadata(p, &scope, &mut env);
                     }
-                    let prev_proto = self.active_protocol.replace(name.clone());
+                    let qualified_fn = if scope.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{}.{name}", scope.join("."))
+                    };
+                    let prev_proto = self.active_protocol.replace(qualified_fn.clone());
                     let prev_consumed = std::mem::take(&mut self.stmt_consumed_masks);
                     let prev_term = self.call_term_pc.take();
-                    self.visit_stmts(name, None, body, &mut env, PcState::PUBLIC);
+                    self.visit_stmts(&qualified_fn, None, body, &mut env, PcState::PUBLIC);
                     self.call_term_pc = prev_term;
                     self.stmt_consumed_masks = prev_consumed;
                     self.active_protocol = prev_proto;

@@ -595,3 +595,50 @@ fn test_lattice_display_and_vmval_size() {
     assert!(s.contains("q=17"), "display: {s}");
     assert!(s.contains("HNF"), "display: {s}");
 }
+
+#[test]
+fn test_rt_l1_reject_bool_and_conflicting_basis_args() {
+    eval_err_parity(
+        "matrix_bool_rejected",
+        "Lattice([[true, false], [false, true]])",
+        "Bool",
+    );
+    eval_err_parity(
+        "vec_bool_rejected",
+        "Lattice([[1, 0], [0, 1]]).cvp([true, false])",
+        "Bool",
+    );
+    eval_err_parity(
+        "pos_and_rows_conflict",
+        "Lattice([[1, 0], [0, 1]], rows = [[1, 0], [0, 1]])",
+        "both positionally and by name",
+    );
+    eval_err_parity(
+        "pos_and_basis_conflict",
+        "Lattice([[1, 0], [0, 1]], basis = [[1, 0], [0, 1]])",
+        "both positionally and by name",
+    );
+    eval_err_parity(
+        "rows_and_basis_conflict",
+        "Lattice(rows = [[1, 0], [0, 1]], basis = [[1, 0], [0, 1]])",
+        "cannot pass both 'rows' and 'basis'",
+    );
+    let dup_err = proofoven_syntax::parse("Lattice(rows = [[1, 0], [0, 1]], rows = [[2, 0], [0, 1]])")
+        .expect_err("duplicate named argument rows must fail parse");
+    assert!(
+        dup_err
+            .iter()
+            .any(|e| e.message.contains("duplicate named argument")),
+        "expected duplicate named argument parse error, got: {dup_err:?}"
+    );
+    eval_parity(
+        "named_rows_ok",
+        "Lattice(rows = [[1, 0], [0, 1]]).rank",
+        EvalOptions::default(),
+    );
+    eval_parity(
+        "named_basis_ok",
+        "Lattice(basis = [[1, 0], [0, 1]]).dim",
+        EvalOptions::default(),
+    );
+}

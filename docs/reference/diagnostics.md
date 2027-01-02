@@ -70,6 +70,12 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_TEST_CONFIG`** | Error (`RAW`) | `oven test` failed to configure test execution options (for example invalid seed or trial settings) | Check the `oven test` flags and kitchen manifest settings and rerun |
 | **`E_TEST_RUNTIME`** | Error (`RAW`) | `oven test` encountered a runtime execution error while running a test suite | Inspect the reported runtime error in the test body and fix the failing expression or resource limit |
 | **`E_TEST_FAILED`** | Error (`RAW`) | `oven test` recorded a failed assertion or property test outcome in SARIF output | Inspect the counterexample or assertion mismatch and fix the specification or test |
+| **`E_EXOTIC_EMPTY`** | Error (`✗ RAW`) | `oven exotic-scorecard` found zero `.oven` files in the target directory | Point `oven exotic-scorecard` at a directory containing exotic protocol `.oven` specifications |
+| **`E_EXOTIC_FAILED`** | Error (`🔥 BURNT`) | `oven exotic-scorecard` reported a protocol that failed its rubric score or status check | Inspect the protocol's rubric breakdown and resolve the missing proof, test, or security items |
+| **`E_IMPORT_CYCLE`** | Error (`✗ RAW`) | Recursive file import resolution detected a circular import dependency graph | Break the import cycle by extracting shared declarations into a separate module |
+| **`E_IMPORT_PARSE`** | Error (`✗ RAW`) | An imported `.oven` module failed to parse cleanly during file import validation | Fix the syntax error in the imported `.oven` file and rerun |
+| **`E_KERNEL_CELL_FAILED`** | Error (`✗ RAW`) | A code cell failed during `oven kernel` notebook execution | Inspect the reported cell index, line number, and error message, then fix the cell |
+| **`E_SWEEP_FAILED`** | Error (`✗ RAW`) | `oven sweep` encountered one or more failing randomized trials | Reproduce with the reported seed and inspect the failing trial expression or assertion |
 
 ---
 
@@ -96,6 +102,7 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_ADEQ_THREAT_PARTY_COUNT`** | Gate 7 | Concrete `t-of-n` corruption threshold in `threat` has `n == 0`, `t > n`, or `n` exceeding the protocol's declared/inherited party capacity (`◔ UNDERBAKED`) | Adjust `t-of-n` so `0 <= t <= n <= \|parties\|` (or declare all `n` parties in `parties:`) |
 | **`E_INFOFLOW_SECRET_LEAK`** | `Owl` Pre-Pass | Un-blinded, un-declassified `Secret`-labeled value flows to `send`, public `output`, or adversary view | Blind/encrypt the value first or explicitly justify intended leakage via `declassify(...)` |
 | **`E_THREAT_INVALID`** | `✗ RAW` | A `threat` clause contains an unrecognized, misspelled, or malformed corruption mode, adversary class, threshold, or idealized model token (e.g. `banana`, `malicous`, `PTT`, `ROMM(H)`) | Use valid structured threat tokens (e.g. `semi-honest (1-of-2, PPT)`, `malicious static (1-of-2, PPT) in ROM(H)`, `Mobile(threshold: 1)`, or `chosen-plaintext adversary (PPT)`) |
+| **`E_DIFF_SECURITY_REGRESSION`** | `⚠ BURNT (WEAK)` | `oven diff` detected a reduction in concrete classical or quantum bit-security margin between the baseline and updated specifications | Restore stronger parameters or tighter reductions so bit-security margins do not regress |
 
 ---
 
@@ -178,6 +185,8 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_PROVER_LEMMA_ENDPOINT_MISMATCH`** | Error (`🔥 BURNT`) | `by lemma <name>` step endpoints do not match the referenced lemma's proved claim endpoints | Invoke a lemma whose `claim:` endpoints match the hop's `from_game` and `to_game` |
 | **`E_AUDIT_MISSING_LEAN_PROOF`** | Error (`🔥 BURNT`) | `oven audit-axioms` detected a Rust rewrite rule with no corresponding Lean 4 soundness proof in the bijection table | Add the matching Lean 4 rewrite rule and soundness proof so Rust and Lean maintain a 1-to-1 bijection |
 | **`E_AUDIT_EXTRA_LEAN_PROOF`** | Error (`🔥 BURNT`) | `oven audit-axioms` detected a Lean 4 rewrite proof with no matching Rust rewrite rule in the bijection table | Register the corresponding Rust rewrite rule or remove the stale Lean 4 rule entry |
+| **`E_DIFF_ADMIT_ADDED`** | Error (`◐ PAR-BAKED`) | `oven diff` detected a new open `admit` or unchecked proof gap introduced in the updated specification | Replace the newly added `admit` hop with a verified proof step before merging |
+| **`E_DIFF_VERDICT_REGRESSION`** | Error | `oven diff` detected a worse overall bake verdict in the updated specification compared with the baseline | Inspect the newly introduced diagnostics or proof gaps and restore the baseline verdict |
 
 ---
 
@@ -318,6 +327,9 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`W_ASSUMPTION_ON_USER_DEFINED_PRIMITIVE`** | Warning | An assumption is stated about a user-defined primitive; its security estimate is generic and conditional, never catalogued, and cannot `MEET TARGET` unconditionally | Base the assumption on a catalogued stdlib primitive, or prove the user primitive secure by reduction |
 | **`W_SMALL_KEYSPACE`** | Warning | The type-derived keyspace `log2\|K\|` is below the security parameter `lambda` and exceeds the bounded generic brute-force budget (`\|K\| > 2^24` keys; wall-clock capped), so it is reported as a warning instead of an exhaustive-search witness | Use a key type with at least `lambda` bits of entropy (e.g. `Bits(128)` / `Byte[16]`) |
 | **`W_TEST_INCONCLUSIVE`** | Warning | `oven test` recorded an inconclusive property/statistical test outcome (exit code 2) | Increase trial count or inspect the inconclusive predicate so the test yields a decisive pass/fail result |
+| **`E_DIFF_LEGACY_PRIMITIVE`** | Error (`🔥 BURNT`) | `oven diff` detected a newly introduced legacy or broken cryptographic primitive in the updated specification | Replace the legacy/broken primitive with a recommended modern or standardized PQC alternative |
+| **`W_FMT_UNFORMATTED`** | Warning | `oven fmt` reported a file whose formatting differs from canonical ProofOven formatting | Run `oven fmt --write <file>` to apply canonical formatting |
+| **`W_KERNEL_NO_ZMQ`** | Warning | `oven kernel` installed a kernelspec using the line-delimited JSON-RPC bridge because the Jupyter ZMQ/HMAC wire protocol is not yet implemented | Connect via `oven kernel --stdio` or monitor future ZMQ transport support |
 
 ---
 
@@ -380,6 +392,9 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_CERT_V2_TREE_FORKING_INVALID`** | Error (`🔥 BURNT`) | A `TreeForkingV2` hop has empty or invalid branching `arities`, zero `query_count` or `challenge_bits`, or an `extract_bound` that fails exact forking-lemma bound checks | Provide positive branching arities, query count, challenge bit-length, and a valid extraction bound |
 | **`E_CERT_V2_LEAN_WITNESS_UNVERIFIED`** | Error (`🔥 BURNT`) | A `LeanWitnessV2` hop has `live_verified: false` (cannot be accepted offline by pure-Rust `proofoven-certcheck` without live Lean 4 auditing) | Verify the certificate with `--certify-lean` / `--certify-both` (or `oven verify-cert --lean` / `--both`) so Lean 4 audits the theorem and its axiom cone |
 | **`E_CERT_MISSING`** | Error (`UNDERBAKED`) | L3 certification produced zero certificates and failed closed as `Underbaked` | Ensure the L3 specification contains at least one certifiable theorem or lower the rigor level |
+| **`E_VERIFY_ARTIFACT`** | Error | `oven verify-artifact` emitted a detail line that did not carry a more specific diagnostic code | Inspect the reported artifact verification message and fix or re-bake the affected file |
+| **`E_VERIFY_ARTIFACT_FAILED`** | Error (`🔥 BURNT`) | `oven verify-artifact` failed verification for an artifact file or the overall receipt | Inspect the failing file verdict and badge tier, fix the underlying issue, and re-verify |
+| **`E_VERIFY_ARTIFACT_NO_CLAIMS`** | Error (`○ NO CLAIMS`) | `oven verify-artifact` rejected an artifact file that declared zero verifiable security claims | Add a verifiable `theorem`, `lemma`, `protocol`, `zk_tx`, or typed `scheme` claim to the file |
 
 ## Further Reading
 

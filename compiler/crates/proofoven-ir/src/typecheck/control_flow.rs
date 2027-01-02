@@ -487,19 +487,28 @@ fn check_no_bare_return(stmts: &[Spanned<Stmt>], diags: &mut Vec<DiagnosticEnvel
     }
 }
 
+fn pattern_is_irrefutable(pat: &Pattern, enums: &EnumTable) -> bool {
+    match pat {
+        Pattern::Wildcard => true,
+        Pattern::Ident(id) => !enums.all_variants.contains(id),
+        Pattern::Tuple(elems) => elems.iter().all(|e| pattern_is_irrefutable(e, enums)),
+        _ => false,
+    }
+}
+
 fn match_arms_exhaustive(arms: &[(Pattern, Vec<Spanned<Stmt>>)], enums: &EnumTable) -> bool {
     let mut saw_true = false;
     let mut saw_false = false;
     for (pat, _) in arms {
-        match pat {
-            Pattern::Wildcard => return true,
-            Pattern::Ident(id) if !enums.all_variants.contains(id) => return true,
-            Pattern::Literal(lit) => match lit.node {
+        if pattern_is_irrefutable(pat, enums) {
+            return true;
+        }
+        if let Pattern::Literal(lit) = pat {
+            match lit.node {
                 Expr::Bool(true) => saw_true = true,
                 Expr::Bool(false) => saw_false = true,
                 _ => {}
-            },
-            _ => {}
+            }
         }
     }
     if saw_true && saw_false {
@@ -517,7 +526,9 @@ fn match_arms_exhaustive(arms: &[(Pattern, Vec<Spanned<Stmt>>)], enums: &EnumTab
                         covered.insert(v.as_str());
                     }
                 }
-                Pattern::Constructor { name, .. } => {
+                Pattern::Constructor { name, args }
+                    if args.iter().all(|a| pattern_is_irrefutable(a, enums)) =>
+                {
                     if let Some((base, var)) = name.rsplit_once('.') {
                         if base == ename {
                             if let Some(v) = variants.iter().find(|v| v.as_str() == var) {

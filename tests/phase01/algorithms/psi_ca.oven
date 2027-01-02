@@ -51,11 +51,11 @@ module PSI_CA_Suite(secparam lambda = 128, delta = 4, m_max = 64):
          w = H(r, C_r)
          acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
          last_round = r
-         (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
+         (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc, "psi_ca/s")
          log("S.respond", r)
       S -> L: (r, d_r, pi_S)
 
-      L: verify ZKP.verify("psi_ca/s", (r, d_r), pi_S) else abort("bad_zkp_s")
+      L: verify enc.verify_partial_dec(d_r, pi_S, "psi_ca/s") else abort("bad_zkp_s")
          card = enc.combine_dlog_small(sk_l, d_r, m_max)
          log("L.card", r, card)
          output RoundCard(r, card)
@@ -99,8 +99,9 @@ module PSI_CA_Suite(secparam lambda = 128, delta = 4, m_max = 64):
   test "concrete SHA256 vs ideal RandomOracle stub":
     s_set = { 0x01, 0x02, 0x03 }
     l_upd = [ { 0x02, 0x99 }, { 0x01, 0x03 } ]
-    res_real = PSI_CA(ZKP = SigmaBullets.Default)(using H = SHA256)(S.InitSet = s_set, L.RoundUpdate = l_upd)
-    res_stub = PSI_CA(ZKP = SigmaBullets.Default)(using H = H_ideal)(S.InitSet = s_set, L.RoundUpdate = l_upd)
+    pk_val = (7 + 13) * G.g
+    res_real = PSI_CA(ZKP = SigmaBullets.Default)(using H = SHA256)(S.InitSet = s_set, L.RoundUpdate = l_upd, S.sk_s = 7, L.sk_l = 13, S.pk = pk_val, L.pk = pk_val)
+    res_stub = PSI_CA(ZKP = SigmaBullets.Default)(using H = H_ideal)(S.InitSet = s_set, L.RoundUpdate = l_upd, S.sk_s = 7, L.sk_l = 13, S.pk = pk_val, L.pk = pk_val)
     assert(res_real.L.output == res_stub.L.output, "concrete and stub outputs must agree")
     log(res_real.views.S, res_real.views.L)
 

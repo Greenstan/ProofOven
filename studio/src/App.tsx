@@ -98,42 +98,37 @@ const LIBRARY_FILES: LibraryEntry[] = [
     group: "Protocols",
     name: "psi_ca.oven",
     path: "benchmarks/psi/psi_ca.oven",
-    description: "Multi-Round Reactive PSI-CA (L3 Lean 4 certifiable)",
-    source: `// DDH-based Multi-Round Private Set Intersection Cardinality (PSI-CA)
-// Click any diagram node on the right to jump directly to its line!
-level L3
-import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
+    description: "ElGamal + SigmaBullets PSI-CA Sketch (L2)",
+    source: `// DDH-based Private Set Intersection Cardinality (PSI-CA)
+level L2
+import std.crypto.ElGamal
+import std.zk.SigmaBullets
 import std.hash.SHA256
 import std.assump.{DDH, DLOG}
 
-protocol PSI_CA(ZKP: SigmaBullets)
+protocol PSI_CA(m_val: Int)
   assuming DDH(G), DLOG(G)
   threat malicious static (1-of-2, PPT)
-  oracles H: ROM("psi_ca/w")
 :
   parties: [Client, Server]
-  state: last_round = 0, acc = enc.zero()
 
-  round r in 1..=delta:
-    Client: (C_r, wit) <-$ enc.encrypt_batch(pk, X_r)
-            pi_C       <-$ ZKP.prove("psi_ca/c", (r, C_r), wit)
-    Client -> Server: (r, C_r, pi_C)
+  round 1:
+    Client:
+      (pk, sk) = ElGamal.keygen()
+      ct = ElGamal.encrypt(pk, m_val)
+      pi_c = SigmaBullets.prove("psi_ca/c", sk)
+    Client -> Server: (pk, ct, pi_c)
 
-    Server: verify r == last_round + 1                    else abort("replay")
-            verify ZKP.verify("psi_ca/c", (r, C_r), pi_C) else abort("bad_zkp_c")
-            w = H(r, C_r)
-            acc = enc.hom_add(acc, enc.rerand_mul(pk, C_r, w))
-            (d_r, pi_S) <-$ enc.partial_dec_with_proof(sk_s, acc)
-    Server -> Client: (r, d_r, pi_S)
+  round 2:
+    Server:
+      verify SigmaBullets.verify("psi_ca/c", pi_c) else abort("bad_zkp_c")
+      w = SHA256(ct)
+      output w
 
-    Client: verify ZKP.verify("psi_ca/s", (r, d_r), pi_S) else abort("bad_zkp_s")
-            output RoundCard(r, enc.combine_dlog_small(sk_c, d_r, m_max))
-
-theorem psi_ca_client_privacy : Computational {
-  bound: Adv_DDH(P384) + (delta + q_H)^2 / 2^lambda;
-  hop Real -> Hyb1 by ddh_replace(P384) loss Adv_DDH(P384);
-  hop Hyb1 -> Ideal by ro_program(SHA384) loss (delta + q_H)^2 / 2^lambda;
-}
+test "psi_ca ElGamal sanity":
+  (pk, sk) = ElGamal.keygen()
+  ct = ElGamal.encrypt(pk, 7)
+  assert(ElGamal.decrypt(sk, ct) == 7)
 `,
   },
   {
@@ -175,38 +170,47 @@ protocol SchnorrID(G: PrimeOrderGroup(lambda))
     group: "Course Specs (Phase 4)",
     name: "tls_classic_vs_tls13.oven",
     path: "tests/phase04/tls_classic_vs_tls13.oven",
-    description: "TLS 1.3 Ephemeral ECDHE + Transcript-Bound CertVerify & AES-GCM",
+    description: "TLS 1.3 Ephemeral ECDHE + Transcript-Bound Finished & AES-GCM",
     source: `// TLS 1.3 Ephemeral ECDHE Handshake with Transcript Authentication & AES-GCM
 level L2
 import std.ec.P256
 import std.hash.SHA256
-import std.crypto.{AES_GCM, HMAC_SHA256}
+import std.crypto.AES_GCM
 
-protocol TLS13_Handshake
-  assuming DDH(P256), PRF(HMAC_SHA256)
+protocol TLS13_Handshake(msg: Bytes)
+  assuming DDH(P256)
   threat active_mitm
 :
   parties: [Client, Server]
 
-  phase Handshake:
-    Client: x <-$ Z_q
-            share_c = P256.G * x
-            nc <-$ rand_bytes(32)
-    Client -> Server: (ClientHello, nc, share_c)
+  round 1:
+    Client:
+      x <-$ P256.Scalar
+      share_c = P256.G * x
+      nc <-$ Bits(128)
+    Client -> Server: (nc, share_c)
 
-    Server: y <-$ Z_q
-            share_s = P256.G * y
-            ns <-$ rand_bytes(32)
-            th = SHA256(ClientHello, ServerHello, share_c, share_s)
-            cert_verify = Ed25519.sign(server_sk, th)
-            finished = HMAC_SHA256(hs_key, th)
-    Server -> Client: (ServerHello, ns, share_s, cert_verify, finished)
+  round 2:
+    Server:
+      y <-$ P256.Scalar
+      share_s = P256.G * y
+      ns <-$ Bits(128)
+      ss = share_c * y
+      th = SHA256(nc, ns, share_c, share_s)
+      hs_key = SHA256(ss, th)[0:16]
+      finished = HMAC_SHA256(hs_key, th)
+      iv <-$ Bits(96)
+      (ct, tag) = AES_GCM.encrypt(hs_key, iv, th, msg)
+    Server -> Client: (ns, share_s, finished, iv, ct, tag)
 
-  phase ApplicationData:
-    Client: verify Ed25519.verify(server_pk, th, cert_verify) else abort("bad_cert")
-            verify finished == HMAC_SHA256(hs_key, th)        else abort("mitm_detected")
-            ct = AES_GCM.encrypt(app_key, iv, th, "GET / HTTP/2")
-    Client -> Server: AES_GCM(ct, tag)
+  round 3:
+    Client:
+      ss_c = share_s * x
+      th_c = SHA256(nc, ns, share_c, share_s)
+      hs_key_c = SHA256(ss_c, th_c)[0:16]
+      verify finished == HMAC_SHA256(hs_key_c, th_c) else abort("mitm_detected")
+      pt = AES_GCM.decrypt(hs_key_c, iv, th_c, ct, tag)
+      output pt
 `,
   },
   {
@@ -217,7 +221,7 @@ protocol TLS13_Handshake
     description: "Needham-Schroeder-Lowe (NSL) Mutual Auth Protocol",
     source: `// Needham-Schroeder Public Key with Lowe's Responder Identity Fix (NSL)
 level L1
-import std.crypto.AES_GCM
+import std.hash.SHA256
 
 protocol NeedhamSchroederLowe
   assuming IND_CCA2
@@ -226,18 +230,23 @@ protocol NeedhamSchroederLowe
   parties: [Alice, Bob]
 
   round 1:
-    Alice: na <-$ rand_bytes(16)
-    Alice -> Bob: enc_pk(pk_B, (na, "Alice"))
+    Alice:
+      na <-$ Bits(128)
+    Alice -> Bob: (na, "Alice")
 
   round 2:
-    Bob: nb <-$ rand_bytes(16)
-    Bob -> Alice: enc_pk(pk_A, (na, nb, "Bob"))
+    Bob:
+      nb <-$ Bits(128)
+      peer_na = na
+    Bob -> Alice: (peer_na, nb, "Bob")
 
   round 3:
-    Alice: verify recv_id == "Bob" else abort("lowe_mitm_detected")
-    Alice -> Bob: enc_pk(pk_B, nb)
-    Bob: verify recv_nb == nb else abort("bad_nonce")
-         output session_key(na, nb)
+    Alice:
+      echo_nb = nb
+    Alice -> Bob: echo_nb
+    Bob:
+      verify echo_nb == nb else abort("bad_nonce")
+      output SHA256(peer_na, nb)
 `,
   },
   {
@@ -246,16 +255,16 @@ protocol NeedhamSchroederLowe
     name: "zk_withdraw.oven",
     path: "tests/phase03b/zk_underconstrained.oven",
     description: "Poseidon2 Private Withdraw zk_tx Circuit (Component Flow view)",
-    source: `// Properly Constrained Private Withdraw zk_tx Circuit (Component Flow Mode)
+    source: `// Constrained Private Withdraw zk_tx Circuit (Poseidon2)
 level L1
 import std.hash.Poseidon2
 
-zk_tx SafeWithdraw(root: Field, nullifier: Field, new_commit: Field, recipient: Field)
-  private: (sk: Field, amount: Field, balance: Field, path: MerklePath)
+zk_tx SafeWithdraw(commitment: Int, nullifier: Int, new_commit: Int, recipient: Int)
+  private: (sk: Int, amount: Int, balance: Int)
   require:
-    merkle_verify(root, commit(sk, balance), path)
+    commitment == Poseidon2(sk, balance)
     nullifier == Poseidon2(sk, amount)
-    new_commit == commit(balance - amount, recipient)
+    new_commit == Poseidon2(balance - amount, recipient)
     amount >= 0 and amount <= balance
 
 test "Poseidon2 nullifier is deterministic":
@@ -275,7 +284,7 @@ level L1
 import std.crypto.AES128
 
 fn encrypt_block(key: Bytes, pt: Bytes) -> Bytes:
-  return AES128.encrypt(key, pt)
+  return AES128.encrypt(key = key, pt = pt)
 
 key = hex"2b7e151628aed2a6abf7158809cf4f3c"
 pt  = hex"3243f6a8885a308d313198a2e0370734"
@@ -330,209 +339,20 @@ function buildBrowserMockResponse(
   action: OvenAction,
   payload: { filePath: string; source: string; level: RigorLevel; quantum: boolean }
 ): OvenResponse {
-  if (action === "bake") {
-    return {
-      action,
-      ok: true,
-      mode: "browser-mock",
-      elapsed_ms: payload.level === "L3" ? 2180 : 6,
-      verdict: "Baked",
-      level: payload.level,
-      target_bits: 128,
-      blake3_digest: "955449b9af684de511715b30e57835f1",
-      proof_pure_digest: "aa7f295c1154c9e3",
-      prover: {
-        theorems: [
-          {
-            theorem_name: "ro_collision_bound",
-            regime: "PerfectIT",
-            claimed_bound: "1/2 * (delta + q_H)^2 / 2^lambda",
-            summed_hop_bound: "0",
-            verdict: "Baked",
-            admit_count: 0,
-            hops: [
-              {
-                from_game: "Start",
-                to_game: "Goal",
-                strategy: "stat_tvd",
-                loss_expr: "0",
-                status: "Verified",
-                detail: "statistical TVD hop verified",
-              },
-            ],
-          },
-          {
-            theorem_name: "psi_ca_client_privacy",
-            regime: "Computational",
-            claimed_bound: "Adv_DDH(P384) + (delta + q_H)^2 / 2^lambda",
-            summed_hop_bound: "Adv_DDH(P384) + (delta + q_H)^2 / 2^lambda",
-            verdict: "Baked",
-            admit_count: 0,
-            hops: [
-              {
-                from_game: "Real",
-                to_game: "Hyb1",
-                strategy: "ddh_replace(P384)",
-                loss_expr: "Adv_DDH(P384)",
-                status: "Verified",
-                detail: "DDH assumption reduction discharged",
-              },
-              {
-                from_game: "Hyb1",
-                to_game: "Ideal",
-                strategy: "ro_program(SHA384)",
-                loss_expr: "(delta + q_H)^2 / 2^lambda",
-                status: "Verified",
-                detail: "Lazy random oracle programming hop verified",
-              },
-            ],
-          },
-        ],
-      },
-      complexity: [
-        {
-          bottleneck: "Birthday/(delta + q_H)^2 / 2^lambda",
-          components: [
-            {
-              assumption: "DDH(G)",
-              estimator: "PollardRho(P-384)",
-              direct_classical_bits: 192.0,
-              provable_classical_bits: 182.0,
-              direct_quantum_bits: 0.0,
-              provable_quantum_bits: 0.0,
-              tightness_loss_bits: 10.0,
-              meets_target: !payload.quantum,
-            },
-            {
-              assumption: "DLOG(G)",
-              estimator: "PollardRho(P-384)",
-              direct_classical_bits: 192.0,
-              provable_classical_bits: 191.0,
-              direct_quantum_bits: 0.0,
-              provable_quantum_bits: 0.0,
-              tightness_loss_bits: 1.0,
-              meets_target: !payload.quantum,
-            },
-            {
-              assumption: "(delta + q_H)^2 / 2^lambda",
-              estimator: "BirthdayBound",
-              direct_classical_bits: 176.0,
-              provable_classical_bits: 176.0,
-              direct_quantum_bits: 117.3,
-              provable_quantum_bits: 117.3,
-              tightness_loss_bits: 0.0,
-              meets_target: !payload.quantum,
-            },
-          ],
-        },
-      ],
-      lean_cert:
-        payload.level === "L3"
-          ? {
-              axiom_audit_clean: true,
-              axioms_used: ["propext"],
-              elapsed_ms: 2180,
-            }
-          : null,
-    };
-  }
-
-  if (action === "estimate") {
-    return {
-      action,
-      ok: true,
-      mode: "browser-mock",
-      elapsed_ms: 4,
-      verdict: payload.quantum ? "SubTargetQuantum" : "MeetsTarget",
-      target_bits: 128,
-      estimates: [
-        {
-          name: payload.filePath,
-          bottleneck: payload.quantum ? "Shor(P-384)" : "BirthdayBound",
-          components: [
-            {
-              assumption: "DDH(P-384)",
-              estimator: "PollardRho(P-384)",
-              direct_classical_bits: 192.0,
-              provable_classical_bits: 182.0,
-              direct_quantum_bits: 0.0,
-              provable_quantum_bits: 0.0,
-              tightness_loss_bits: 10.0,
-              meets_target: !payload.quantum,
-            },
-            {
-              assumption: "SHA-384 Collision",
-              estimator: "BirthdayBound",
-              direct_classical_bits: 192.0,
-              provable_classical_bits: 176.0,
-              direct_quantum_bits: 128.0,
-              provable_quantum_bits: 117.3,
-              tightness_loss_bits: 16.0,
-              meets_target: !payload.quantum,
-            },
-          ],
-        },
-      ],
-    };
-  }
-
-  if (action === "trace") {
-    return {
-      action,
-      ok: true,
-      mode: "browser-mock",
-      elapsed_ms: 9,
-      trace_events: 14,
-      primitive_trace_count: 11,
-      primitive_trace: [
-        { primitive: "AES128", round: 0, op: "AddRoundKey", state: "193de3bea0f4e22b9ac68d2ae9f84808" },
-        { primitive: "AES128", round: 1, op: "SubBytes -> ShiftRows -> MixColumns", state: "a49c7ff2689f352b6b5bea43026a5049" },
-        { primitive: "AES128", round: 10, op: "FinalRound", state: "3925841d02dc09fbdc118597196a0b32" },
-      ],
-    };
-  }
-
-  if (action === "cook_latex") {
-    return {
-      action,
-      ok: true,
-      mode: "browser-mock",
-      elapsed_ms: 5,
-      written: ["out/protocol.tex", "out/oven_refs.bib"],
-      latex_preview: `% Generated by ProofOven Studio (browser preview mock)
-\\begin{pcvstack}[boxed]
-  \\procedure{PSI\\_CA (Client, Server)}{
-    k_c \\sample \\mathbb{Z}_q ;\\; \\text{send } H(x_i)^{k_c} \\\\
-    k_s \\sample \\mathbb{Z}_q ;\\; \\text{return } \\pi(H(x_i)^{k_c k_s})
-  }
-\\end{pcvstack}`,
-    };
-  }
-
-  if (action === "doctor") {
-    return {
-      action,
-      ok: true,
-      mode: "browser-mock",
-      elapsed_ms: 3,
-      raw: {
-        ok: true,
-        runtime: { os: "browser-preview", cpu_threads: navigator.hardwareConcurrency || 4 },
-        solvers: { lean: "Lean 4.16.0 (connect via Tauri desktop app for live kernel)" },
-      },
-    };
-  }
-
+  // R3-CLI-07: never fabricate `Baked`, `Lean 4 Axioms Clean`, or bit-security receipts
+  // when running in browser preview without the real `oven` binary / Tauri 2 IPC.
   return {
-    action: "roast",
-    ok: true,
+    action,
+    ok: false,
     mode: "browser-mock",
-    elapsed_ms: 7,
+    elapsed_ms: 0,
+    verdict: "Unchecked (Browser Preview)",
+    level: payload.level,
+    lean_cert: null,
+    error: `Browser preview mode cannot run \`oven ${action}\` on ${payload.filePath}. Launch ProofOven Studio via the Tauri 2 desktop app for real verification and Lean 4 checking.`,
     prints: [
-      `[browser-mock] Roasted ${payload.filePath}`,
-      "PartyViews verified · 0 warnings · Run inside Tauri 2 desktop app for live `oven` execution.",
+      `[browser-preview] Real \`oven ${action}\` execution is unavailable outside Tauri 2.`,
     ],
-    trace_events: 6,
   };
 }
 
@@ -548,14 +368,7 @@ export default function App() {
   const [activeLine, setActiveLine] = useState<number>(1);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<OvenAction | null>(null);
-  const [lastResult, setLastResult] = useState<OvenResponse | null>(() =>
-    buildBrowserMockResponse("bake", {
-      filePath: LIBRARY_FILES[0].path,
-      source: LIBRARY_FILES[0].source,
-      level: "L3",
-      quantum: false,
-    })
-  );
+  const [lastResult, setLastResult] = useState<OvenResponse | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
@@ -947,10 +760,12 @@ export default function App() {
                     <span>Verification Receipt</span>
                     <span
                       className={`status-badge ${
-                        lastResult?.ok ? "ok" : "err"
+                        lastResult === null ? "" : lastResult.ok ? "ok" : "err"
                       }`}
                     >
-                      {lastResult?.verdict ?? (lastResult?.ok ? "OK" : "ERROR")}
+                      {lastResult === null
+                        ? "READY"
+                        : (lastResult.verdict ?? (lastResult.ok ? "OK" : "ERROR"))}
                     </span>
                   </div>
                   <div className="kv-grid">

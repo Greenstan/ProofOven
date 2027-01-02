@@ -160,9 +160,31 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     }
 
     // 6. W_MISSING_ZKP_VFY
+    let local_fake_verify_fns = super::zkp_collect::collect_non_verifying_local_fns(&ir.ast.items);
     for decl in &all_decls {
-        if let TopDecl::Protocol { name, body, .. } = &decl.node {
-            check_missing_zkp_verify(name, body, decl.span, &mut diags);
+        if let TopDecl::Protocol {
+            name, params, body, ..
+        } = &decl.node
+        {
+            let mut proto_fake_fns = local_fake_verify_fns.clone();
+            for p in params {
+                if matches!(
+                    p.ty.as_ref(),
+                    Some(TypeExpr::Named { path, .. }) if path.len() == 1 && path[0] == "Any"
+                ) {
+                    for m in ["verify", "zkp_vfy", "zkpVfy", "verify_partial_dec"] {
+                        proto_fake_fns.insert(format!("{}.{m}", p.name));
+                    }
+                }
+            }
+            check_missing_zkp_verify(
+                name,
+                params,
+                body,
+                decl.span,
+                &proto_fake_fns,
+                &mut diags,
+            );
         }
     }
 

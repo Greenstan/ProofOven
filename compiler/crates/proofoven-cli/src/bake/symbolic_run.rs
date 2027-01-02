@@ -17,7 +17,6 @@ use super::symbolic::{
     collect_protocol_entries_with_network,
     extract_single_protocol_ast,
     protocol_covered_by_theorem,
-    protocol_has_security_header,
 };
 
 pub(super) fn run_symbolic_engines_for_file(
@@ -76,10 +75,23 @@ pub(super) fn run_symbolic_engines_for_file(
             }
         }
         if !missing_notes.is_empty() {
-            let target_name = proto_entries
-                .first()
+            let first_entry = proto_entries.first();
+            let target_name = first_entry
                 .map(|e| e.name.clone())
                 .unwrap_or_else(|| "<file>".to_string());
+            let target_qname = first_entry
+                .map(|e| e.qualified_name.clone())
+                .unwrap_or_else(|| "<file>".to_string());
+            let target_has_hdr = first_entry.is_some_and(|e| {
+                e.has_security_header
+                    || ir.proto_items.iter().any(|p| {
+                        p.name == e.qualified_name
+                            && (p.threat.is_some()
+                                || p.realizes.is_some()
+                                || !p.assuming.is_empty()
+                                || !p.requires.is_empty())
+                    })
+            });
             return Some(SymbolicEnginePassOutput {
                 engine_requested: engine_label.to_string(),
                 shadow_enabled: shadow,
@@ -97,6 +109,8 @@ pub(super) fn run_symbolic_engines_for_file(
                     bug_bundle_dir: None,
                     experimental_badge: false,
                 }],
+                result_qualified_names: vec![target_qname],
+                result_has_security_header: vec![target_has_hdr],
                 native_reports: Vec::new(),
                 shadow_reports: Vec::new(),
                 shadow_notes: Vec::new(),
@@ -117,6 +131,8 @@ pub(super) fn run_symbolic_engines_for_file(
             engine_requested: engine_label.to_string(),
             shadow_enabled: false,
             results: Vec::new(),
+            result_qualified_names: Vec::new(),
+            result_has_security_header: Vec::new(),
             native_reports,
             shadow_reports: Vec::new(),
             shadow_notes: vec![
@@ -129,30 +145,30 @@ pub(super) fn run_symbolic_engines_for_file(
     }
 
     let mut results = Vec::new();
+    let mut result_qualified_names = Vec::new();
+    let mut result_has_security_header = Vec::new();
     let mut disagreement_or_replay_failed = false;
     let mut unavailable = false;
     let mut model_illformed = false;
 
     for entry in &proto_entries {
         let pname = &entry.name;
-        if !explicit && protocol_covered_by_theorem(ast, pname) {
+        if !explicit && protocol_covered_by_theorem(ast, &entry.qualified_name) {
             continue;
         }
-        if claim_gated_auto && !explicit {
-            let has_security_header = entry.has_security_header
-                || ir
-                    .proto_items
-                    .iter()
-                    .find(|p| p.name == *pname)
-                    .is_some_and(|p| {
-                        p.threat.is_some()
-                            || p.realizes.is_some()
-                            || !p.assuming.is_empty()
-                            || !p.requires.is_empty()
-                    });
-            if !has_security_header {
-                continue;
-            }
+        let has_security_header = entry.has_security_header
+            || ir
+                .proto_items
+                .iter()
+                .find(|p| p.name == entry.qualified_name)
+                .is_some_and(|p| {
+                    p.threat.is_some()
+                        || p.realizes.is_some()
+                        || !p.assuming.is_empty()
+                        || !p.requires.is_empty()
+                });
+        if claim_gated_auto && !explicit && !has_security_header {
+            continue;
         }
         let owned_single_ast = if proto_entries.len() == 1 && entry.is_top_level {
             None
@@ -182,6 +198,8 @@ pub(super) fn run_symbolic_engines_for_file(
                     _ => {}
                 }
                 results.push(res);
+                result_qualified_names.push(entry.qualified_name.clone());
+                result_has_security_header.push(has_security_header);
             }
             Err(err) => {
                 if explicit {
@@ -198,23 +216,23 @@ pub(super) fn run_symbolic_engines_for_file(
                         bug_bundle_dir: None,
                         experimental_badge: false,
                     });
-                } else {
-                    let has_security_header = entry.has_security_header
-                        || protocol_has_security_header(ir, pname);
-                    if has_security_header || !claim_gated_auto {
-                        results.push(CombinedVerificationResult {
-                            protocol_name: pname.clone(),
-                            verdict: EngineVerdictKind::Unknown,
-                            fragment: SymbolicFragment::Unsupported(err.to_string()),
-                            model_digest: String::new(),
-                            tamarin_report: None,
-                            proverif_report: None,
-                            replay_verifications: Vec::new(),
-                            notes: vec![format!("symbolic lowering failed: {err}")],
-                            bug_bundle_dir: None,
-                            experimental_badge: false,
-                        });
-                    }
+                    result_qualified_names.push(entry.qualified_name.clone());
+                    result_has_security_header.push(has_security_header);
+                } else if has_security_header || !claim_gated_auto {
+                    results.push(CombinedVerificationResult {
+                        protocol_name: pname.clone(),
+                        verdict: EngineVerdictKind::Unknown,
+                        fragment: SymbolicFragment::Unsupported(err.to_string()),
+                        model_digest: String::new(),
+                        tamarin_report: None,
+                        proverif_report: None,
+                        replay_verifications: Vec::new(),
+                        notes: vec![format!("symbolic lowering failed: {err}")],
+                        bug_bundle_dir: None,
+                        experimental_badge: false,
+                    });
+                    result_qualified_names.push(entry.qualified_name.clone());
+                    result_has_security_header.push(has_security_header);
                 }
             }
         }
@@ -231,8 +249,14 @@ pub(super) fn run_symbolic_engines_for_file(
         for sr in &shadow_reports {
             let ref_verdict = results
                 .iter()
-                .find(|r| r.protocol_name == sr.protocol_name)
-                .map(|r| &r.verdict);
+                .enumerate()
+                .find(|(i, r)| {
+                    r.protocol_name == sr.protocol_name
+                        || result_qualified_names
+                            .get(*i)
+                            .is_some_and(|q| q == &sr.protocol_name)
+                })
+                .map(|(_, r)| &r.verdict);
             shadow_notes.push(format!(
                 "SHADOW [EXPERIMENTAL] native-symbolic-msr on `{}`: {:?} (ref={:?})",
                 sr.protocol_name, sr.overall_verdict, ref_verdict
@@ -244,6 +268,8 @@ pub(super) fn run_symbolic_engines_for_file(
         engine_requested: engine_label.to_string(),
         shadow_enabled: shadow,
         results,
+        result_qualified_names,
+        result_has_security_header,
         native_reports: Vec::new(),
         shadow_reports,
         shadow_notes,

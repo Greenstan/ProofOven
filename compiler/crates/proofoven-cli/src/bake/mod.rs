@@ -69,3 +69,6 @@ pub(crate) use certify_types::Stage4CertOptions;
 pub(crate) use certify_types::apply_l3_cert_conditional_estimates;
 pub(crate) use certify_v1::certify_prover_report;
 pub(crate) use options::emit_verify_cert_sarif;
+pub(crate) use symbolic::{
+    infoflow_diag_protocol, qualify_sim_cert_protocol, sim_cert_covers_protocol,
+};

@@ -53,13 +53,7 @@ fn build_verify_eval_options(seed_raw: Option<&str>, file_path: &Path) -> Result
         o.seed = DEFAULT_VERIFY_ARTIFACT_SEED;
         o
     };
-    opts.base_dir = Some(
-        file_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| ".".to_string()),
-    );
+    crate::common::apply_discovered_io_sandbox(&mut opts, Some(file_path));
     Ok(opts)
 }
 
@@ -117,6 +111,8 @@ pub(super) struct ArtifactStage4Result {
     pub(super) cert_blake3: Option<String>,
     pub(super) emitted_cert_path: Option<String>,
     pub(super) v3_lean_verified_indices: BTreeSet<usize>,
+    pub(super) v3_certified_indices: BTreeSet<usize>,
+    pub(super) sim_certified_protocols: BTreeSet<String>,
     pub(super) v3_core_digests: Vec<Option<String>>,
     pub(super) diagnostics: Vec<DiagnosticEnvelope>,
     pub(super) verdict_impact: Option<OvenVerdict>,
@@ -157,16 +153,30 @@ pub(super) fn run_artifact_stage4(
     };
     let s4 = certify_prover_report(ir, prover_report, ir.level, stem, &s4_opts)?;
     let mut v3_core_digests: Vec<Option<String>> = vec![None; prover_report.theorems.len()];
+    let mut v3_certified_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut sim_certified_protocols: BTreeSet<String> = BTreeSet::new();
     for item in &s4.v3_outcomes {
         if item.outcome.rust_accepted
+            && item.outcome.certificate.is_some()
             && !s4.v3_failed_indices.contains(&item.theorem_index)
-            && let Some(slot) = v3_core_digests.get_mut(item.theorem_index)
         {
-            *slot = item
-                .outcome
-                .certificate
-                .as_ref()
-                .map(|c| c.core_blake3().to_string());
+            v3_certified_indices.insert(item.theorem_index);
+            if let Some(proofoven_lean_bridge::V3AnyCert::Simulation(c)) =
+                item.outcome.certificate.as_ref()
+            {
+                sim_certified_protocols.insert(crate::bake::qualify_sim_cert_protocol(
+                    ir,
+                    &item.theorem_name,
+                    &c.protocol_name,
+                ));
+            }
+            if let Some(slot) = v3_core_digests.get_mut(item.theorem_index) {
+                *slot = item
+                    .outcome
+                    .certificate
+                    .as_ref()
+                    .map(|c| c.core_blake3().to_string());
+            }
         }
     }
     let error_diags = s4
@@ -182,6 +192,8 @@ pub(super) fn run_artifact_stage4(
         cert_blake3: s4.cert_blake3,
         emitted_cert_path: s4.emitted_cert_path,
         v3_lean_verified_indices: s4.v3_lean_verified_indices,
+        v3_certified_indices,
+        sim_certified_protocols,
         v3_core_digests,
         diagnostics: error_diags,
         verdict_impact: s4.verdict_impact,

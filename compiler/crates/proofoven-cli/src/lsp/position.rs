@@ -2,15 +2,28 @@ use proofoven_syntax::Span;
 use serde_json::{json, Value};
 
 pub(super) fn offset_to_lsp_pos(source: &str, offset: usize) -> (usize, usize) {
-    let (line, col) = crate::render::offset_to_line_col(source, offset);
-    (line.saturating_sub(1), col.saturating_sub(1))
+    let clamped = offset.min(source.len());
+    let mut line = 0usize;
+    let mut utf16_col = 0usize;
+    for (byte_idx, ch) in source.char_indices() {
+        if byte_idx >= clamped {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            utf16_col = 0;
+        } else {
+            utf16_col += ch.len_utf16();
+        }
+    }
+    (line, utf16_col)
 }
 
 pub(super) fn lsp_pos_to_offset(source: &str, target_line: usize, target_char: usize) -> Option<usize> {
     let mut line = 0usize;
-    let mut col = 0usize;
+    let mut utf16_col = 0usize;
     for (byte_idx, ch) in source.char_indices() {
-        if line == target_line && col == target_char {
+        if line == target_line && utf16_col >= target_char {
             return Some(byte_idx);
         }
         if ch == '\n' {
@@ -18,13 +31,28 @@ pub(super) fn lsp_pos_to_offset(source: &str, target_line: usize, target_char: u
                 return Some(byte_idx);
             }
             line += 1;
-            col = 0;
+            utf16_col = 0;
         } else {
-            col += 1;
+            utf16_col += ch.len_utf16();
         }
     }
     if line == target_line {
         Some(source.len())
+    } else {
+        None
+    }
+}
+
+pub(super) fn utf16_col_to_byte_offset(line: &str, target_utf16: usize) -> Option<usize> {
+    let mut col = 0usize;
+    for (byte_idx, ch) in line.char_indices() {
+        if col >= target_utf16 {
+            return Some(byte_idx);
+        }
+        col += ch.len_utf16();
+    }
+    if target_utf16 <= col {
+        Some(line.len())
     } else {
         None
     }
@@ -58,17 +86,8 @@ pub(super) fn bounds_to_range_json(start: (usize, usize), end: (usize, usize)) -
 }
 
 pub(super) fn span_to_lsp_range(source: &str, span: Span) -> Value {
-    let (start_line, start_col) = if span.line > 0 {
-        (span.line.saturating_sub(1), span.col.saturating_sub(1))
-    } else {
-        let (l, c) = crate::render::offset_to_line_col(source, span.start);
-        (l.saturating_sub(1), c.saturating_sub(1))
-    };
-    let width = span.end.saturating_sub(span.start).max(1);
-    json!({
-        "start": { "line": start_line, "character": start_col },
-        "end":   { "line": start_line, "character": start_col + width },
-    })
+    let (start, end) = span_to_lsp_bounds(source, span);
+    bounds_to_range_json(start, end)
 }
 
 pub(super) fn is_ident_byte(b: u8) -> bool {
@@ -85,10 +104,18 @@ pub(super) fn qualified_ident_at_position(
     if bytes.is_empty() {
         return None;
     }
-    let mut idx = character.min(bytes.len().saturating_sub(1));
+    // R2-CMP-10: convert LSP UTF-16 character column to a UTF-8 byte index first.
+    let mut idx = utf16_col_to_byte_offset(target_line, character)
+        .unwrap_or_else(|| bytes.len().saturating_sub(1));
+    if idx >= bytes.len() {
+        idx = bytes.len().saturating_sub(1);
+    }
+    while idx > 0 && !target_line.is_char_boundary(idx) {
+        idx -= 1;
+    }
     if !is_ident_byte(bytes[idx]) {
-        if character > 0 && character <= bytes.len() && is_ident_byte(bytes[character - 1]) {
-            idx = character - 1;
+        if idx > 0 && is_ident_byte(bytes[idx - 1]) {
+            idx -= 1;
         } else {
             return None;
         }
@@ -101,14 +128,14 @@ pub(super) fn qualified_ident_at_position(
     while end < bytes.len() && is_ident_byte(bytes[end]) {
         end += 1;
     }
-    let ident = target_line[start..end].to_string();
+    let ident = target_line.get(start..end)?.to_string();
 
     let qualifier = if start >= 2 && bytes[start - 1] == b'.' && is_ident_byte(bytes[start - 2]) {
         let mut q_start = start - 2;
         while q_start > 0 && is_ident_byte(bytes[q_start - 1]) {
             q_start -= 1;
         }
-        Some(target_line[q_start..start - 1].to_string())
+        target_line.get(q_start..start - 1).map(str::to_string)
     } else {
         None
     };

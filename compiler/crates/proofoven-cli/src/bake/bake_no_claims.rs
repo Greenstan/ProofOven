@@ -4,6 +4,7 @@ use crate::sarif::build_sarif;
 use proofoven_cryptanalysis::{AnalysisReport, AttackWitness};
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict, Severity};
 use proofoven_pipeline::{
+    combine_verdict,
     dedup_diagnostics,
     fold_error_verdict,
     format_unclaimed_witness_warning,
@@ -109,15 +110,24 @@ pub(super) fn emit_bake_no_claims(ctx: BakeNoClaimsCtx<'_>) -> i32 {
     for w in unclaimed_witnesses {
         all_diags.push(format_unclaimed_witness_warning(w, &loaded.path));
     }
-    let all_diags = dedup_diagnostics(all_diags);
+    let mut all_diags = dedup_diagnostics(all_diags);
 
-    // S17-A-07, RT-W14-22 & R5-VRD-04: `W_ATTACK_INCONCLUSIVE`, untestable user schemes
+    // S17-A-07, RT-W14-22, R5-VRD-04 & RT-H2: `W_ATTACK_INCONCLUSIVE`, untestable user schemes
     // with untyped parameters, and any `Severity::Error` (including `E_INFOFLOW_SECRET_LEAK`)
-    // must NEVER exit 0 with `○ NO CLAIMS`.
+    // must NEVER exit 0 with `○ NO CLAIMS`. Under `--strict`, blocking security warnings
+    // escalate to `Severity::Error` + `Underbaked`.
     let strict_warn_blocked = opts.strict
         && all_diags
             .iter()
             .any(is_strict_blocking_security_warning);
+    if strict_warn_blocked {
+        for d in &mut all_diags {
+            if is_strict_blocking_security_warning(d) && d.severity != Severity::Error {
+                d.severity = Severity::Error;
+                d.verdict_impact = combine_verdict(d.verdict_impact, OvenVerdict::Underbaked);
+            }
+        }
+    }
     let base_verdict = if has_attack_inconclusive
         || has_infoflow_error
         || has_untestable_user_scheme

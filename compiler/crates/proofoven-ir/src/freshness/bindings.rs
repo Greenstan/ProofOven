@@ -3,11 +3,12 @@ use super::consts::eval_const_int;
 use super::prov::{paths_compatible, ExprProvenance};
 use super::sinks::resolve_primitive_callee;
 use super::types::{
-    mark_may_alias, merge_binding_list, Binding, ContainerKey, NonceEnv, SampleId, SliceRange,
+    intersect_ct_map, mark_may_alias, merge_binding_list, Binding, ContainerKey, CtMap, NonceEnv,
+    SliceRange,
 };
 use crate::lower::collect_pattern_idents;
 use proofoven_syntax::{BinOp, CallArg, Expr, Pattern, PlaceStep, UnaryOp};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(super) fn const_container_key(expr: &Expr, consts: &BTreeMap<String, i64>) -> ContainerKey {
     if let Some(i) = eval_const_int(expr, consts) {
@@ -343,11 +344,7 @@ impl<'a> FreshnessChecker<'a> {
         out
     }
 
-    pub(super) fn ct_bindings_of_expr(
-        &self,
-        expr: &Expr,
-        env: &NonceEnv,
-    ) -> Option<BTreeSet<SampleId>> {
+    pub(super) fn ct_bindings_of_expr(&self, expr: &Expr, env: &NonceEnv) -> Option<CtMap> {
         match expr {
             Expr::Ident(name) => env.ct_bindings.get(name).cloned(),
             Expr::Slice { base, .. } => self.ct_bindings_of_expr(&base.node, env),
@@ -370,7 +367,7 @@ impl<'a> FreshnessChecker<'a> {
             } => {
                 let a = self.ct_bindings_of_expr(&then_expr.node, env)?;
                 let b = self.ct_bindings_of_expr(&else_expr.node, env)?;
-                let inter: BTreeSet<SampleId> = a.intersection(&b).copied().collect();
+                let inter = intersect_ct_map(&a, &b);
                 (!inter.is_empty()).then_some(inter)
             }
             _ => None,

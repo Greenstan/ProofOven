@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use std::collections::BTreeMap;
-use std::io::{self, Stdout};
+use std::io::{self, IsTerminal, Stdout};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,7 @@ pub struct TraceTuiApp {
     pub views: Vec<(String, PartyView)>,
     pub selected_step: usize,
     pub selected_party: usize,
+    pub inspector_scroll: u16,
     pub focus: FocusPane,
     pub title: String,
 }
@@ -53,6 +54,7 @@ impl TraceTuiApp {
             views,
             selected_step: 0,
             selected_party: 0,
+            inspector_scroll: 0,
             focus: FocusPane::Timeline,
             title: title.into(),
         }
@@ -81,7 +83,16 @@ impl TraceTuiApp {
     pub fn next_party(&mut self) {
         if !self.views.is_empty() {
             self.selected_party = (self.selected_party + 1) % self.views.len();
+            self.inspector_scroll = 0;
         }
+    }
+
+    pub fn scroll_inspector_down(&mut self) {
+        self.inspector_scroll = self.inspector_scroll.saturating_add(1);
+    }
+
+    pub fn scroll_inspector_up(&mut self) {
+        self.inspector_scroll = self.inspector_scroll.saturating_sub(1);
     }
 
     pub fn toggle_focus(&mut self) {
@@ -197,6 +208,7 @@ impl TraceTuiApp {
         let inspector_lines = self.build_inspector_lines();
         let inspector = Paragraph::new(inspector_lines)
             .wrap(Wrap { trim: false })
+            .scroll((self.inspector_scroll, 0))
             .block(
                 Block::default()
                     .title(format!(
@@ -253,7 +265,62 @@ impl TraceTuiApp {
         lines.push(Line::from(tab_spans));
         lines.push(Line::from(""));
 
-        let (_name, pv) = &self.views[self.selected_party];
+        let (party_name, pv) = &self.views[self.selected_party];
+        // R4-UI-06: prevent leaking future-round Coins, RO Queries, Outputs, and Abort state
+        // before the selected step reaches events for this party.
+        let at_final_step = !has_events || self.selected_step + 1 >= self.events.len();
+        let past_events: Vec<&TraceEvent> = if has_events {
+            self.events.iter().take(self.selected_step + 1).collect()
+        } else {
+            Vec::new()
+        };
+        let party_has_event = |pred: &dyn Fn(&TraceEvent) -> bool| -> bool {
+            at_final_step
+                || past_events
+                    .iter()
+                    .any(|ev| ev.party.as_deref() == Some(party_name.as_str()) && pred(ev))
+        };
+        let coins_visible = party_has_event(&|ev| {
+            let k = ev.kind.to_ascii_lowercase();
+            k == "sample" || k == "coin" || k == "coins"
+        });
+        let ro_visible = party_has_event(&|ev| {
+            let k = ev.kind.to_ascii_lowercase();
+            k.contains("oracle") || k == "ro" || k.starts_with("ro_")
+        });
+        let outputs_visible = party_has_event(&|ev| {
+            ev.kind.eq_ignore_ascii_case("output")
+        });
+        let abort_visible = party_has_event(&|ev| {
+            ev.kind.eq_ignore_ascii_case("abort")
+        });
+        let max_sent_round = if at_final_step {
+            u64::MAX
+        } else {
+            past_events
+                .iter()
+                .filter(|ev| {
+                    ev.party.as_deref() == Some(party_name.as_str())
+                        && ev.kind.to_ascii_lowercase().contains("send")
+                })
+                .map(|ev| ev.round)
+                .max()
+                .unwrap_or(0)
+        };
+        let max_recv_round = if at_final_step {
+            u64::MAX
+        } else {
+            past_events
+                .iter()
+                .filter(|ev| {
+                    ev.party.as_deref() == Some(party_name.as_str())
+                        && (ev.kind.to_ascii_lowercase().contains("recv")
+                            || ev.kind.to_ascii_lowercase().contains("send"))
+                })
+                .map(|ev| ev.round)
+                .max()
+                .unwrap_or(0)
+        };
 
         lines.push(Line::from(Span::styled(
             "Inputs:",
@@ -271,8 +338,12 @@ impl TraceTuiApp {
             "Coins:",
             Style::default().add_modifier(Modifier::BOLD),
         )));
-        if pv.coins.is_empty() {
-            lines.push(Line::from("  (none)"));
+        if pv.coins.is_empty() || !coins_visible {
+            lines.push(Line::from(if !pv.coins.is_empty() && !coins_visible {
+                "  (sampled at a later step)"
+            } else {
+                "  (none)"
+            }));
         } else {
             for (k, v) in &pv.coins {
                 lines.push(Line::from(format!("  {k} <-$ {v}")));
@@ -286,7 +357,7 @@ impl TraceTuiApp {
         let sent_visible: Vec<_> = pv
             .sent
             .iter()
-            .filter(|(r, _, _)| !has_events || *r <= cur_round)
+            .filter(|(r, _, _)| !has_events || (*r <= cur_round && *r <= max_sent_round))
             .collect();
         if sent_visible.is_empty() {
             lines.push(Line::from("  (none yet)"));
@@ -303,7 +374,7 @@ impl TraceTuiApp {
         let recv_visible: Vec<_> = pv
             .received
             .iter()
-            .filter(|(r, _, _)| !has_events || *r <= cur_round)
+            .filter(|(r, _, _)| !has_events || (*r <= cur_round && *r <= max_recv_round))
             .collect();
         if recv_visible.is_empty() {
             lines.push(Line::from("  (none yet)"));
@@ -317,8 +388,12 @@ impl TraceTuiApp {
             "RO Queries:",
             Style::default().add_modifier(Modifier::BOLD),
         )));
-        if pv.ro_queries.is_empty() {
-            lines.push(Line::from("  (none)"));
+        if pv.ro_queries.is_empty() || !ro_visible {
+            lines.push(Line::from(if !pv.ro_queries.is_empty() && !ro_visible {
+                "  (queried at a later step)"
+            } else {
+                "  (none)"
+            }));
         } else {
             for (oracle, input, output) in &pv.ro_queries {
                 lines.push(Line::from(format!("  {oracle}({input}) = {output}")));
@@ -329,15 +404,21 @@ impl TraceTuiApp {
             "Outputs:",
             Style::default().add_modifier(Modifier::BOLD),
         )));
-        if pv.outputs.is_empty() {
-            lines.push(Line::from("  (none)"));
+        if pv.outputs.is_empty() || !outputs_visible {
+            lines.push(Line::from(if !pv.outputs.is_empty() && !outputs_visible {
+                "  (emitted at a later step)"
+            } else {
+                "  (none)"
+            }));
         } else {
             for out in &pv.outputs {
                 lines.push(Line::from(format!("  {out}")));
             }
         }
 
-        if let Some(ref reason) = pv.aborted {
+        if let Some(ref reason) = pv.aborted
+            && abort_visible
+        {
             lines.push(Line::from(Span::styled(
                 format!("ABORTED: {reason}"),
                 Style::default()
@@ -360,7 +441,14 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub fn run_trace_tui(app: &mut TraceTuiApp) -> io::Result<()> {
+/// Launch the interactive Ratatui Time-Travel Trace Debugger when connected to a real TTY.
+/// Returns `Ok(true)` if the interactive TUI ran and exited normally, or `Ok(false)` if
+/// stdin/stdout is not a TTY so the caller can fall back cleanly (`R4-UI-06`).
+pub fn run_trace_tui(app: &mut TraceTuiApp) -> io::Result<bool> {
+    if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
+        return Ok(false);
+    }
+
     enable_raw_mode()?;
     let _guard = TerminalGuard;
     let mut stdout = io::stdout();
@@ -379,9 +467,27 @@ pub fn run_trace_tui(app: &mut TraceTuiApp) -> io::Result<()> {
             match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => break,
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-                KeyCode::Down | KeyCode::Char('j') => app.step_forward(),
-                KeyCode::Up | KeyCode::Char('k') => app.step_back(),
-                KeyCode::Home | KeyCode::Char('g') => app.jump_start(),
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if app.focus == FocusPane::PartyInspector {
+                        app.scroll_inspector_down();
+                    } else {
+                        app.step_forward();
+                    }
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if app.focus == FocusPane::PartyInspector {
+                        app.scroll_inspector_up();
+                    } else {
+                        app.step_back();
+                    }
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    if app.focus == FocusPane::PartyInspector {
+                        app.inspector_scroll = 0;
+                    } else {
+                        app.jump_start();
+                    }
+                }
                 KeyCode::End | KeyCode::Char('G') => app.jump_end(),
                 KeyCode::Tab => app.next_party(),
                 KeyCode::Char('f') => app.toggle_focus(),
@@ -389,5 +495,5 @@ pub fn run_trace_tui(app: &mut TraceTuiApp) -> io::Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(true)
 }

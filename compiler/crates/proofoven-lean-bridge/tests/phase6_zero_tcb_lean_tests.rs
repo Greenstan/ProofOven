@@ -189,6 +189,9 @@ proof:
     ~> H_EtM_A   by reduce SUF_CMA(MAC) using Red_Mac | loss: Adv(SUF_CMA(MAC))
     ~> H_EtM_B   by canonicalize
     ~> Ideal_EtM by reduce IND_CPA(Enc) using Red_Enc | loss: Adv(IND_CPA(Enc))
+
+refine etm_ind_cca_l3_zero_tcb:
+  target: classical 127 bits
 "#,
         ),
         (

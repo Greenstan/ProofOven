@@ -301,7 +301,13 @@ fn cook_to_rust_certify_emits_lean4_obligations_verified_live_with_zero_sorry() 
     assert!(cert_text.contains("theorem witness_safe_rust"));
     assert!(cert_text.contains("theorem witness_digests_valid"));
     assert!(cert_text.contains("theorem witness_exports_preserved"));
-    assert!(cert_text.contains("theorem kernel_cert_strict_l3_valid"));
+    assert!(cert_text.contains("#print axioms witness_safe_rust"));
+    assert!(cert_text.contains("#print axioms witness_digests_valid"));
+    assert!(cert_text.contains("#print axioms witness_exports_preserved"));
+    assert!(
+        !cert_text.contains("kernel_cert_strict_l3_valid"),
+        "structural digest receipt must not emit tautological kernel_cert_strict_l3_valid"
+    );
     assert!(
         !cert_text.contains("sorry"),
         "certified codegen Lean artifact must contain 0 `sorry`"
@@ -836,11 +842,30 @@ fn attack_pillar_sym_all_pillar64c_engines_and_zk_ac4_and_audit_axioms_152() {
     assert_eq!(eng["impossible_diffs"][0]["impossible_found"], true);
     assert_eq!(eng["impossible_diffs"][0]["lrat_verified"], true);
     assert_eq!(eng["boomerangs"].as_array().unwrap().len(), 2);
-    assert_eq!(eng["boomerangs"][0]["verified"], true);
+    // DS:EXT-GW5-78: 1-round S-box BCT check verifies S-box table only, not a full multi-round quartet.
+    assert_eq!(eng["boomerangs"][0]["verified"], false);
+    assert!(
+        eng["boomerangs"][0]["summary"]
+            .as_str()
+            .unwrap_or("")
+            .contains("sbox_verified=true"),
+        "boomerang summary: {}",
+        eng["boomerangs"][0]["summary"]
+    );
     assert_eq!(eng["rotational_xors"].as_array().unwrap().len(), 2);
     assert_eq!(eng["rotational_xors"][0]["verified"], true);
     assert_eq!(eng["division_properties"].as_array().unwrap().len(), 2);
-    assert_eq!(eng["division_properties"][0]["lrat_verified"], true);
+    assert_eq!(eng["division_properties"][0]["verified"], true);
+    assert_eq!(eng["division_properties"][0]["concrete_xor_sum_zero"], true);
+    assert_eq!(eng["division_properties"][0]["lrat_verified"], false);
+    assert!(
+        eng["division_properties"][0]["summary"]
+            .as_str()
+            .unwrap_or("")
+            .contains("LRAT=uncertified"),
+        "division summary: {}",
+        eng["division_properties"][0]["summary"]
+    );
 
     // 2) Pillar 6.4b linear-first AC4 reporting via `--pillar zk`
     let dir = temp_dir("attack_zk_ac4");

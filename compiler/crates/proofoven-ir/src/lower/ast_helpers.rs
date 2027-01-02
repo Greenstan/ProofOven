@@ -85,18 +85,119 @@ pub(crate) fn callee_base_name_of_call(expr: &Expr) -> Option<&str> {
     }
 }
 
+pub(crate) fn expr_dotted_path(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Ident(s) => Some(s.clone()),
+        Expr::Field { base, field } => {
+            let mut prefix = expr_dotted_path(&base.node)?;
+            prefix.push('.');
+            prefix.push_str(field);
+            Some(prefix)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn is_local_fake_dotted(
+    dotted: &str,
+    local_fns: &std::collections::BTreeSet<String>,
+) -> bool {
+    if local_fns.contains(dotted) {
+        return true;
+    }
+    let suffix = format!(".{dotted}");
+    local_fns.iter().any(|f| f.ends_with(&suffix))
+}
+
+fn is_threshold_exp_base(
+    expr: &Expr,
+    threshold_receivers: &std::collections::BTreeSet<String>,
+) -> bool {
+    match expr {
+        Expr::Ident(name) => name == "ThresholdExp" || threshold_receivers.contains(name),
+        Expr::Field { .. } => expr_dotted_path(expr).is_some_and(|p| {
+            threshold_receivers.contains(&p)
+                || matches!(
+                    p.as_str(),
+                    "ThresholdExp" | "ElGamal.ThresholdExp" | "std.elgamal.ThresholdExp"
+                )
+                || p.ends_with(".ElGamal.ThresholdExp")
+        }),
+        Expr::Call { callee, .. } => expr_dotted_path(&callee.node).is_some_and(|p| {
+            matches!(
+                p.as_str(),
+                "ThresholdExp" | "ElGamal.ThresholdExp" | "std.elgamal.ThresholdExp"
+            ) || p.ends_with(".ElGamal.ThresholdExp")
+        }),
+        _ => false,
+    }
+}
+
 pub(crate) fn expr_contains_verify_call(expr: &Expr) -> bool {
+    let empty = std::collections::BTreeSet::new();
+    expr_contains_verify_call_excluding_local_fns(expr, &empty, &empty)
+}
+
+pub(crate) fn expr_contains_verify_call_excluding_local_fns(
+    expr: &Expr,
+    local_fns: &std::collections::BTreeSet<String>,
+    threshold_receivers: &std::collections::BTreeSet<String>,
+) -> bool {
     match expr {
         Expr::Call { callee, args, .. } => {
-            if matches!(callee_base_name(&callee.node), Some("verify")) {
+            let is_real_verify = match &callee.node {
+                Expr::Ident(name) => name == "verify" && !local_fns.contains(name),
+                Expr::Field { base, field } => {
+                    if let Some(dotted) = expr_dotted_path(&callee.node) {
+                        if is_local_fake_dotted(&dotted, local_fns) {
+                            false
+                        } else if field == "verify" {
+                            true
+                        } else if field == "verify_partial_dec" {
+                            is_threshold_exp_base(&base.node, threshold_receivers)
+                        } else {
+                            false
+                        }
+                    } else if field == "verify" {
+                        true
+                    } else if field == "verify_partial_dec" {
+                        is_threshold_exp_base(&base.node, threshold_receivers)
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if is_real_verify {
                 return true;
             }
-            expr_contains_verify_call(&callee.node)
-                || args.iter().any(|a| expr_contains_verify_call(&a.value.node))
+            expr_contains_verify_call_excluding_local_fns(
+                &callee.node,
+                local_fns,
+                threshold_receivers,
+            ) || args.iter().any(|a| {
+                expr_contains_verify_call_excluding_local_fns(
+                    &a.value.node,
+                    local_fns,
+                    threshold_receivers,
+                )
+            })
         }
-        Expr::Unary { expr, .. } => expr_contains_verify_call(&expr.node),
+        Expr::Unary { expr, .. } => expr_contains_verify_call_excluding_local_fns(
+            &expr.node,
+            local_fns,
+            threshold_receivers,
+        ),
         Expr::Binary { lhs, rhs, .. } => {
-            expr_contains_verify_call(&lhs.node) || expr_contains_verify_call(&rhs.node)
+            expr_contains_verify_call_excluding_local_fns(
+                &lhs.node,
+                local_fns,
+                threshold_receivers,
+            ) || expr_contains_verify_call_excluding_local_fns(
+                &rhs.node,
+                local_fns,
+                threshold_receivers,
+            )
         }
         _ => false,
     }

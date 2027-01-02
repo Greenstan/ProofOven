@@ -2,5 +2,7 @@ level L1
 
 @allow(legacy_primitive)
 test "md5_multi_arg":
-  assert(std.legacy.MD5(Utf8("foo"), Utf8("bar")) == hex"3858f62230ac3c915f300c664312c63f")
+  assert(std.legacy.MD5(Utf8("foobar")) == hex"3858f62230ac3c915f300c664312c63f")
+  assert(std.legacy.MD5(Utf8("foo"), Utf8("bar")) != hex"3858f62230ac3c915f300c664312c63f")
+  assert(len(std.legacy.MD5(Utf8("foo"), Utf8("bar"))) == 16)
   assert(len(std.legacy.MD5(hex"00")) == 16)

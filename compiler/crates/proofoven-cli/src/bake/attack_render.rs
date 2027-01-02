@@ -170,6 +170,34 @@ pub(super) fn emit_attack_output(ctx: AttackEmitCtx<'_>) -> i32 {
             plugin_report.as_ref(),
             sym_ref,
         );
+        let mut extra_findings: Vec<crate::tui_attack::AttackFindingItem> = Vec::new();
+        for diag in &outcome.diagnostics {
+            if diag.severity == Severity::Error || diag.verdict_impact.exit_code(false) >= 4 {
+                extra_findings.push(crate::tui_attack::AttackFindingItem {
+                    code: diag.code.clone(),
+                    severity: "HIGH".to_string(),
+                    pillar: pillar_norm.to_string(),
+                    strategy_id: "pipeline".to_string(),
+                    target: target_label.to_string(),
+                    message: diag.message.clone(),
+                    witness: None,
+                    trace_steps: Vec::new(),
+                    repair_hint: diag.repair_recipe.first().cloned(),
+                });
+            }
+        }
+        if !extra_findings.is_empty() {
+            app = app.with_extra_findings(extra_findings);
+        }
+        if let Some(ref ov) = outcome.horizon_override {
+            app = app.with_verdict_override(ov.clone());
+        } else if outcome.exit_code == 5 {
+            app = app.with_verdict_override("BURNT");
+        } else if outcome.exit_code == 4 {
+            app = app.with_verdict_override("BURNT-WEAK");
+        } else if outcome.exit_code == 2 {
+            app = app.with_verdict_override("INCONCLUSIVE");
+        }
         match run_attack_tui(&mut app) {
             Ok(true) => return exit_code,
             Ok(false) => {

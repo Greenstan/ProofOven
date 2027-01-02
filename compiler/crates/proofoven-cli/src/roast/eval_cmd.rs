@@ -1,18 +1,21 @@
 use super::types::is_hard_static_error;
 use crate::common::{
-    apply_discovered_io_sandbox, build_eval_options, dedup_diagnostics, emit_io_error,
+    apply_manifest_or_discovered_io_sandbox, build_eval_options, dedup_diagnostics, emit_io_error,
     parse_file_only,
 };
+use crate::kitchen::ResolvedConfig;
 use crate::render::{render_diagnostics, RenderConfig};
 use proofoven_eval::eval_expr;
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn cmd_eval(
     args: &[String],
     using: &[String],
     seed: Option<&str>,
     device: &str,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
     cfg: &RenderConfig,
 ) -> i32 {
     let (file_opt, expr_str) = match args {
@@ -75,7 +78,14 @@ pub fn cmd_eval(
                 .as_ref()
                 .map(|(d, _, _)| d.as_str())
                 .unwrap_or("<eval>");
-            if cfg.is_json() {
+            if cfg.is_sarif() {
+                cfg.print_json(&crate::sarif::build_sarif(
+                    "eval",
+                    display,
+                    &check_source,
+                    &static_errors,
+                ));
+            } else if cfg.is_json() {
                 cfg.print_json(&serde_json::json!({
                     "ok": false,
                     "verdict": OvenVerdict::Raw,
@@ -103,7 +113,7 @@ pub fn cmd_eval(
             return 1;
         }
     };
-    apply_discovered_io_sandbox(&mut opts, file_opt.as_deref());
+    apply_manifest_or_discovered_io_sandbox(&mut opts, file_opt.as_deref(), resolved, manifest_dir);
 
     let report = match eval_expr(loaded_ast.as_ref(), &expr, opts) {
         Ok(r) => r,
@@ -112,6 +122,15 @@ pub fn cmd_eval(
             return 1;
         }
     };
+
+    if cfg.is_sarif() {
+        let target = file_opt
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<eval>".to_string());
+        cfg.print_json(&crate::sarif::build_sarif("eval", &target, expr_str, &[]));
+        return 0;
+    }
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({

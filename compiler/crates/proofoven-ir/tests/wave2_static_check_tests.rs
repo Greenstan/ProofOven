@@ -626,3 +626,29 @@ fn chk07_bits_int_typechecking_rule() {
     assert!(!mismatch("level L1\nfn f() -> Bool:\n  return true < 1\n").is_empty());
     assert!(!mismatch("level L1\nfn f() -> Bool:\n  return 1 < \"a\"\n").is_empty());
 }
+
+#[test]
+fn multidimensional_array_display_and_indexing() {
+    let ty_src = "level L1\nfn f(rks: Byte[11][4][4]) -> Byte[4][4]:\n  return rks[0]\n";
+    let diags = check_src(ty_src);
+    assert!(
+        diags.iter().all(|d| d.code != "E_TYPE_MISMATCH"),
+        "rks[0] on Byte[11][4][4] must have type Byte[4][4], got: {diags:?}"
+    );
+    let ast = proofoven_syntax::parse(ty_src).expect("parse");
+    let proofoven_syntax::TopDecl::Fn { params, .. } = &ast.items[1].node else {
+        panic!("expected fn");
+    };
+    let canon = canonicalize_type(
+        params[0].ty.as_ref().expect("param ty"),
+        &TypeAliasTable::default(),
+    );
+    assert_eq!(canon.to_string(), "Byte[11][4][4]");
+
+    let bad_src = "level L1\nfn f(rks: Byte[11][4][4]) -> Byte[11][4]:\n  return rks[0]\n";
+    let bad_diags = check_src(bad_src);
+    assert!(
+        bad_diags.iter().any(|d| d.code == "E_TYPE_MISMATCH"),
+        "rks[0] must NOT match Byte[11][4], got: {bad_diags:?}"
+    );
+}

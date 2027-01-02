@@ -1,6 +1,14 @@
 use super::position::is_ident_byte;
 use serde_json::{json, Value};
 
+fn byte_to_utf16_col(line: &str, byte_offset: usize) -> usize {
+    let clamped = byte_offset.min(line.len());
+    line.char_indices()
+        .take_while(|&(i, _)| i < clamped)
+        .map(|(_, ch)| ch.len_utf16())
+        .sum()
+}
+
 pub(super) fn collect_inlay_hints(text: &str, start_line: usize, end_line: usize) -> Vec<Value> {
     const SYMBOLS: &[(&str, &str, &str)] = &[
         ("==>", "⇒", "implication (==>)"),
@@ -16,40 +24,67 @@ pub(super) fn collect_inlay_hints(text: &str, start_line: usize, end_line: usize
     ];
 
     let mut hints = Vec::new();
+    let mut in_block_comment = false;
+
     for (line_idx, line) in text.lines().enumerate() {
-        if line_idx < start_line || line_idx > end_line {
-            continue;
-        }
         let bytes = line.as_bytes();
         let mut i = 0usize;
         let mut in_str = false;
+        let emit_line = line_idx >= start_line && line_idx <= end_line;
+
         while i < bytes.len() {
-            let b = bytes[i];
-            if in_str {
-                if b == b'\\' && i + 1 < bytes.len() {
+            // R2-CMP-09: always step along UTF-8 char boundaries (never `i += 1` inside multibyte chars).
+            let Some(ch) = line[i..].chars().next() else {
+                break;
+            };
+            let ch_len = ch.len_utf8();
+
+            if in_block_comment {
+                if ch == '*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    in_block_comment = false;
                     i += 2;
-                    continue;
+                } else {
+                    i += ch_len;
                 }
-                if b == b'"' {
-                    in_str = false;
-                }
-                i += 1;
                 continue;
             }
-            if b == b'"' {
+            if in_str {
+                if ch == '\\' && i + 1 < bytes.len() {
+                    let next_len = line[i + 1..].chars().next().map(char::len_utf8).unwrap_or(1);
+                    i += 1 + next_len;
+                    continue;
+                }
+                if ch == '"' {
+                    in_str = false;
+                }
+                i += ch_len;
+                continue;
+            }
+            if ch == '"' {
                 in_str = true;
                 i += 1;
                 continue;
             }
-            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            if ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
                 break; // skip rest of line comment
+            }
+            if ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+
+            if !emit_line {
+                i += ch_len;
+                continue;
             }
 
             let rest = &line[i..];
             let mut matched = false;
             for (pat, label, tooltip) in SYMBOLS {
                 if rest.starts_with(pat) {
-                    let end_col = i + pat.len();
+                    let end_byte = i + pat.len();
+                    let end_col = byte_to_utf16_col(line, end_byte);
                     hints.push(json!({
                         "position": { "line": line_idx, "character": end_col },
                         "label": label,
@@ -58,7 +93,7 @@ pub(super) fn collect_inlay_hints(text: &str, start_line: usize, end_line: usize
                         "paddingLeft": false,
                         "paddingRight": true,
                     }));
-                    i = end_col;
+                    i = end_byte;
                     matched = true;
                     break;
                 }
@@ -71,9 +106,11 @@ pub(super) fn collect_inlay_hints(text: &str, start_line: usize, end_line: usize
             if !prev_is_ident {
                 for (word, label, tooltip) in WORDS {
                     if rest.starts_with(word) {
-                        let end_col = i + word.len();
-                        let next_is_ident = end_col < bytes.len() && is_ident_byte(bytes[end_col]);
+                        let end_byte = i + word.len();
+                        let next_is_ident =
+                            end_byte < bytes.len() && is_ident_byte(bytes[end_byte]);
                         if !next_is_ident {
+                            let end_col = byte_to_utf16_col(line, end_byte);
                             hints.push(json!({
                                 "position": { "line": line_idx, "character": end_col },
                                 "label": label,
@@ -82,7 +119,7 @@ pub(super) fn collect_inlay_hints(text: &str, start_line: usize, end_line: usize
                                 "paddingLeft": false,
                                 "paddingRight": true,
                             }));
-                            i = end_col;
+                            i = end_byte;
                             matched = true;
                             break;
                         }
@@ -90,7 +127,7 @@ pub(super) fn collect_inlay_hints(text: &str, start_line: usize, end_line: usize
                 }
             }
             if !matched {
-                i += 1;
+                i += ch_len;
             }
         }
     }
@@ -118,8 +155,10 @@ pub(super) fn collect_code_lenses(uri: &str, text: &str) -> Vec<Value> {
                 .count();
             if name_len > 0 {
                 let name = &rest_trimmed[..name_len];
-                let start_char = trimmed_start + name_offset_in_trimmed + leading_ws;
-                let end_char = start_char + name_len;
+                let start_byte = trimmed_start + name_offset_in_trimmed + leading_ws;
+                let end_byte = start_byte + name_len;
+                let start_char = byte_to_utf16_col(line, start_byte);
+                let end_char = byte_to_utf16_col(line, end_byte);
                 lenses.push(json!({
                     "range": {
                         "start": { "line": line_idx, "character": start_char },

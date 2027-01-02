@@ -9,6 +9,7 @@ use super::names_walk::check_names_in_expr;
 use super::prelude_builtins::PRELUDE_BUILTINS;
 
 const MAX_STATIC_BITS: i128 = 1_048_576;
+const MAX_STATIC_WORD_BITS: i128 = 65_536;
 
 fn is_small_prime_u128(n: u128) -> bool {
     if n < 2 {
@@ -348,19 +349,24 @@ fn check_width_expr_valid(
     scope: &BTreeSet<String>,
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
+    let max_width = if kind == "Word" {
+        MAX_STATIC_WORD_BITS
+    } else {
+        MAX_STATIC_BITS
+    };
     if let Some(val) = eval_const_i128(expr) {
-        if val <= 0 || val > MAX_STATIC_BITS {
+        if val <= 0 || val > max_width {
             diags.push(
                 DiagnosticEnvelope::error(
                     "E_TYPE_MISMATCH",
                     OvenVerdict::Raw,
                     span,
                     format!(
-                        "{owner_desc} uses invalid width `{kind}({val})` (expected 1..={MAX_STATIC_BITS})"
+                        "{owner_desc} uses invalid width `{kind}({val})` (expected 1..={max_width})"
                     ),
                 )
                 .with_cause(BurnCause::SyntaxOrTypeError)
-                .with_repair(format!("Use a width between 1 and {MAX_STATIC_BITS}.")),
+                .with_repair(format!("Use a width between 1 and {max_width}.")),
             );
         }
     } else {

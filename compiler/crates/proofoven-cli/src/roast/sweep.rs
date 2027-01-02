@@ -17,6 +17,10 @@ pub fn cmd_sweep(
     overrides: &EvalOverrides<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
+    if runs == 0 {
+        emit_io_error("sweep", "invalid --runs 0: must be >= 1", cfg);
+        return 1;
+    }
     let (display, source, ast) = match parse_file_only(file, cfg) {
         Ok(x) => x,
         Err(code) => return code,
@@ -27,7 +31,14 @@ pub fn cmd_sweep(
         .filter(is_hard_static_error)
         .collect();
     if !static_errors.is_empty() {
-        if cfg.is_json() {
+        if cfg.is_sarif() {
+            cfg.print_json(&crate::sarif::build_sarif(
+                "sweep",
+                &display,
+                &source,
+                &static_errors,
+            ));
+        } else if cfg.is_json() {
             cfg.print_json(&serde_json::json!({
                 "ok": false,
                 "verdict": OvenVerdict::Raw,
@@ -101,6 +112,24 @@ pub fn cmd_sweep(
             return 1;
         }
     };
+
+    if cfg.is_sarif() {
+        let diags = if report.failed > 0 {
+            vec![DiagnosticEnvelope::error(
+                "E_SWEEP_FAILED",
+                OvenVerdict::Raw,
+                proofoven_syntax::Span::default(),
+                format!(
+                    "sweep failed on {} of {} trial(s)",
+                    report.failed, report.runs
+                ),
+            )]
+        } else {
+            Vec::new()
+        };
+        cfg.print_json(&crate::sarif::build_sarif("sweep", &display, &source, &diags));
+        return if report.failed == 0 { 0 } else { 1 };
+    }
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({

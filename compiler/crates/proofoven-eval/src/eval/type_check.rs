@@ -420,13 +420,28 @@ pub(crate) fn coerce_and_check_type(
             }
             Ok(val)
         }
-        TypeExpr::Word(_) => {
+        TypeExpr::Word(width_expr) => {
+            if let Value::Bits { width, .. } = &val {
+                let wv = session
+                    .eval_expr_cf(width_expr)
+                    .map_err(|e| e.into_error_string())?;
+                let w_i = wv.as_i128()?;
+                if w_i <= 0 || w_i > 65_536 {
+                    return Err(format!("invalid Word width: {w_i}"));
+                }
+                let wu = w_i as usize;
+                if *width != wu {
+                    return Err(format!(
+                        "type error: expected Word({wu}), got Bits({width})"
+                    ));
+                }
+                return coerce_for_type_expr(val, Some(&resolved), session);
+            }
             if matches!(
                 val,
                 Value::Bool(_)
                     | Value::Str(_)
                     | Value::Bytes(_)
-                    | Value::Bits { .. }
                     | Value::Struct { .. }
                     | Value::Range { .. }
                     | Value::Map(_)

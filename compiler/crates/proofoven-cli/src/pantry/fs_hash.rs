@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use super::local_trust::read_regular_file_under;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -9,8 +10,25 @@ fn should_skip_dir(name: &str) -> bool {
     )
 }
 
-pub(super) fn collect_oven_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_oven_files_inner(
+    dir: &Path,
+    canon_root: &Path,
+    visited_dirs: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     if !dir.exists() {
+        return Ok(());
+    }
+    let canon_dir = fs::canonicalize(dir)
+        .map_err(|e| format!("failed to canonicalize directory `{}`: {e}", dir.display()))?;
+    if !canon_dir.starts_with(canon_root) {
+        return Err(format!(
+            "refusing to traverse directory `{}` escaping root `{}`",
+            dir.display(),
+            canon_root.display()
+        ));
+    }
+    if !visited_dirs.insert(canon_dir) {
         return Ok(());
     }
     let entries = fs::read_dir(dir)
@@ -22,19 +40,53 @@ pub(super) fn collect_oven_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(
     }
     paths.sort();
     for p in paths {
-        if p.is_dir() {
+        let meta = fs::symlink_metadata(&p)
+            .map_err(|e| format!("failed to stat `{}`: {e}", p.display()))?;
+        if meta.file_type().is_symlink() {
+            let Ok(target) = fs::canonicalize(&p) else {
+                continue;
+            };
+            if !target.starts_with(canon_root) {
+                return Err(format!(
+                    "refusing to follow symlink `{}` escaping root `{}`",
+                    p.display(),
+                    canon_root.display()
+                ));
+            }
+            if target.is_dir() {
+                let skip = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(should_skip_dir);
+                if !skip {
+                    collect_oven_files_inner(&target, canon_root, visited_dirs, out)?;
+                }
+            } else if target.extension().and_then(|s| s.to_str()) == Some("oven") {
+                out.push(p);
+            }
+        } else if meta.is_dir() {
             let skip = p
                 .file_name()
                 .and_then(|s| s.to_str())
                 .is_some_and(should_skip_dir);
             if !skip {
-                collect_oven_files(&p, out)?;
+                collect_oven_files_inner(&p, canon_root, visited_dirs, out)?;
             }
         } else if p.extension().and_then(|s| s.to_str()) == Some("oven") {
             out.push(p);
         }
     }
     Ok(())
+}
+
+pub(super) fn collect_oven_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let canon_root = fs::canonicalize(dir)
+        .map_err(|e| format!("failed to canonicalize root `{}`: {e}", dir.display()))?;
+    let mut visited = BTreeSet::new();
+    collect_oven_files_inner(dir, &canon_root, &mut visited, out)
 }
 
 pub(super) fn normalize_rel_path(path: &Path, base: &Path) -> String {
@@ -72,7 +124,7 @@ pub(super) fn hash_oven_directory(
     hasher.update(b"\n");
 
     for file_path in &oven_files {
-        let bytes = fs::read(file_path)
+        let bytes = read_regular_file_under(dir, file_path)
             .map_err(|e| format!("failed to read `{}`: {e}", file_path.display()))?;
         let rel = normalize_rel_path(file_path, dir);
         let f_hex = blake3::hash(&bytes).to_hex().to_string();

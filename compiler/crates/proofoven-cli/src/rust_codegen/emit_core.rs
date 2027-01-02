@@ -1,18 +1,18 @@
 use super::analysis_collect::eval_const_i64;
+use super::ident::{mangle_rust_fn_name, mangle_rust_ident};
 use super::types::{FnSig, PreparedFn, RustType};
 use proofoven_syntax::{Expr, ImportItem, Spanned, Stmt, TypeExpr};
-use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Codegen {
-    pub(super) fn_sigs: HashMap<String, FnSig>,
-    pub(super) consts: HashMap<String, RustType>,
-    pub(super) const_ints: HashMap<String, i64>,
-    pub(super) local_types: HashMap<String, HashMap<String, RustType>>,
+    pub(super) fn_sigs: BTreeMap<String, FnSig>,
+    pub(super) consts: BTreeMap<String, RustType>,
+    pub(super) const_ints: BTreeMap<String, i64>,
+    pub(super) local_types: BTreeMap<String, BTreeMap<String, RustType>>,
     pub(super) cur_fn_key: String,
-    pub(super) lut_fns: HashSet<String>,
-    pub(super) recursive_fns: HashSet<String>,
-    pub(super) scopes: Vec<HashMap<String, RustType>>,
+    pub(super) lut_fns: BTreeSet<String>,
+    pub(super) recursive_fns: BTreeSet<String>,
+    pub(super) scopes: Vec<BTreeMap<String, RustType>>,
     pub(super) has_hex_import: bool,
     pub(super) tmp_counter: usize,
 }
@@ -20,13 +20,13 @@ pub(super) struct Codegen {
 impl Codegen {
     pub(super) fn new() -> Self {
         Self {
-            fn_sigs: HashMap::new(),
-            consts: HashMap::new(),
-            const_ints: HashMap::new(),
-            local_types: HashMap::new(),
+            fn_sigs: BTreeMap::new(),
+            consts: BTreeMap::new(),
+            const_ints: BTreeMap::new(),
+            local_types: BTreeMap::new(),
             cur_fn_key: "__main__".to_string(),
-            lut_fns: HashSet::new(),
-            recursive_fns: HashSet::new(),
+            lut_fns: BTreeSet::new(),
+            recursive_fns: BTreeSet::new(),
             scopes: Vec::new(),
             has_hex_import: false,
             tmp_counter: 0,
@@ -40,7 +40,7 @@ impl Codegen {
     }
 
     pub(super) fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(BTreeMap::new());
     }
 
     pub(super) fn pop_scope(&mut self) {
@@ -232,13 +232,14 @@ impl Codegen {
     }
 
     pub(super) fn emit_const(&mut self, name: &str, ty_ann: Option<&TypeExpr>, value: &Spanned<Expr>) -> Result<String, String> {
+        let rust_name = mangle_rust_ident(name);
         if let Expr::HexBytes(bytes) = &value.node {
             if ty_ann.is_none() {
                 let parts: Vec<String> = bytes.iter().map(|b| format!("{b}u8")).collect();
                 let arr_ty = RustType::Array(Box::new(RustType::U8), bytes.len());
                 self.consts.insert(name.to_string(), arr_ty.clone());
                 return Ok(format!(
-                    "const {name}: {} = [{}];\n",
+                    "const {rust_name}: {} = [{}];\n",
                     arr_ty.to_rust_str(),
                     parts.join(", ")
                 ));
@@ -259,7 +260,7 @@ impl Codegen {
                 let arr_ty = RustType::Array(elem.clone(), items.len());
                 self.consts.insert(name.to_string(), arr_ty.clone());
                 return Ok(format!(
-                    "const {name}: {} = [{}];\n",
+                    "const {rust_name}: {} = [{}];\n",
                     arr_ty.to_rust_str(),
                     parts.join(", ")
                 ));
@@ -278,13 +279,14 @@ impl Codegen {
         }
         self.consts.insert(name.to_string(), final_ty.clone());
         Ok(format!(
-            "const {name}: {} = {final_code};\n",
+            "const {rust_name}: {} = {final_code};\n",
             final_ty.to_rust_str()
         ))
     }
 
     pub(super) fn emit_fn(&mut self, func: &PreparedFn) -> Result<String, String> {
         let name = &func.name;
+        let rust_fn_name = mangle_rust_fn_name(name);
         let sig = self
             .fn_sigs
             .get(name)
@@ -298,11 +300,12 @@ impl Codegen {
         let mut param_strs = Vec::with_capacity(func.params.len());
         self.push_scope();
         for (p, ty) in func.params.iter().zip(sig.params.iter()) {
+            let rust_param = mangle_rust_ident(&p.name);
             self.define_var(&p.name, ty.clone());
             if matches!(ty, RustType::Slice(_) | RustType::RefArray(_, _)) {
-                param_strs.push(format!("{}: {}", p.name, ty.to_rust_str()));
+                param_strs.push(format!("{rust_param}: {}", ty.to_rust_str()));
             } else {
-                param_strs.push(format!("mut {}: {}", p.name, ty.to_rust_str()));
+                param_strs.push(format!("mut {rust_param}: {}", ty.to_rust_str()));
             }
         }
 
@@ -314,7 +317,7 @@ impl Codegen {
                 if let Stmt::Expr(expr) = &stmt.node {
                     let (ec, et) = self.emit_expr(&expr.node, Some(&sig.ret))?;
                     let coerced = self.coerce(ec, &et, &sig.ret)?;
-                    writeln!(&mut body_out, "    {coerced}").unwrap();
+                    body_out.push_str(&format!("    {coerced}\n"));
                     continue;
                 }
             }
@@ -327,21 +330,19 @@ impl Codegen {
 
         let mut out = String::new();
         if is_lut {
-            let p_name = &func.params[0].name;
+            let p_name = mangle_rust_ident(&func.params[0].name);
             let p_ty = &sig.params[0];
             let r_ty = &sig.ret;
             let zero = r_ty
                 .zero_literal()
                 .ok_or_else(|| format!("LUT return type `{}` has no zero literal", r_ty.to_rust_str()))?;
-            let impl_name = format!("__po_lut_impl_{name}");
+            let impl_name = format!("__po_lut_impl_{rust_fn_name}");
 
-            writeln!(
-                &mut out,
-                "fn {impl_name}({}) -> {} {{",
+            out.push_str(&format!(
+                "fn {impl_name}({}) -> {} {{\n",
                 param_strs.join(", "),
                 r_ty.to_rust_str()
-            )
-            .unwrap();
+            ));
             out.push_str(&body_out);
             out.push_str("}\n\n");
 
@@ -355,46 +356,38 @@ impl Codegen {
                     ));
                 }
             };
-            writeln!(&mut out, "#[inline(always)]").unwrap();
-            writeln!(
-                &mut out,
-                "fn {name}({p_name}: {}) -> {} {{",
+            out.push_str("#[inline(always)]\n");
+            out.push_str(&format!(
+                "fn {rust_fn_name}({p_name}: {}) -> {} {{\n",
                 p_ty.to_rust_str(),
                 r_ty.to_rust_str()
-            )
-            .unwrap();
-            writeln!(
-                &mut out,
-                "    static __PO_LUT: std::sync::OnceLock<[{}; 256]> = std::sync::OnceLock::new();",
+            ));
+            out.push_str(&format!(
+                "    static __PO_LUT: std::sync::OnceLock<[{}; 256]> = std::sync::OnceLock::new();\n",
                 r_ty.to_rust_str()
-            )
-            .unwrap();
-            writeln!(&mut out, "    let __po_tbl = __PO_LUT.get_or_init(|| {{").unwrap();
-            writeln!(&mut out, "        let mut __po_arr = [{zero}; 256];").unwrap();
-            writeln!(&mut out, "        let mut __po_i: usize = 0;").unwrap();
-            writeln!(&mut out, "        while __po_i < 256 {{").unwrap();
-            writeln!(
-                &mut out,
-                "            __po_arr[__po_i] = {impl_name}({arg_cast});"
-            )
-            .unwrap();
-            writeln!(&mut out, "            __po_i += 1;").unwrap();
-            writeln!(&mut out, "        }}").unwrap();
-            writeln!(&mut out, "        __po_arr").unwrap();
-            writeln!(&mut out, "    }});").unwrap();
-            writeln!(&mut out, "    __po_tbl[{idx_expr}]").unwrap();
-            writeln!(&mut out, "}}\n").unwrap();
+            ));
+            out.push_str("    let __po_tbl = __PO_LUT.get_or_init(|| {\n");
+            out.push_str(&format!("        let mut __po_arr = [{zero}; 256];\n"));
+            out.push_str("        let mut __po_i: usize = 0;\n");
+            out.push_str("        while __po_i < 256 {\n");
+            out.push_str(&format!(
+                "            __po_arr[__po_i] = {impl_name}({arg_cast});\n"
+            ));
+            out.push_str("            __po_i += 1;\n");
+            out.push_str("        }\n");
+            out.push_str("        __po_arr\n");
+            out.push_str("    });\n");
+            out.push_str(&format!("    __po_tbl[{idx_expr}]\n"));
+            out.push_str("}\n\n");
         } else {
             if !is_recursive {
-                writeln!(&mut out, "#[inline(always)]").unwrap();
+                out.push_str("#[inline(always)]\n");
             }
-            writeln!(
-                &mut out,
-                "fn {name}({}) -> {} {{",
+            out.push_str(&format!(
+                "fn {rust_fn_name}({}) -> {} {{\n",
                 param_strs.join(", "),
                 sig.ret.to_rust_str()
-            )
-            .unwrap();
+            ));
             out.push_str(&body_out);
             out.push_str("}\n\n");
         }

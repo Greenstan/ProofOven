@@ -334,15 +334,11 @@ pub(super) fn extract_concrete_targets_for_file(
     seed_raw: Option<&str>,
 ) -> Vec<ConcreteTarget> {
     let seed = crate::common::parse_seed(seed_raw).unwrap_or_else(|_| EvalOptions::default().seed);
-    let base_dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.display().to_string());
-    let opts = EvalOptions {
+    let mut opts = EvalOptions {
         seed,
-        base_dir,
         ..EvalOptions::default()
     };
+    crate::common::apply_discovered_io_sandbox(&mut opts, Some(path));
     let mut targets = extract_targets_from_oven(ast, opts, None, &BTreeMap::new())
         .map(|ex| ex.targets)
         .unwrap_or_default();

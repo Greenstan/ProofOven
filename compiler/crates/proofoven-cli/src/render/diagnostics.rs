@@ -71,8 +71,19 @@ pub fn render_source_snippet(
 
     let line_chars = target_line.chars().count();
     let caret_start = col_no.saturating_sub(1).min(line_chars);
-    let raw_len = if span.end > span.start {
-        span.end - span.start
+    let raw_len = if span.end > span.start && span.start <= source.len() {
+        let s = span.start.min(source.len());
+        let e = span.end.min(source.len());
+        if source.is_char_boundary(s) && source.is_char_boundary(e) && s <= e {
+            let slice = &source[s..e];
+            slice
+                .lines()
+                .next()
+                .map(|l| l.chars().count())
+                .unwrap_or(1)
+        } else {
+            1
+        }
     } else {
         1
     };

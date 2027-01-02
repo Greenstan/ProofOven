@@ -1,10 +1,10 @@
 use super::checker::FreshnessChecker;
 use super::prov::ExprProvenance;
 use super::sinks::{is_xor_bytes_call, resolve_primitive_callee, select_nonce_arg_expr};
-use super::types::{ContainerKey, NonceEnv, SampleId};
-use crate::flow::ParamPolicy;
+use super::types::{ContainerKey, CtOrigin, MaskOp, NonceEnv, SampleId};
+use crate::flow::{HofMaskCall, ParamPolicy};
 use crate::primitives::CapTag;
-use proofoven_syntax::{CallArg, Expr, Span};
+use proofoven_syntax::{CallArg, Expr, LambdaBody, Span};
 use std::collections::BTreeSet;
 
 impl<'a> FreshnessChecker<'a> {
@@ -131,6 +131,9 @@ impl<'a> FreshnessChecker<'a> {
                     lhs_names,
                     span,
                     "xor_bytes",
+                    MaskOp::Xor,
+                    true,
+                    Some(CtOrigin::Xor),
                     loop_depth,
                     env,
                     scope,
@@ -144,6 +147,9 @@ impl<'a> FreshnessChecker<'a> {
                     lhs_names,
                     span,
                     "xor_bytes",
+                    MaskOp::Xor,
+                    true,
+                    Some(CtOrigin::Xor),
                     loop_depth,
                     env,
                     scope,
@@ -162,10 +168,23 @@ impl<'a> FreshnessChecker<'a> {
                 sum.param_flows.clone(),
                 sum.return_param_aliases.clone(),
                 sum.return_tuple_aliases.clone(),
+                sum.hof_mask_calls.clone(),
+                sum.exempt_domain_pads.clone(),
+                sum.return_hof_sources.clone(),
             )
         });
-        if let Some((callee_name, false, data_param, params, param_flows, ret_aliases, ret_tuple)) =
-            flow_match.as_ref()
+        if let Some((
+            callee_name,
+            false,
+            data_param,
+            params,
+            param_flows,
+            ret_aliases,
+            ret_tuple,
+            hof_calls,
+            exempt_domain_pads,
+            return_hof_sources,
+        )) = flow_match.as_ref()
         {
             return self.check_flow_callee_call(
                 callee_name,
@@ -177,6 +196,9 @@ impl<'a> FreshnessChecker<'a> {
                 param_flows,
                 ret_aliases,
                 ret_tuple,
+                hof_calls,
+                exempt_domain_pads,
+                return_hof_sources,
                 span,
                 lhs_names,
                 loop_depth,
@@ -210,7 +232,17 @@ impl<'a> FreshnessChecker<'a> {
                         let sink = format!("{} -> StreamOtp", info.name);
                         for binding in kp.bindings.clone() {
                             self.consume_otp_mask_binding(
-                                binding, other_expr, None, lhs_names, span, &sink, loop_depth, env,
+                                binding,
+                                other_expr,
+                                None,
+                                lhs_names,
+                                span,
+                                &sink,
+                                MaskOp::Xor,
+                                true,
+                                Some(CtOrigin::Xor),
+                                loop_depth,
+                                env,
                                 scope,
                             );
                         }
@@ -222,8 +254,18 @@ impl<'a> FreshnessChecker<'a> {
         }
 
         // Non-catalog self-hosted stdlib helper summary.
-        if let Some((callee_name, _, data_param, params, param_flows, ret_aliases, ret_tuple)) =
-            flow_match
+        if let Some((
+            callee_name,
+            _,
+            data_param,
+            params,
+            param_flows,
+            ret_aliases,
+            ret_tuple,
+            hof_calls,
+            exempt_domain_pads,
+            return_hof_sources,
+        )) = flow_match
         {
             return self.check_flow_callee_call(
                 &callee_name,
@@ -235,6 +277,9 @@ impl<'a> FreshnessChecker<'a> {
                 &param_flows,
                 &ret_aliases,
                 &ret_tuple,
+                &hof_calls,
+                &exempt_domain_pads,
+                &return_hof_sources,
                 span,
                 lhs_names,
                 loop_depth,
@@ -268,6 +313,46 @@ impl<'a> FreshnessChecker<'a> {
         }
     }
 
+    fn fn_arg_aliases_param(
+        &self,
+        fn_expr: &Expr,
+        arg_index: usize,
+        env: &NonceEnv,
+        scope: &[String],
+    ) -> Option<String> {
+        if let Some((fn_name, fn_sum)) = self.flow.resolve_callee(fn_expr, scope) {
+            return fn_sum
+                .return_param_aliases
+                .contains(&arg_index)
+                .then(|| fn_name.to_string());
+        }
+        if let Expr::Lambda {
+            params,
+            body: LambdaBody::Expr(body),
+        } = fn_expr
+        {
+            if params
+                .get(arg_index)
+                .is_some_and(|p| matches!(&body.node, Expr::Ident(id) if id == &p.name))
+            {
+                return Some("<lambda>".to_string());
+            }
+        }
+        if let Expr::Ident(lname) = fn_expr {
+            if let Some(closures) = env.lambdas.get(lname) {
+                if closures.iter().any(|c| {
+                    matches!(&c.body, LambdaBody::Expr(body) if c
+                        .params
+                        .get(arg_index)
+                        .is_some_and(|p| matches!(&body.node, Expr::Ident(id) if id == &p.name)))
+                }) {
+                    return Some(lname.clone());
+                }
+            }
+        }
+        None
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_flow_callee_call(
         &mut self,
@@ -280,6 +365,9 @@ impl<'a> FreshnessChecker<'a> {
         param_flows: &[crate::flow::ParamFlow],
         return_param_aliases: &[usize],
         return_tuple_aliases: &[Vec<usize>],
+        hof_mask_calls: &[HofMaskCall],
+        exempt_domain_pads: &[(usize, String, String)],
+        return_hof_sources: &BTreeSet<(usize, usize, usize)>,
         span: Span,
         lhs_names: &[String],
         loop_depth: usize,
@@ -340,6 +428,11 @@ impl<'a> FreshnessChecker<'a> {
                         .and_then(arg_for_param)
                         .or_else(|| mapping.iter().find_map(|(ai, pi)| (*pi != *pidx).then_some(*ai)));
                     let other_expr = data_idx.and_then(|i| args.get(i)).map(|a| &a.value.node);
+                    let (mask_op, allow_dec, origin) = if sink.to_ascii_lowercase().contains("xor") {
+                        (MaskOp::Xor, true, Some(CtOrigin::Xor))
+                    } else {
+                        (MaskOp::Unknown, false, None)
+                    };
                     if !ap.bindings.is_empty() {
                         for binding in ap.bindings.clone() {
                             if cross_policy_shared.contains(&(*pidx, binding.sample)) {
@@ -354,6 +447,9 @@ impl<'a> FreshnessChecker<'a> {
                                     lhs_names,
                                     span,
                                     &sink,
+                                    mask_op,
+                                    allow_dec,
+                                    origin,
                                     loop_depth,
                                     env,
                                     scope,
@@ -367,6 +463,9 @@ impl<'a> FreshnessChecker<'a> {
                                         lhs_names,
                                         span,
                                         &sink,
+                                        mask_op,
+                                        allow_dec,
+                                        origin,
                                         loop_depth,
                                         env,
                                         scope,
@@ -374,8 +473,18 @@ impl<'a> FreshnessChecker<'a> {
                                 }
                             } else {
                                 self.consume_otp_mask_binding(
-                                    binding, other_expr, None, lhs_names, span, &sink, loop_depth,
-                                    env, scope,
+                                    binding,
+                                    other_expr,
+                                    None,
+                                    lhs_names,
+                                    span,
+                                    &sink,
+                                    mask_op,
+                                    allow_dec,
+                                    origin,
+                                    loop_depth,
+                                    env,
+                                    scope,
                                 );
                             }
                         }
@@ -396,6 +505,9 @@ impl<'a> FreshnessChecker<'a> {
                                         lhs_names,
                                         span,
                                         &sink,
+                                        mask_op,
+                                        allow_dec,
+                                        origin,
                                         loop_depth,
                                         env,
                                         scope,
@@ -434,6 +546,142 @@ impl<'a> FreshnessChecker<'a> {
             }
         }
 
+        for (pidx, ck, sink) in exempt_domain_pads {
+            for (arg_idx, mapped_pidx) in &mapping {
+                if mapped_pidx != pidx {
+                    continue;
+                }
+                let Some(ap) = arg_provs.get(*arg_idx) else {
+                    continue;
+                };
+                let bindings: Vec<_> = if !ap.bindings.is_empty() {
+                    ap.bindings.clone()
+                } else {
+                    ap.containers.values().flatten().copied().collect()
+                };
+                for binding in bindings {
+                    let Some((var_name, modulus, verified, has_raw_mask_use)) =
+                        env.samples.get(&binding.sample).map(|info| {
+                            (
+                                info.var_name.clone(),
+                                info.modulus,
+                                info.verified_nonce_schedule,
+                                info.otp_plaintexts
+                                    .iter()
+                                    .any(|(_, _, r)| r.overlaps(&binding.range)),
+                            )
+                        })
+                    else {
+                        continue;
+                    };
+                    if verified {
+                        continue;
+                    }
+                    let key = (binding.sample, ck.clone());
+                    let prev_other = env
+                        .domain_pad_uses
+                        .get(&key)
+                        .and_then(|set| set.iter().find(|p| p.as_str() != callee_name).cloned());
+                    if let Some(prev) = prev_other {
+                        self.emit_nonce_reuse(
+                            &var_name,
+                            span,
+                            format!(
+                                "OneTimeMask policy violated: key/pad sampled via `<-$` reuses domain-separated XOR constant '{ck}' across '{prev}' and '{callee_name} -> {sink}'"
+                            ),
+                            super::types::ReusePolicy::OneTimeMask,
+                            super::types::ReuseOperation::Xor,
+                            modulus,
+                        );
+                    } else if has_raw_mask_use {
+                        self.emit_nonce_reuse(
+                            &var_name,
+                            span,
+                            format!(
+                                "OneTimeMask policy violated: key/pad sampled via `<-$` was already consumed as a raw one-time mask and is reused in domain-separated XOR pad '{callee_name} -> {sink}' ('{ck}')"
+                            ),
+                            super::types::ReusePolicy::OneTimeMask,
+                            super::types::ReuseOperation::Xor,
+                            modulus,
+                        );
+                    }
+                    env.domain_pad_uses
+                        .entry(key)
+                        .or_default()
+                        .insert(callee_name.to_string());
+                }
+            }
+        }
+
+        for hc in hof_mask_calls {
+            let Some(fn_ai) = arg_for_param(hc.fn_param) else {
+                continue;
+            };
+            let Some(val_ai) = arg_for_param(hc.val_param) else {
+                continue;
+            };
+            let Some(fn_name) =
+                self.fn_arg_aliases_param(&args[fn_ai].value.node, hc.arg_index, env, scope)
+            else {
+                continue;
+            };
+            let Some(ap) = arg_provs.get(val_ai) else {
+                continue;
+            };
+            let sink = format!("{callee_name} -> {fn_name} -> {}", hc.sink);
+            let uses = hc.use_count.max(1);
+            let other_expr = mapping
+                .iter()
+                .find_map(|(ai, pi)| (*pi != hc.fn_param && *pi != hc.val_param).then_some(*ai))
+                .and_then(|i| args.get(i))
+                .map(|a| &a.value.node);
+            let (mask_op, allow_dec, origin) = if hc.sink.to_ascii_lowercase().contains("xor") {
+                (MaskOp::Xor, true, Some(CtOrigin::Xor))
+            } else {
+                (MaskOp::Unknown, false, None)
+            };
+            let bindings: Vec<_> = if !ap.bindings.is_empty() {
+                ap.bindings.clone()
+            } else {
+                ap.containers.values().flatten().copied().collect()
+            };
+            for binding in bindings {
+                if uses >= 2 {
+                    for u in 1..=2 {
+                        self.consume_otp_mask_binding(
+                            binding,
+                            other_expr,
+                            Some(format!("{callee_name}#{fn_name}#use{u}")),
+                            lhs_names,
+                            span,
+                            &sink,
+                            mask_op,
+                            allow_dec,
+                            origin,
+                            loop_depth,
+                            env,
+                            scope,
+                        );
+                    }
+                } else {
+                    self.consume_otp_mask_binding(
+                        binding,
+                        other_expr,
+                        None,
+                        lhs_names,
+                        span,
+                        &sink,
+                        mask_op,
+                        allow_dec,
+                        origin,
+                        loop_depth,
+                        env,
+                        scope,
+                    );
+                }
+            }
+        }
+
         // Propagate return parameter aliases (`fn id(x): return x`, `fn dup(x): return (x, x)`).
         let mut out_prov = ExprProvenance::default();
         if !return_param_aliases.is_empty() {
@@ -469,6 +717,20 @@ impl<'a> FreshnessChecker<'a> {
                         }
                         out_prov.insert_child(ContainerKey::Index(ei as i64), &el);
                     }
+                }
+            }
+        }
+        for &(fn_pidx, val_pidx, arg_i) in return_hof_sources {
+            let (Some(fn_ai), Some(val_ai)) = (arg_for_param(fn_pidx), arg_for_param(val_pidx))
+            else {
+                continue;
+            };
+            if self
+                .fn_arg_aliases_param(&args[fn_ai].value.node, arg_i, env, scope)
+                .is_some()
+            {
+                if let Some(vp) = arg_provs.get(val_ai) {
+                    out_prov.merge_from(vp);
                 }
             }
         }

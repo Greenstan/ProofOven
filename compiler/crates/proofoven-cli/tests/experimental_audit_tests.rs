@@ -259,6 +259,8 @@ fn audit_exotic_scorecard_24_of_24_passes_on_experimental() {
     let avg = j["overall_average_score"].as_f64().unwrap_or(0.0);
     assert_eq!(total, 24, "unexpected scorecard JSON: {j}");
     assert_eq!(passed, 24, "unexpected scorecard JSON: {j}");
-    // Wave 1' (Spec 15 F3): 9 of 24 exotic protocols use unchecked tactics (17/20), yielding 18.875 avg.
-    assert!(avg >= 18.5, "expected avg >= 18.5 under Wave 1' F3, got {avg}");
+    // W8 honest scoring (421/24 = 17.541666...): 2 protocols score 20/20, 7 score 18/20
+    // (proof=2 BurntWeak under AUD-EST-1 exact log-sum-exp union bounds), and 15 score 17/20
+    // (proof=1 Underbaked under Spec 15 F3 unchecked tactics / E_REFINE_PARAM_MISMATCH).
+    assert!(avg >= 17.4, "expected avg >= 17.4 under W8 honest scoring, got {avg}");
 }

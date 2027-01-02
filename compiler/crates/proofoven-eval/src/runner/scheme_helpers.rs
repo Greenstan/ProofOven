@@ -3,7 +3,7 @@ use crate::eval::EvalSession;
 use crate::stdlib::{self, dist};
 use crate::value::Value;
 use num_bigint::{BigInt, Sign};
-use proofoven_ir::schemes::{SchemeInfo, SchemeMethodInfo};
+use proofoven_ir::schemes::{InferredRoles, SchemeInfo, SchemeKind, SchemeMethodInfo};
 use proofoven_ir::type_canon::{CanonType, ModSpec};
 use rand::{Rng, RngCore};
 use std::collections::BTreeMap;
@@ -181,6 +181,57 @@ pub(super) fn check_params_sampleable(
                 scheme.qualified_name, method.name, p.name, p.canon_ty
             ));
         }
+    }
+    Ok(())
+}
+
+fn sample_bytes_for_scheme_role(
+    kind: SchemeKind,
+    roles: &InferredRoles,
+    param_name: &str,
+    session: &mut EvalSession,
+) -> Option<Value> {
+    if kind != SchemeKind::BlockCipher {
+        return None;
+    }
+    let len = if roles.key.as_deref() == Some(param_name) {
+        // Default unsized block-cipher keys to 16 bytes (never 8): valid for
+        // 16-byte block ciphers and 16/24-byte TripleDES.
+        16usize
+    } else if roles.msg.as_deref() == Some(param_name) {
+        // Default unsized block-cipher plaintexts to 16 or 32 bytes so both
+        // 8-byte and 16-byte block ciphers receive block-aligned inputs.
+        16usize * ((dist::sample_u32_below(2, session) as usize) + 1)
+    } else {
+        return None;
+    };
+    let mut buf = vec![0u8; len];
+    session.rng.fill_bytes(&mut buf);
+    Some(Value::Bytes(buf))
+}
+
+pub(super) fn sample_scheme_missing_params(
+    kind: SchemeKind,
+    roles: &InferredRoles,
+    method: &SchemeMethodInfo,
+    bindings: &mut BTreeMap<String, Value>,
+    trace_vars: &mut Vec<(String, Value)>,
+    session: &mut EvalSession,
+) -> Result<(), String> {
+    for p in &method.params {
+        if p.has_default || bindings.contains_key(&p.name) {
+            continue;
+        }
+        let val = if matches!(p.canon_ty, CanonType::Bytes) {
+            match sample_bytes_for_scheme_role(kind, roles, &p.name, session) {
+                Some(v) => v,
+                None => sample_canon_type(&p.canon_ty, session)?,
+            }
+        } else {
+            sample_canon_type(&p.canon_ty, session)?
+        };
+        bindings.insert(p.name.clone(), val.clone());
+        trace_vars.push((p.name.clone(), val));
     }
     Ok(())
 }

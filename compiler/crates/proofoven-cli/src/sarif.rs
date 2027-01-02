@@ -8,10 +8,30 @@ const SARIF_SCHEMA: &str =
     "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json";
 
 fn span_to_region(source: &str, span: Span) -> Value {
+    if !source.is_empty() && span.start <= source.len() && (span.end > span.start || span.line == 0)
+    {
+        let (sl, sc) = offset_to_line_col(source, span.start);
+        let end_off = span.end.max(span.start).min(source.len());
+        let (el, ec) = if end_off > span.start {
+            offset_to_line_col(source, end_off)
+        } else {
+            (sl, sc + 1)
+        };
+        let end_line = el.max(sl);
+        let end_col = if end_line == sl {
+            ec.max(sc + 1)
+        } else {
+            ec.max(1)
+        };
+        return json!({
+            "startLine": sl.max(1),
+            "startColumn": sc.max(1),
+            "endLine": end_line.max(1),
+            "endColumn": end_col,
+        });
+    }
     let (start_line, start_col) = if span.line > 0 {
         (span.line, span.col.max(1))
-    } else if !source.is_empty() {
-        offset_to_line_col(source, span.start)
     } else {
         (1, 1)
     };

@@ -628,10 +628,13 @@ function buildTerminalCard(props: TerminalOutputViewProps): {
     if (res.lean_code) {
       const leanLines = String(res.lean_code).split('\n').length
       sections.push([
-        [seg('Lean 4 Certificate', 'bold')],
+        [seg('Draft Lean 4 Output (unverified)', 'bold')],
         [
           seg('  → ', 'emerald'),
-          seg(`ProofOvenCert.lean (${leanLines} lines ready in Lean 4 Cert tab)`, 'cyan'),
+          seg(
+            `ProofOvenCert.lean (${leanLines} lines — draft; Lean 4 not executed in browser)`,
+            'cyan',
+          ),
         ],
       ])
     }

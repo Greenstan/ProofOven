@@ -1,10 +1,15 @@
-use super::primitives::collect_primitive_subcomponent_trace;
-use super::types::write_trace_jsonl;
-use crate::common::{apply_eval_overrides, build_eval_options, emit_io_error, parse_file_only};
+use super::primitives::extract_runtime_primitive_trace;
+use super::redact::redact_eval_report;
+use super::types::{is_hard_static_error, write_trace_jsonl};
+use crate::common::{
+    apply_eval_overrides, build_eval_options, dedup_diagnostics, emit_io_error, parse_file_only,
+};
 use crate::kitchen::ResolvedConfig;
-use crate::render::{render_card, render_party_views, render_trace_table, RenderConfig};
+use crate::render::{render_card, render_diagnostics, render_party_views, render_trace_table, RenderConfig};
 use crate::tui::{run_trace_tui, TraceTuiApp};
-use proofoven_eval::{roast_file, EvalReport, TraceEvent, Value};
+use proofoven_eval::{roast_file, EvalReport, PartyView, TraceEvent, Value};
+use proofoven_ir::{DiagnosticEnvelope, OvenVerdict};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -46,7 +51,11 @@ fn parse_break_on(spec: &str) -> Result<TraceBreakpoint, String> {
     ))
 }
 
-fn collect_breakpoint_hits(trace: &[TraceEvent], bp: &TraceBreakpoint) -> Vec<TraceEvent> {
+fn collect_breakpoint_hits(
+    trace: &[TraceEvent],
+    party_views: &BTreeMap<String, PartyView>,
+    bp: &TraceBreakpoint,
+) -> Vec<TraceEvent> {
     match bp {
         TraceBreakpoint::Abort => trace
             .iter()
@@ -76,7 +85,7 @@ fn collect_breakpoint_hits(trace: &[TraceEvent], bp: &TraceBreakpoint) -> Vec<Tr
                 .collect()
         }
         TraceBreakpoint::NonceReuse => {
-            let mut seen_nonces = std::collections::HashSet::new();
+            let mut seen_nonces = BTreeSet::new();
             let mut hits = Vec::new();
             for ev in trace {
                 let k = ev.kind.to_ascii_lowercase();
@@ -93,6 +102,28 @@ fn collect_breakpoint_hits(trace: &[TraceEvent], bp: &TraceBreakpoint) -> Vec<Tr
                         .unwrap_or_else(|| ev.detail.clone());
                     if !seen_nonces.insert(val_key) {
                         hits.push(ev.clone());
+                    }
+                }
+            }
+            // Also detect duplicate sampled coins/nonces recorded in PartyView transcripts.
+            let mut seen_coins: BTreeMap<String, (String, String)> = BTreeMap::new();
+            for (party, pv) in party_views {
+                for (name, val) in &pv.coins {
+                    if val == "<REDACTED>" {
+                        continue;
+                    }
+                    if let Some((prev_party, prev_name)) =
+                        seen_coins.insert(val.clone(), (party.clone(), name.clone()))
+                    {
+                        hits.push(TraceEvent {
+                            step: trace.len() + hits.len() + 1,
+                            round: 0,
+                            party: Some(party.clone()),
+                            kind: "nonce_reuse".to_string(),
+                            detail: format!(
+                                "coin `{name}` in `{party}` reused value from `{prev_party}.{prev_name}`"
+                            ),
+                        });
                     }
                 }
             }
@@ -116,6 +147,7 @@ pub fn cmd_trace(
     tui: bool,
     break_on: Option<&str>,
     into_primitives: bool,
+    redact_secrets: bool,
     resolved: &ResolvedConfig,
     manifest_dir: Option<&Path>,
     cfg: &RenderConfig,
@@ -131,15 +163,13 @@ pub fn cmd_trace(
         None => None,
     };
 
-    // TOOL-09: replay saved `.oventrace.jsonl` (v1/v2) directly instead of parsing it as `.oven`.
+    // TOOL-09: replay saved `.oventrace.jsonl` (v1/v2) strictly by `.jsonl` extension
+    // so `.oven` source files beginning with `{` are never misclassified as JSONL (`R3-CLI-06`).
     let is_trace_jsonl = file
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
-        || fs::read_to_string(file)
-            .ok()
-            .is_some_and(|s| s.trim_start().starts_with('{'));
-    let (display, source, mut report, used_seed) = if is_trace_jsonl {
+        .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"));
+    let (display, source, report, used_seed) = if is_trace_jsonl {
         if into_primitives {
             emit_io_error(
                 &file.display().to_string(),
@@ -189,6 +219,50 @@ pub fn cmd_trace(
             Ok(x) => x,
             Err(code) => return code,
         };
+        let compiled = proofoven_ir::lower_and_check(ast.clone());
+        let static_errors: Vec<DiagnosticEnvelope> = dedup_diagnostics(compiled.diagnostics)
+            .into_iter()
+            .filter(is_hard_static_error)
+            .collect();
+        if !static_errors.is_empty() {
+            if cfg.is_sarif() {
+                cfg.print_json(&crate::sarif::build_sarif(
+                    "trace",
+                    &display,
+                    &source,
+                    &static_errors,
+                ));
+            } else if cfg.is_json() {
+                cfg.print_json(&serde_json::json!({
+                    "ok": false,
+                    "verdict": OvenVerdict::Raw,
+                    "file": display,
+                    "diagnostics": static_errors,
+                }));
+            } else {
+                let lines = render_diagnostics(&display, &source, &static_errors, cfg);
+                let sections = vec![
+                    vec![format!(
+                        "{}    {}  ({} static error(s))",
+                        cfg.dim("File"),
+                        cfg.bold(&display),
+                        static_errors.len()
+                    )],
+                    lines,
+                ];
+                print!(
+                    "{}",
+                    render_card(
+                        "ProofOven Trace",
+                        &cfg.crimson("✗ RAW"),
+                        &sections,
+                        cfg,
+                        Some((239, 68, 68)),
+                    )
+                );
+            }
+            return 1;
+        }
         let mut opts = match build_eval_options(seed, device, using) {
             Ok(o) => o,
             Err(e) => {
@@ -205,27 +279,30 @@ pub fn cmd_trace(
             &[],
             None,
             false,
-            false,
+            redact_secrets,
         ) {
             emit_io_error(&display, &e, cfg);
             return 1;
         }
+        opts.trace_into_primitives = into_primitives;
         let used_seed = Some(opts.seed);
-        let report = match roast_file(&ast, opts) {
+        let mut report = match roast_file(&ast, opts) {
             Ok(r) => r,
             Err(e) => {
                 emit_io_error(&display, &e, cfg);
                 return 1;
             }
         };
+        if redact_secrets {
+            redact_eval_report(&mut report, &ast);
+        }
         (display, source, report, used_seed)
     };
 
-    // Zero overhead when `--into-primitives` is false.
+    // Zero overhead when `--into-primitives` is false; derived strictly from runtime
+    // `proofoven-eval` trace events when true (`R3-CLI-06`).
     let primitive_trace = if into_primitives {
-        let prim_events = collect_primitive_subcomponent_trace(&source, report.trace.len());
-        report.trace.extend(prim_events.iter().cloned());
-        prim_events
+        extract_runtime_primitive_trace(&report.trace)
     } else {
         Vec::new()
     };
@@ -245,18 +322,46 @@ pub fn cmd_trace(
 
     let breakpoint_hits = parsed_bp
         .as_ref()
-        .map(|bp| collect_breakpoint_hits(&report.trace, bp))
+        .map(|bp| collect_breakpoint_hits(&report.trace, &report.party_views, bp))
         .unwrap_or_default();
 
-    if tui && !cfg.is_json() {
-        let mut app = TraceTuiApp::new(&display, report.trace, &report.party_views);
-        return match run_trace_tui(&mut app) {
-            Ok(()) => 0,
+    if tui && !cfg.is_json() && !cfg.is_sarif() {
+        let mut app = TraceTuiApp::new(&display, report.trace.clone(), &report.party_views);
+        match run_trace_tui(&mut app) {
+            Ok(true) => return 0,
+            Ok(false) => {
+                if !cfg.quiet {
+                    eprintln!(
+                        "{} --tui requested without an interactive TTY; falling back to standard trace report.",
+                        cfg.dim("note:")
+                    );
+                }
+            }
             Err(e) => {
                 emit_io_error(&display, &format!("TUI error: {e}"), cfg);
-                1
+                return 1;
             }
+        }
+    }
+
+    if cfg.is_sarif() {
+        let diags = if matches!(parsed_bp, Some(TraceBreakpoint::NonceReuse))
+            && !breakpoint_hits.is_empty()
+        {
+            vec![DiagnosticEnvelope::error(
+                "E_TYPE_NONCE_REUSE",
+                OvenVerdict::Burnt,
+                proofoven_syntax::Span::default(),
+                format!(
+                    "nonce reuse breakpoint hit {} time(s) during trace",
+                    breakpoint_hits.len()
+                ),
+            )]
+        } else {
+            Vec::new()
         };
+        cfg.print_json(&crate::sarif::build_sarif("trace", &display, &source, &diags));
+        return 0;
     }
 
     if cfg.is_json() {

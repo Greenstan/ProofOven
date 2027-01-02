@@ -76,7 +76,7 @@ fn collect_called_fn_names_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+pub(crate) fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
     match expr {
         Expr::Call {
             callee,
@@ -169,7 +169,7 @@ fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_fn_bodies<'a>(
+pub(crate) fn collect_fn_bodies<'a>(
     items: &'a [Spanned<TopDecl>],
     out: &mut BTreeMap<String, &'a [Spanned<Stmt>]>,
 ) {

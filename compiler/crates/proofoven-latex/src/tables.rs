@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use proofoven_ir::TypedIr;
 use proofoven_syntax::ast::{Expr, Level, ProtoStmt, Spanned, Stmt, TopDecl};
 
-use crate::cryptocode::{ascii_to_latex_text, escape_latex_text};
+use crate::cryptocode::{ascii_to_latex_math, escape_latex_text};
 
 /// Generate a publication-ready LaTeX `booktabs` Big-O complexity table from `ir.bigo_estimates`.
 pub fn render_bigo_table(ir: &TypedIr) -> String {
@@ -36,15 +36,15 @@ pub fn render_bigo_table(ir: &TypedIr) -> String {
     } else {
         for est in &ir.bigo_estimates {
             let target = escape_latex_text(&est.target);
-            let time = ascii_to_latex_text(&est.time);
-            let rounds = ascii_to_latex_text(&est.rounds);
-            let queries = ascii_to_latex_text(&est.queries);
-            let space = ascii_to_latex_text(&est.space);
+            let time = ascii_to_latex_math(&est.time);
+            let rounds = ascii_to_latex_math(&est.rounds);
+            let queries = ascii_to_latex_math(&est.queries);
+            let space = ascii_to_latex_math(&est.space);
             let declared = match &est.declared_cost {
                 Some(dc) if est.matches_declared => {
-                    format!("${}$ (\\checkmark)", ascii_to_latex_text(dc))
+                    format!("${}$ (\\checkmark)", ascii_to_latex_math(dc))
                 }
-                Some(dc) => format!("${}$ (\\textbf{{!}})", ascii_to_latex_text(dc)),
+                Some(dc) => format!("${}$ (\\textbf{{!}})", ascii_to_latex_math(dc)),
                 None => "---".to_string(),
             };
             out.push_str(&format!(

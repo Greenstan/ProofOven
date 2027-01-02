@@ -691,15 +691,15 @@ stub S_Layer0_AEAD : AEAD:
     assert_eq!(human_out.status.code(), Some(0));
     let human_stdout = String::from_utf8_lossy(&human_out.stdout);
     assert!(
-        human_stdout.contains("self-hosted L3: stdlib/hmac_sha256.oven"),
+        human_stdout.contains("self-hosted (uncertified): stdlib/hmac_sha256.oven"),
         "expected self-hosted provenance badge in human resolve output:\n{human_stdout}"
     );
     assert!(
-        human_stdout.contains("self-hosted L3: stdlib/frontier_advanced.oven"),
+        human_stdout.contains("self-hosted (uncertified): stdlib/frontier_advanced.oven"),
         "expected Phase 8b frontier_advanced provenance badge in human resolve output:\n{human_stdout}"
     );
     assert!(
-        human_stdout.contains("self-hosted L3: stdlib/zk_and_helpers.oven"),
+        human_stdout.contains("self-hosted (uncertified): stdlib/zk_and_helpers.oven"),
         "expected Phase 8b zk_and_helpers provenance badge in human resolve output:\n{human_stdout}"
     );
 

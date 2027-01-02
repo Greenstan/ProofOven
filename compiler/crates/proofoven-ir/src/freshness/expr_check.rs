@@ -3,7 +3,7 @@ use super::checker::FreshnessChecker;
 use super::consts::{eval_const_bool, eval_const_int};
 use super::prov::ExprProvenance;
 use super::sinks::expr_is_multiplicative;
-use super::types::{ContainerKey, NonceEnv};
+use super::types::{ContainerKey, CtOrigin, MaskOp, NonceEnv};
 use crate::lower::collect_pattern_idents;
 use proofoven_syntax::{BinOp, Expr, LambdaBody, Span};
 
@@ -17,7 +17,7 @@ impl<'a> FreshnessChecker<'a> {
         env: &mut NonceEnv,
         scope: &[String],
     ) -> ExprProvenance {
-        self.check_expr_inner(expr, span, lhs_names, loop_depth, env, scope, false)
+        self.check_expr_inner(expr, span, lhs_names, loop_depth, env, scope, false, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -30,6 +30,7 @@ impl<'a> FreshnessChecker<'a> {
         env: &mut NonceEnv,
         scope: &[String],
         suppress_const_add: bool,
+        mod_ctx: Option<i64>,
     ) -> ExprProvenance {
         match expr {
             Expr::Call {
@@ -55,6 +56,11 @@ impl<'a> FreshnessChecker<'a> {
                         && matches!(op, BinOp::Add | BinOp::Sub)
                         && (eval_const_int(&lhs.node, &env.consts).is_some()
                             || eval_const_int(&rhs.node, &env.consts).is_some()));
+                let child_mod = match op {
+                    BinOp::Mod => eval_const_int(&rhs.node, &env.consts).filter(|&q| q >= 2),
+                    BinOp::Add | BinOp::Sub => mod_ctx,
+                    _ => None,
+                };
                 let lprov = self.check_expr_inner(
                     &lhs.node,
                     lhs.span,
@@ -63,6 +69,7 @@ impl<'a> FreshnessChecker<'a> {
                     env,
                     scope,
                     suppress_child,
+                    child_mod,
                 );
                 let rprov = self.check_expr_inner(
                     &rhs.node,
@@ -72,6 +79,7 @@ impl<'a> FreshnessChecker<'a> {
                     env,
                     scope,
                     suppress_child,
+                    None,
                 );
                 if matches!(op, BinOp::Add | BinOp::Concat) {
                     if let Some(list_prov) = ExprProvenance::concat_lists(&lprov, &rprov) {
@@ -88,6 +96,28 @@ impl<'a> FreshnessChecker<'a> {
                     && !(suppress_const_add && is_const_add);
                 if is_xor || is_add {
                     let sink = if is_xor { "xor" } else { "additive mask" };
+                    let (mask_op, l_allow_dec, l_orig, r_orig) = match op {
+                        BinOp::Xor => (
+                            MaskOp::Xor,
+                            true,
+                            Some(CtOrigin::Xor),
+                            Some(CtOrigin::Xor),
+                        ),
+                        BinOp::Add => {
+                            let orig = mod_ctx
+                                .filter(|&q| q >= 2)
+                                .map(CtOrigin::ModAdd)
+                                .unwrap_or(CtOrigin::Add);
+                            (MaskOp::Add, true, Some(orig), Some(orig))
+                        }
+                        _ => {
+                            let orig = mod_ctx
+                                .filter(|&q| q >= 2)
+                                .map(CtOrigin::ModSub)
+                                .unwrap_or(CtOrigin::Sub);
+                            (MaskOp::Sub, false, None, Some(orig))
+                        }
+                    };
                     let lbs = if !lprov.bindings.is_empty() {
                         lprov.bindings
                     } else {
@@ -106,6 +136,9 @@ impl<'a> FreshnessChecker<'a> {
                             inner_lhs,
                             span,
                             sink,
+                            mask_op,
+                            l_allow_dec,
+                            l_orig,
                             loop_depth,
                             env,
                             scope,
@@ -119,6 +152,9 @@ impl<'a> FreshnessChecker<'a> {
                             inner_lhs,
                             span,
                             sink,
+                            mask_op,
+                            true,
+                            r_orig,
                             loop_depth,
                             env,
                             scope,
@@ -129,11 +165,11 @@ impl<'a> FreshnessChecker<'a> {
                 ExprProvenance::from_bindings(self.bindings_of_expr(expr, env))
             }
             Expr::Unary { expr: inner, .. } => {
-                self.check_expr_inner(&inner.node, inner.span, lhs_names, loop_depth, env, scope, false);
+                self.check_expr_inner(&inner.node, inner.span, lhs_names, loop_depth, env, scope, false, None);
                 ExprProvenance::from_bindings(self.bindings_of_expr(expr, env))
             }
             Expr::InlineSample(inner) | Expr::Card(inner) | Expr::Prob(inner) => {
-                self.check_expr_inner(&inner.node, inner.span, lhs_names, loop_depth, env, scope, false);
+                self.check_expr_inner(&inner.node, inner.span, lhs_names, loop_depth, env, scope, false, None);
                 ExprProvenance::default()
             }
             Expr::Tuple(xs) => {

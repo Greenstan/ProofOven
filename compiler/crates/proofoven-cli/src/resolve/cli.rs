@@ -51,7 +51,7 @@ pub fn format_resolve_sections(
                         cand.classical_bits.to_string()
                     };
                     let sh_suffix = match &cand.self_hosted_module {
-                        Some(m) => format!(" | self-hosted L3: {m}"),
+                        Some(m) => format!(" | self-hosted (uncertified): {m}"),
                         None => String::new(),
                     };
                     lines.push(format!(
@@ -65,6 +65,12 @@ pub fn format_resolve_sections(
                     ));
                     for note in &cand.tradeoff_notes {
                         lines.push(format!("      • {note}"));
+                    }
+                    if !cand.is_combinator && !cand.runtime_backed {
+                        lines.push(format!(
+                            "      {}",
+                            cfg.amber("⚠ warning: metadata-only primitive (no executable proofoven-eval backend)")
+                        ));
                     }
                 }
                 if let Some(ref flag) = entry.using_flag {

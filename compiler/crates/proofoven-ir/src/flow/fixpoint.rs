@@ -1,9 +1,9 @@
-use super::call_eval::{expr_path, resolve_callable};
+use super::call_eval::{expr_path, mark_params_with_sink, resolve_callable};
 use super::stdlib_cache::CallableDef;
 use super::stmt_eval::eval_stmts;
 use super::types::{
-    build_suffix_index, merge_elem_uses, CallableRole, FlowVal, FunctionFlowSummary, ParamFlow,
-    ParamPolicy,
+    build_suffix_index, merge_elem_uses, CallableRole, DomainPadTracker, FlowVal,
+    FunctionFlowSummary, HofMaskCall, ParamFlow, ParamPolicy,
 };
 use proofoven_syntax::{Expr, LambdaBody, Spanned, Stmt};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -32,6 +32,9 @@ pub(super) fn solve_fixpoint(
                 is_stdlib: d.is_stdlib,
                 return_param_aliases: Vec::new(),
                 return_tuple_aliases: Vec::new(),
+                hof_mask_calls: Vec::new(),
+                exempt_domain_pads: Vec::new(),
+                return_hof_sources: BTreeSet::new(),
             },
         );
     }
@@ -154,6 +157,32 @@ fn merge_summary_monotone(computed: &mut FunctionFlowSummary, prev: &FunctionFlo
         set.extend(s.iter().copied());
         *d = set.into_iter().collect();
     }
+    let mut hof_map: BTreeMap<(usize, usize, usize), (u8, String)> = BTreeMap::new();
+    for hc in computed.hof_mask_calls.iter().chain(prev.hof_mask_calls.iter()) {
+        let key = (hc.fn_param, hc.val_param, hc.arg_index);
+        if let Some(entry) = hof_map.get_mut(&key) {
+            entry.0 = entry.0.max(hc.use_count);
+        } else {
+            hof_map.insert(key, (hc.use_count, hc.sink.clone()));
+        }
+    }
+    computed.hof_mask_calls = hof_map
+        .into_iter()
+        .map(|((fn_param, val_param, arg_index), (use_count, sink))| HofMaskCall {
+            fn_param,
+            val_param,
+            arg_index,
+            use_count,
+            sink,
+        })
+        .collect();
+    let mut pad_set: BTreeSet<(usize, String, String)> =
+        computed.exempt_domain_pads.iter().cloned().collect();
+    pad_set.extend(prev.exempt_domain_pads.iter().cloned());
+    computed.exempt_domain_pads = pad_set.into_iter().collect();
+    computed
+        .return_hof_sources
+        .extend(prev.return_hof_sources.iter().copied());
 }
 
 /// Iterative Tarjan SCC algorithm returning components in callee-first topological order.
@@ -406,16 +435,81 @@ fn analyze_callable(
         env.insert(p.clone(), FlowVal::from_param(i));
     }
     let mut param_flows = vec![ParamFlow::default(); def.params.len()];
+    let mut pads = DomainPadTracker::default();
     let mut output = FlowVal::default();
     eval_stmts(
         def.body,
         &mut env,
         &mut param_flows,
+        &mut pads,
         &mut output,
         &def.scope,
         summaries,
         suffix_index,
     );
+    // Finalize deferred constant-XOR pads: keep exempt only if domain-separated,
+    // consumed exactly once by cryptographic hash/MAC/KDF/PRF primitives, not invalidated,
+    // and none of its source params already had a raw mask use.
+    let pad_entries: Vec<_> = pads.entries.values().cloned().collect();
+    let mut pad_exempt: Vec<bool> = pad_entries
+        .iter()
+        .map(|pad| {
+            pad.invalid_uses == 0
+                && pad.crypto_uses == 1
+                && pad.params.iter().all(|p| {
+                    !pads.conflict_params.contains(p)
+                        && !param_flows.get(*p).is_some_and(|pf| pf.used_in_mask)
+                })
+        })
+        .collect();
+    // Propagate non-exemption symmetrically across pads sharing a parameter so
+    // classification does not depend on BTreeMap iteration order.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut tainted: BTreeSet<usize> = BTreeSet::new();
+        for (pad, &ex) in pad_entries.iter().zip(&pad_exempt) {
+            if !ex {
+                tainted.extend(pad.params.iter().copied());
+            }
+        }
+        for (pad, ex) in pad_entries.iter().zip(&mut pad_exempt) {
+            if *ex && pad.params.iter().any(|p| tainted.contains(p)) {
+                *ex = false;
+                changed = true;
+            }
+        }
+    }
+    let mut exempt_domain_pads_set: BTreeSet<(usize, String, String)> = BTreeSet::new();
+    for (pad, &exempt) in pad_entries.iter().zip(&pad_exempt) {
+        if exempt {
+            for &p in &pad.params {
+                exempt_domain_pads_set.insert((p, pad.const_key.clone(), pad.sink.clone()));
+            }
+        } else {
+            let dummy = FlowVal {
+                mask_params: pad.params.clone(),
+                ..FlowVal::default()
+            };
+            let reps = pad
+                .crypto_uses
+                .saturating_add(pad.invalid_uses)
+                .max(1)
+                .min(2);
+            for _ in 0..reps {
+                mark_params_with_sink(
+                    &dummy,
+                    &mut param_flows,
+                    &mut pads,
+                    true,
+                    false,
+                    Some(&pad.sink),
+                );
+            }
+        }
+    }
+    let exempt_domain_pads: Vec<(usize, String, String)> =
+        exempt_domain_pads_set.into_iter().collect();
     for (i, pf) in param_flows.iter_mut().enumerate() {
         pf.flows_to_output |= output.params.contains(&i);
     }
@@ -494,5 +588,18 @@ fn analyze_callable(
             .into_iter()
             .map(|s| s.into_iter().collect())
             .collect(),
+        hof_mask_calls: pads
+            .hof_calls
+            .into_iter()
+            .map(|((fn_param, val_param, arg_index), (use_count, sink))| HofMaskCall {
+                fn_param,
+                val_param,
+                arg_index,
+                use_count,
+                sink,
+            })
+            .collect(),
+        exempt_domain_pads,
+        return_hof_sources: output.hof_sources,
     }
 }

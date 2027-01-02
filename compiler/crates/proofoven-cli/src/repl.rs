@@ -1,6 +1,7 @@
 use crate::common::{
-    apply_discovered_io_sandbox, build_eval_options, emit_io_error, read_source_file,
+    apply_manifest_or_discovered_io_sandbox, build_eval_options, emit_io_error, read_source_file,
 };
+use crate::kitchen::ResolvedConfig;
 use crate::render::{
     render_attack_report_card, render_bigo_table, render_card, render_logo_banner,
     render_party_views, RenderConfig,
@@ -105,6 +106,8 @@ pub fn cmd_repl(
     files: &[PathBuf],
     seed: Option<&str>,
     device: &str,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
     cfg: &RenderConfig,
 ) -> i32 {
     let mut opts = match build_eval_options(seed, device, &[]) {
@@ -114,7 +117,12 @@ pub fn cmd_repl(
             return 1;
         }
     };
-    apply_discovered_io_sandbox(&mut opts, files.first().map(PathBuf::as_path));
+    apply_manifest_or_discovered_io_sandbox(
+        &mut opts,
+        files.first().map(PathBuf::as_path),
+        resolved,
+        manifest_dir,
+    );
     let mut session = Session::new(opts.clone());
     let mut history: Vec<String> = Vec::new();
 

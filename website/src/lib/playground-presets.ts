@@ -155,13 +155,43 @@ test "ShiftCipher contract and round-trip":
   {
     id: 'elgamal-proof',
     name: 'ElGamal DDH Proof (Bake L2 + Lean)',
-    tagline: 'Run Bake (L0–L2) to verify hops & emit a Lean 4 certificate, or Estimate bits',
+    tagline: 'Run Bake (L0–L2) to verify hops & emit a draft Lean 4 file, or Estimate bits',
     defaultCmd: 'bake_l2',
     code: `level L2
 import std.assump.DDH
 
 module ElGamalProof(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
+
+  game ElGamal_Real(m: G):
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m + (a * b) * G
+    return (pk, c1, c2)
+
+  game H_dh_blind(m: G):
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m + (a * b) * G
+    return (pk, c1, c2)
+
+  game ElGamal_Ideal(m: G):
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = a * G
+    c1 = b * G
+    c2 = m + c * G
+    return (pk, c1, c2)
+
+  reduction Red_ElGamal(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m + z
+    return (pk, c1, c2)
 
   theorem elgamal_ind_cpa
     assuming DDH(G)
@@ -170,6 +200,7 @@ module ElGamalProof(secparam lambda = 128):
     bound:   Adv(DDH(G))
   proof:
     ElGamal_Real
+      ~> H_dh_blind    by egg (group_exp_comm)
       ~> ElGamal_Ideal by reduce DDH(G) using Red_ElGamal | loss: Adv(DDH(G))
 
   refine elgamal_ind_cpa:

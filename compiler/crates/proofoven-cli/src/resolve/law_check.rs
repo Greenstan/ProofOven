@@ -2,7 +2,7 @@ use super::law_scope::{build_law_user_scope, StubLawContext};
 use super::types::{runtime_eval_name, stdlib_namespace_for_primitive, LawRejection};
 use proofoven_eval::{EvalOptions, EvalSession, Value};
 use proofoven_ir::{lookup_primitive, PrimitiveInfo, PrimitiveKind, RankedCandidate};
-use proofoven_syntax::{Param, SourceFile, TypeExpr};
+use proofoven_syntax::{BinOp, Expr, Param, SourceFile, TypeExpr};
 use std::collections::BTreeMap;
 
 const LAW_CHECK_TRIALS: usize = 6;
@@ -45,46 +45,120 @@ fn format_value_short(v: &Value) -> String {
     }
 }
 
+fn eval_const_width(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::Int(n) if *n > 0 => usize::try_from(*n).ok(),
+        Expr::Binary { op, lhs, rhs } => {
+            let l = eval_const_width(&lhs.node)?;
+            let r = eval_const_width(&rhs.node)?;
+            match op {
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r).filter(|&v| v > 0),
+                BinOp::Mul => l.checked_mul(r),
+                BinOp::Div if r > 0 => Some(l / r).filter(|&v| v > 0),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn synth_typed_value(
+    ty: &TypeExpr,
+    trial: usize,
+    rng: &mut SplitMix64,
+    depth: usize,
+) -> Option<Value> {
+    if depth > 8 {
+        return None;
+    }
+    match ty {
+        TypeExpr::Bits(Some(width_expr)) => {
+            let bits = eval_const_width(&width_expr.node)?;
+            let byte_len = bits.div_ceil(8).clamp(1, 4096);
+            let mut bs = rng.next_bytes(byte_len);
+            let rem = bits % 8;
+            if rem != 0
+                && let Some(first) = bs.first_mut()
+            {
+                *first &= (1u8 << rem) - 1;
+            }
+            Some(Value::Bytes(bs))
+        }
+        TypeExpr::Bits(None) => {
+            let len = [16, 0, 1, 32, 47, 64][trial % 6];
+            Some(Value::Bytes(rng.next_bytes(len)))
+        }
+        TypeExpr::Word(width_expr) => {
+            let bits = eval_const_width(&width_expr.node)?;
+            let byte_len = bits.div_ceil(8).clamp(1, 16);
+            let bs = rng.next_bytes(byte_len);
+            let mut v = 0i128;
+            for b in bs {
+                v = (v << 8) | (b as i128);
+            }
+            if bits < 127 {
+                v &= (1i128 << bits) - 1;
+            }
+            Some(Value::Int(v))
+        }
+        TypeExpr::Named { path, .. } => match path.last().map(String::as_str) {
+            Some("Bool" | "bool") => Some(Value::Bool((rng.next_u64() & 1) == 1)),
+            Some("Byte" | "u8") => Some(Value::Byte((rng.next_u64() & 0xFF) as u8)),
+            Some("Bytes") => {
+                let len = [16, 0, 1, 32, 47, 64][trial % 6];
+                Some(Value::Bytes(rng.next_bytes(len)))
+            }
+            Some("Int" | "Nat" | "i64" | "u64" | "BigInt") => {
+                Some(Value::Int(((rng.next_u64() % 1000) + 1) as i128))
+            }
+            Some("Str" | "String") => {
+                let len = [4, 8, 12, 16, 20, 24][trial % 6];
+                let s: String = rng
+                    .next_bytes(len)
+                    .into_iter()
+                    .map(|b| (b'a' + (b % 26)) as char)
+                    .collect();
+                Some(Value::Str(s))
+            }
+            _ => None,
+        },
+        TypeExpr::Array { elem, len } => {
+            let count = len
+                .as_ref()
+                .and_then(|e| eval_const_width(&e.node))
+                .unwrap_or([2, 0, 1, 4, 3, 5][trial % 6])
+                .min(64);
+            let mut items = Vec::with_capacity(count);
+            for _ in 0..count {
+                items.push(synth_typed_value(elem, trial, rng, depth + 1)?);
+            }
+            Some(Value::List(items))
+        }
+        TypeExpr::Tuple(elems) => {
+            let mut items = Vec::with_capacity(elems.len());
+            for el in elems {
+                items.push(synth_typed_value(el, trial, rng, depth + 1)?);
+            }
+            Some(Value::Tuple(items))
+        }
+        _ => None,
+    }
+}
+
 fn synth_param_value(
     param: &Param,
     info: Option<&PrimitiveInfo>,
     trial: usize,
     rng: &mut SplitMix64,
 ) -> Value {
-    let lower = param.name.to_ascii_lowercase();
-    let ty_is_int = matches!(
-        &param.ty,
-        Some(TypeExpr::Named { path, .. })
-            if path
-                .last()
-                .is_some_and(|s| matches!(s.as_str(), "Int" | "Nat" | "i64" | "u64" | "BigInt"))
-    );
-    let ty_is_bool = matches!(
-        &param.ty,
-        Some(TypeExpr::Named { path, .. })
-            if path.last().is_some_and(|s| matches!(s.as_str(), "Bool" | "bool"))
-    );
-    let ty_is_str = matches!(
-        &param.ty,
-        Some(TypeExpr::Named { path, .. })
-            if path.last().is_some_and(|s| matches!(s.as_str(), "Str" | "String"))
-    );
+    if let Some(ref ty) = param.ty
+        && let Some(v) = synth_typed_value(ty, trial, rng, 0)
+    {
+        return v;
+    }
 
-    if ty_is_bool {
-        return Value::Bool((rng.next_u64() & 1) == 1);
-    }
-    if ty_is_int {
-        return Value::Int(((rng.next_u64() % 1000) + 1) as i128);
-    }
-    if ty_is_str {
-        let len = [4, 8, 12, 16, 20, 24][trial % 6];
-        let s: String = rng
-            .next_bytes(len)
-            .into_iter()
-            .map(|b| (b'a' + (b % 26)) as char)
-            .collect();
-        return Value::Str(s);
-    }
+    let lower = param.name.to_ascii_lowercase();
 
     let key_bytes = info
         .map(|i| (i.signature.key_bits as usize) / 8)

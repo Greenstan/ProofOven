@@ -1,6 +1,6 @@
 pub(super) fn collect_derived_source(ast: &proofoven_syntax::SourceFile) -> Vec<(String, String, String)> {
     use proofoven_ir::invert::{context_from_source_file, derive_inverse, format_fn_decl, FnDecl};
-    use proofoven_syntax::{Expr, Spanned, Stmt, TopDecl, UnaryOp};
+    use proofoven_syntax::{Expr, GamePatch, LambdaBody, ProtoStmt, Spanned, Stmt, TopDecl, UnaryOp};
     use std::collections::{BTreeMap, BTreeSet};
 
     let ctx = context_from_source_file(ast);
@@ -152,11 +152,55 @@ pub(super) fn collect_derived_source(ast: &proofoven_syntax::SourceFile) -> Vec<
                     walk_expr(x, ctx, schemes, sibling_fns, current_scheme, out, seen);
                 }
             }
-            Expr::ListComp { elem, iter, filter, .. } => {
+            Expr::Map(entries) => {
+                for (k, v) in entries {
+                    walk_expr(k, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    walk_expr(v, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
+            }
+            Expr::Range { start, end, .. } => {
+                walk_expr(start, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                walk_expr(end, ctx, schemes, sibling_fns, current_scheme, out, seen);
+            }
+            Expr::ListComp { elem, iter, filter, .. }
+            | Expr::SetComp { elem, iter, filter, .. } => {
                 walk_expr(elem, ctx, schemes, sibling_fns, current_scheme, out, seen);
                 walk_expr(iter, ctx, schemes, sibling_fns, current_scheme, out, seen);
                 if let Some(f) = filter {
                     walk_expr(f, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
+            }
+            Expr::Lambda { params, body } => {
+                for p in params {
+                    if let Some(def) = &p.default {
+                        walk_expr(def, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                }
+                match body {
+                    LambdaBody::Expr(e) => {
+                        walk_expr(e, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                    LambdaBody::Block(stmts) => {
+                        walk_stmts(stmts, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                }
+            }
+            Expr::InlineSample(e) | Expr::Card(e) | Expr::Prob(e) => {
+                walk_expr(e, ctx, schemes, sibling_fns, current_scheme, out, seen);
+            }
+            Expr::Realizes { proto, func } => {
+                walk_expr(proto, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                walk_expr(func, ctx, schemes, sibling_fns, current_scheme, out, seen);
+            }
+            Expr::Indiff {
+                construction,
+                ideal,
+                simulator,
+            } => {
+                walk_expr(construction, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                walk_expr(ideal, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                if let Some(sim) = simulator {
+                    walk_expr(sim, ctx, schemes, sibling_fns, current_scheme, out, seen);
                 }
             }
             Expr::IfExpr { cond, then_expr, else_expr } => {
@@ -164,7 +208,14 @@ pub(super) fn collect_derived_source(ast: &proofoven_syntax::SourceFile) -> Vec<
                 walk_expr(then_expr, ctx, schemes, sibling_fns, current_scheme, out, seen);
                 walk_expr(else_expr, ctx, schemes, sibling_fns, current_scheme, out, seen);
             }
-            _ => {}
+            Expr::Int(_)
+            | Expr::BigInt(_)
+            | Expr::Float(_)
+            | Expr::Bool(_)
+            | Expr::Str(_)
+            | Expr::Bits { .. }
+            | Expr::HexBytes(_)
+            | Expr::Ident(_) => {}
         }
     }
 
@@ -182,14 +233,50 @@ pub(super) fn collect_derived_source(ast: &proofoven_syntax::SourceFile) -> Vec<
                 Stmt::Assign { value, .. } => {
                     walk_expr(value, ctx, schemes, sibling_fns, current_scheme, out, seen)
                 }
-                Stmt::Return(Some(e)) => {
+                Stmt::Sample { dist, .. } => {
+                    walk_expr(dist, ctx, schemes, sibling_fns, current_scheme, out, seen)
+                }
+                Stmt::Recv { source, .. } => {
+                    walk_expr(source, ctx, schemes, sibling_fns, current_scheme, out, seen)
+                }
+                Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
                     walk_expr(e, ctx, schemes, sibling_fns, current_scheme, out, seen)
                 }
-                Stmt::Expr(e) => {
-                    walk_expr(e, ctx, schemes, sibling_fns, current_scheme, out, seen)
+                Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+                    walk_expr(msg, ctx, schemes, sibling_fns, current_scheme, out, seen)
                 }
+                Stmt::Leak(args) | Stmt::Plot { args } => {
+                    for a in args {
+                        walk_expr(&a.value, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                }
+                Stmt::Print(args) | Stmt::Log(args) => {
+                    for a in args {
+                        walk_expr(a, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                }
+                Stmt::Return(opt) | Stmt::Break(opt) => {
+                    if let Some(e) = opt {
+                        walk_expr(e, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                }
+                Stmt::Abort(_) | Stmt::Continue => {}
                 Stmt::For { iter, body, .. } => {
                     walk_expr(iter, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    walk_stmts(body, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
+                Stmt::While {
+                    cond,
+                    expected_iters,
+                    body,
+                } => {
+                    walk_expr(cond, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    if let Some(n) = expected_iters {
+                        walk_expr(n, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                    walk_stmts(body, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
+                Stmt::Loop { body } => {
                     walk_stmts(body, ctx, schemes, sibling_fns, current_scheme, out, seen);
                 }
                 Stmt::If { cond, then_branch, else_branch } => {
@@ -199,10 +286,78 @@ pub(super) fn collect_derived_source(ast: &proofoven_syntax::SourceFile) -> Vec<
                         walk_stmts(eb, ctx, schemes, sibling_fns, current_scheme, out, seen);
                     }
                 }
+                Stmt::Match { scrutinee, arms } => {
+                    walk_expr(scrutinee, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    for (_, arm_body) in arms {
+                        walk_stmts(arm_body, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                }
+                Stmt::StepRound { round } => {
+                    walk_expr(round, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
+                Stmt::Time { expr, iters, .. } => {
+                    walk_expr(expr, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    if let Some(n) = iters {
+                        walk_expr(n, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                }
+                Stmt::BigO { target, vary } => {
+                    walk_expr(target, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    for (_, v) in vary {
+                        walk_expr(v, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                }
                 Stmt::Assert { cond, .. } | Stmt::Verify { cond, .. } => {
                     walk_expr(cond, ctx, schemes, sibling_fns, current_scheme, out, seen)
                 }
-                _ => {}
+            }
+        }
+    }
+
+    fn walk_proto_stmts(
+        pstmts: &[Spanned<ProtoStmt>],
+        ctx: &proofoven_ir::invert::DeriveContext,
+        schemes: &[proofoven_ir::schemes::SchemeInfo],
+        sibling_fns: &BTreeMap<String, FnDecl>,
+        current_scheme: Option<(&str, Option<&str>)>,
+        out: &mut Vec<(String, String, String)>,
+        seen: &mut BTreeSet<(String, String)>,
+    ) {
+        for ps in pstmts {
+            match &ps.node {
+                ProtoStmt::State(binds) => {
+                    for (_, e) in binds {
+                        walk_expr(e, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                }
+                ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
+                    walk_proto_stmts(body, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
+                ProtoStmt::LoopRound { range, body, .. } => {
+                    walk_expr(range, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    walk_proto_stmts(body, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
+                ProtoStmt::PartyBlock { body, .. } => {
+                    walk_stmts(body, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
+                ProtoStmt::SendArrow { msg, .. } => {
+                    walk_expr(msg, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
+                ProtoStmt::OnHandler {
+                    args, guard, body, ..
+                } => {
+                    for a in args {
+                        walk_expr(a, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                    if let Some(g) = guard {
+                        walk_expr(g, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                    }
+                    walk_stmts(body, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
+                ProtoStmt::Stmt(st) => {
+                    let single = vec![proofoven_syntax::Spanned::new(st.clone(), ps.span)];
+                    walk_stmts(&single, ctx, schemes, sibling_fns, current_scheme, out, seen);
+                }
             }
         }
     }
@@ -287,16 +442,122 @@ pub(super) fn collect_derived_source(ast: &proofoven_syntax::SourceFile) -> Vec<
                     let stmts = &decl.body;
                     walk_stmts(stmts, ctx, schemes, &BTreeMap::new(), None, out, seen);
                 }
-                TopDecl::Test { body, .. }
+                TopDecl::Protocol { body, .. } | TopDecl::Functionality { body, .. } => {
+                    walk_proto_stmts(body, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                }
+                TopDecl::Game { patches, body, .. } => {
+                    for patch in patches {
+                        match &patch.node {
+                            GamePatch::Replace {
+                                target,
+                                replacement,
+                            } => {
+                                walk_expr(target, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                                walk_expr(
+                                    replacement,
+                                    ctx,
+                                    schemes,
+                                    &BTreeMap::new(),
+                                    None,
+                                    out,
+                                    seen,
+                                );
+                            }
+                            GamePatch::OnHandler {
+                                args, guard, body, ..
+                            } => {
+                                for a in args {
+                                    walk_expr(a, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                                }
+                                if let Some(g) = guard {
+                                    walk_expr(g, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                                }
+                                walk_stmts(body, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                            }
+                            GamePatch::Stmt(st) => {
+                                let single =
+                                    vec![proofoven_syntax::Spanned::new(st.clone(), patch.span)];
+                                walk_stmts(
+                                    &single,
+                                    ctx,
+                                    schemes,
+                                    &BTreeMap::new(),
+                                    None,
+                                    out,
+                                    seen,
+                                );
+                            }
+                        }
+                    }
+                    walk_stmts(body, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                }
+                TopDecl::Const { value, .. } => {
+                    walk_expr(value, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                }
+                TopDecl::SBox {
+                    where_binds,
+                    table,
+                    body,
+                    ..
+                } => {
+                    for (_, e) in where_binds {
+                        walk_expr(e, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                    }
+                    if let Some(tbl) = table {
+                        for e in tbl {
+                            walk_expr(e, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                        }
+                    }
+                    walk_stmts(body, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                }
+                TopDecl::Assumption { body, games, .. } => {
+                    walk_stmts(body, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                    walk_decls(games, prefix, ctx, schemes, out, seen);
+                }
+                TopDecl::Reduction { body, methods, .. } => {
+                    walk_stmts(body, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                    walk_decls(methods, prefix, ctx, schemes, out, seen);
+                }
+                TopDecl::ZkTx { state, requires, .. } => {
+                    for (_, e) in state {
+                        walk_expr(e, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                    }
+                    walk_stmts(requires, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                }
+                TopDecl::Scenario { steps, expects, .. } => {
+                    walk_stmts(steps, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                    for e in expects {
+                        walk_expr(e, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                    }
+                }
+                TopDecl::Simulator { body, .. }
+                | TopDecl::Oracle { body, .. }
+                | TopDecl::Stub { body, .. }
+                | TopDecl::Detector { body, .. }
+                | TopDecl::AttackModel { body, .. }
+                | TopDecl::Refine { body, .. }
+                | TopDecl::Test { body, .. }
                 | TopDecl::Property { body, .. }
                 | TopDecl::Bench { body, .. } => {
                     walk_stmts(body, ctx, schemes, &BTreeMap::new(), None, out, seen);
+                }
+                TopDecl::Theorem { refine, .. } => {
+                    walk_stmts(refine, ctx, schemes, &BTreeMap::new(), None, out, seen);
                 }
                 TopDecl::Stmt(st) => {
                     let single = vec![proofoven_syntax::Spanned::new(st.clone(), item.span)];
                     walk_stmts(&single, ctx, schemes, &BTreeMap::new(), None, out, seen);
                 }
-                _ => {}
+                TopDecl::Level(_)
+                | TopDecl::Import(_)
+                | TopDecl::SecParam { .. }
+                | TopDecl::TypeAlias { .. }
+                | TopDecl::Struct { .. }
+                | TopDecl::Enum { .. }
+                | TopDecl::SchemeAlias { .. }
+                | TopDecl::Impl { .. }
+                | TopDecl::Sketch { .. }
+                | TopDecl::Lemma { .. } => {}
             }
         }
     }

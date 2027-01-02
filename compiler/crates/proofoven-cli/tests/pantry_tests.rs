@@ -325,7 +325,7 @@ fn pantry_manifest_flag_and_audit_hygiene_checks() {
 
     let manifest_path = proj_dir.join("ProofOven.kitchen");
 
-    // Run `pantry install` from parent dir using `--manifest`
+    // `pantry install` must refuse revoked/yanked versions before touching manifest or lockfile.
     let inst = run_oven_in(
         &root,
         &[
@@ -340,7 +340,53 @@ fn pantry_manifest_flag_and_audit_hygiene_checks() {
             "json",
         ],
     );
-    assert_ok(&inst, "pantry install with --manifest");
+    assert!(
+        !inst.status.success(),
+        "pantry install must refuse revoked version, got:\n{}",
+        stdout_str(&inst)
+    );
+    let inst_json: serde_json::Value =
+        serde_json::from_str(&stdout_str(&inst)).expect("valid json");
+    assert_eq!(inst_json["ok"], false);
+    assert!(
+        inst_json["error"]
+            .as_str()
+            .is_some_and(|e| e.to_ascii_lowercase().contains("revoked")),
+        "expected revoked refusal error, got: {inst_json}"
+    );
+
+    // Initialize lockfile, then inject a revoked entry directly into ProofOven.kitchen
+    // (and proofoven.lock, since `pantry audit` checks `lock.packages` for `category: "revoked"`).
+    let up = run_oven_in(
+        &root,
+        &[
+            "pantry",
+            "up",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_ok(&up, "pantry up with --manifest");
+
+    let mut kitchen_raw = fs::read_to_string(&manifest_path).unwrap();
+    if kitchen_raw.contains("[dependencies]") {
+        kitchen_raw = kitchen_raw.replace(
+            "[dependencies]",
+            "[dependencies]\nbad-revoked-pkg = \"0.0.0-revoked\"",
+        );
+    } else {
+        kitchen_raw.push_str("\n[dependencies]\nbad-revoked-pkg = \"0.0.0-revoked\"\n");
+    }
+    fs::write(&manifest_path, kitchen_raw).unwrap();
+
+    let lock_path = proj_dir.join("proofoven.lock");
+    let mut lock_raw = fs::read_to_string(&lock_path).unwrap();
+    lock_raw.push_str(
+        "\n[packages.bad-revoked-pkg]\nversion = \"0.0.0-revoked\"\nreq = \"0.0.0-revoked\"\nsource = \"registry\"\nblake3 = \"0000000000000000000000000000000000000000000000000000000000000000\"\nrevoked = true\n",
+    );
+    fs::write(&lock_path, lock_raw).unwrap();
 
     // Audit should flag the revoked package
     let audit = run_oven_in(

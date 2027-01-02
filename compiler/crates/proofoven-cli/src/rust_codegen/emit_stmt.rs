@@ -1,9 +1,9 @@
 use super::analysis_collect::collect_mutated_vars_stmts;
 use super::emit_core::Codegen;
+use super::ident::mangle_rust_ident;
 use super::types::RustType;
 use proofoven_syntax::{Expr, Pattern, Stmt};
-use std::collections::HashSet;
-use std::fmt::Write as _;
+use std::collections::BTreeSet;
 
 impl Codegen {
     pub(super) fn emit_stmt(
@@ -21,6 +21,7 @@ impl Codegen {
                 };
                 match pattern {
                     Pattern::Ident(name) => {
+                        let rname = mangle_rust_ident(name);
                         let existing = if self.is_local_var(name) {
                             self.lookup_var(name)
                         } else {
@@ -29,7 +30,7 @@ impl Codegen {
                         if let Some(target_ty) = existing {
                             let (expr_code, expr_ty) = self.emit_expr(&value.node, Some(&target_ty))?;
                             let coerced = self.coerce(expr_code, &expr_ty, &target_ty)?;
-                            Ok(format!("{pad}{name} = {coerced};\n"))
+                            Ok(format!("{pad}{rname} = {coerced};\n"))
                         } else {
                             let promoted = if expected_ty.is_none() {
                                 self.lookup_promoted_local(name)
@@ -44,7 +45,7 @@ impl Codegen {
                             let coerced = self.coerce(expr_code, &expr_ty, &target_ty)?;
                             self.define_var(name, target_ty.clone());
                             Ok(format!(
-                                "{pad}let mut {name}: {} = {coerced};\n",
+                                "{pad}let mut {rname}: {} = {coerced};\n",
                                 target_ty.to_rust_str()
                             ))
                         }
@@ -75,13 +76,14 @@ impl Codegen {
                         let coerced_val = self.coerce(val_code, &val_ty, &elem_ty)?;
                         let idx_tmp = self.next_tmp();
                         let val_tmp = self.next_tmp();
+                        let rbase = mangle_rust_ident(base);
                         if is_fixed_arr {
                             Ok(format!(
-                                "{pad}let {idx_tmp}: usize = ({idx_code}) as usize;\n{pad}let {val_tmp} = {coerced_val};\n{pad}{base}[{idx_tmp}] = {val_tmp};\n"
+                                "{pad}let {idx_tmp}: usize = ({idx_code}) as usize;\n{pad}let {val_tmp} = {coerced_val};\n{pad}{rbase}[{idx_tmp}] = {val_tmp};\n"
                             ))
                         } else {
                             Ok(format!(
-                                "{pad}let {idx_tmp}: usize = ({idx_code}) as usize;\n{pad}let {val_tmp} = {coerced_val};\n{pad}__po_set_grow(&mut {base}, {idx_tmp}, {val_tmp});\n"
+                                "{pad}let {idx_tmp}: usize = ({idx_code}) as usize;\n{pad}let {val_tmp} = {coerced_val};\n{pad}__po_set_grow(&mut {rbase}, {idx_tmp}, {val_tmp});\n"
                             ))
                         }
                     }
@@ -96,20 +98,21 @@ impl Codegen {
                         for (i, (p, t)) in pats.iter().zip(elem_tys.iter()).enumerate() {
                             match p {
                                 Pattern::Ident(n) => {
+                                    let rn = mangle_rust_ident(n);
                                     if self.is_local_var(n) {
-                                        let target_ty = self.lookup_var(n).unwrap();
+                                        let target_ty = self
+                                            .lookup_var(n)
+                                            .ok_or_else(|| format!("missing local type for `{n}`"))?;
                                         let coerced = self.coerce(format!("{tmp}.{i}"), t, &target_ty)?;
-                                        writeln!(&mut out, "{pad}{n} = {coerced};").unwrap();
+                                        out.push_str(&format!("{pad}{rn} = {coerced};\n"));
                                     } else {
                                         let owned_t = t.to_owned_value_type();
                                         let coerced = self.coerce(format!("{tmp}.{i}"), t, &owned_t)?;
                                         self.define_var(n, owned_t.clone());
-                                        writeln!(
-                                            &mut out,
-                                            "{pad}let mut {n}: {} = {coerced};",
+                                        out.push_str(&format!(
+                                            "{pad}let mut {rn}: {} = {coerced};\n",
                                             owned_t.to_rust_str()
-                                        )
-                                        .unwrap();
+                                        ));
                                     }
                                 }
                                 Pattern::Wildcard => {}
@@ -122,11 +125,16 @@ impl Codegen {
                 }
             }
             Stmt::For { var, iter, body } => {
-                let mut mutated = HashSet::new();
+                let mut mutated = BTreeSet::new();
                 collect_mutated_vars_stmts(body, &mut mutated);
                 let (bind_name, iter_code, elem_ty) =
                     self.emit_for_header(var, &iter.node, Some(&mutated))?;
-                let mut out = format!("{pad}for {bind_name} in {iter_code} {{\n");
+                let cbind = if bind_name == "_" {
+                    "_".to_string()
+                } else {
+                    mangle_rust_ident(&bind_name)
+                };
+                let mut out = format!("{pad}for {cbind} in {iter_code} {{\n");
                 self.push_scope();
                 if bind_name != "_" {
                     self.define_var(&bind_name, elem_ty);
@@ -276,7 +284,7 @@ impl Codegen {
         &mut self,
         var: &Pattern,
         iter: &Expr,
-        mutated_in_body: Option<&HashSet<String>>,
+        mutated_in_body: Option<&BTreeSet<String>>,
     ) -> Result<(String, String, RustType), String> {
         let bind_name = match var {
             Pattern::Ident(n) => n.clone(),

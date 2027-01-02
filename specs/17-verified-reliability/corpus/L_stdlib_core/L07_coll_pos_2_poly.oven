@@ -22,7 +22,7 @@ test "conversions multi-type":
   assert(bytes([0x01, 0x02, 0xff]) == hex"0102ff")
   assert(bytes(Byte(0x0a)) == hex"0a")
   assert(bits(0x0102, 16) == hex"0102")
-  assert(len(bits(1, 256)) == 32)
+  assert(len(bits(1, 256)) == 256)
   assert(len(set()) == 0)
   assert(list(hex"0102") == [Byte(1), Byte(2)])
   assert(list("ab") == ["a", "b"])

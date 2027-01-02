@@ -75,7 +75,7 @@ pub(super) fn key_reuse_relations(
 
 fn value_to_raw_bytes(v: &Value) -> Option<Vec<u8>> {
     match v {
-        Value::Bytes(bs) if !bs.is_empty() => Some(bs.clone()),
+        Value::Bytes(bs) | Value::Bits { bytes: bs, .. } if !bs.is_empty() => Some(bs.clone()),
         Value::Int(n) if *n >= 0 => Some((*n as u64).to_be_bytes().to_vec()),
         _ => None,
     }

@@ -27,7 +27,14 @@ pub fn cmd_bench(
         .filter(is_hard_static_error)
         .collect();
     if !static_errors.is_empty() {
-        if cfg.is_json() {
+        if cfg.is_sarif() {
+            cfg.print_json(&crate::sarif::build_sarif(
+                "bench",
+                &display,
+                &source,
+                &static_errors,
+            ));
+        } else if cfg.is_json() {
             cfg.print_json(&serde_json::json!({
                 "ok": false,
                 "verdict": OvenVerdict::Raw,
@@ -90,6 +97,11 @@ pub fn cmd_bench(
             return 1;
         }
     };
+
+    if cfg.is_sarif() {
+        cfg.print_json(&crate::sarif::build_sarif("bench", &display, &source, &[]));
+        return 0;
+    }
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({

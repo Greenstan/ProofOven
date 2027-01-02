@@ -117,7 +117,7 @@ pub fn run_pure_verification_pipeline_on_ast(
         static_diags.extend(check_adequacy(&compiled.ir));
         if cfg.strict && matches!(compiled.ir.level, Level::L2 | Level::L3) {
             for d in &mut static_diags {
-                if d.code == "W_ADEQ_MISSING_PARTIES" {
+                if matches!(d.code.as_str(), "W_ADEQ_MISSING_PARTIES" | "W_MISSING_ZKP_VFY") {
                     d.severity = Severity::Error;
                     d.verdict_impact = OvenVerdict::Underbaked;
                 }
@@ -140,6 +140,20 @@ pub fn run_pure_verification_pipeline_on_ast(
         run_pure_stage2_core(&ast, &compiled.ir, None, cfg, &mut stage_audits);
     let (claims, unclaimed_witnesses) =
         run_pure_stage2_gate(&ast, &compiled.ir, source_label, &mut analysis);
+    if cfg.strict {
+        let mut escalated = false;
+        for d in &mut analysis.diagnostics {
+            if d.code == "W_HEURISTIC_FINDING" && d.severity != Severity::Error {
+                d.severity = Severity::Error;
+                d.verdict_impact = OvenVerdict::Underbaked;
+                escalated = true;
+            }
+        }
+        if escalated {
+            analysis.verdict =
+                crate::diags::combine_verdict(analysis.verdict, OvenVerdict::Underbaked);
+        }
+    }
 
     let empty_idx = BTreeSet::new();
     let empty_protos = BTreeSet::new();

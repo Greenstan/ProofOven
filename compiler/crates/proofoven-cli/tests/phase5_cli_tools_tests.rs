@@ -52,10 +52,7 @@ import std.assump.DDH
 module CleanArtifact(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
 
-  protocol CleanPing
-    assuming DDH(G)
-    threat semi-honest
-  :
+  protocol CleanPing:
     parties: [Alice, Bob]
     round 1:
       Alice: x <-$ Z_q
@@ -97,10 +94,7 @@ import std.assump.{DDH, DLOG}
 module ParBakedArtifact(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
 
-  protocol DraftProto
-    assuming DDH(G), DLOG(G)
-    threat semi-honest
-  :
+  protocol DraftProto:
     parties: [Prover, Verifier]
     round 1:
       Prover: r <-$ Z_q
@@ -148,7 +142,7 @@ fn cook_rust_certify_emits_lean_cert_and_verifies_with_lean4() {
     assert!(out_unverified.status.success());
     let json_unv: serde_json::Value =
         serde_json::from_slice(&out_unverified.stdout).expect("parse JSON output");
-    assert_eq!(json_unv["cert"]["lean_status"], "not_verified");
+    assert_eq!(json_unv["cert"]["lean_status"], "unverified_structural_only");
     assert_eq!(json_unv["cert"]["lean_verified"], false);
 
     // With `--verify`, live Lean 4 verification runs when `lake` is available.

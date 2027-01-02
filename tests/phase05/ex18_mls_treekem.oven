@@ -155,7 +155,7 @@ test "ex18_mls_treekem_4member_ratchet_tree_and_epoch_derivation":
 
   // Member 0 issues UpdatePath commit for Epoch 1 -> derives p01 and root secrets
   leaf0_commit1 = 70717
-  p01_secret1 = SHA256(Utf8("p01:e1:") || [leaf0_commit1])
+  p01_secret1 = SHA256(Utf8("p01:e1:") || to_bytes_be(leaf0_commit1, 4))
   root_secret1 = SHA256(p01_secret1 || Utf8("root:e1"))
 
   // Encrypt root_secret1 to copath node p23 via Ristretto255 DH + AES-GCM
@@ -181,7 +181,7 @@ test "ex18_mls_treekem_4member_ratchet_tree_and_epoch_derivation":
 
   // Epoch 2: Member 0 performs proactive on_heal UpdatePath commit
   leaf0_healed = 91921
-  p01_secret2 = SHA256(Utf8("p01:e2:") || [leaf0_healed])
+  p01_secret2 = SHA256(Utf8("p01:e2:") || to_bytes_be(leaf0_healed, 4))
   root_secret2 = SHA256(p01_secret2 || Utf8("root:e2"))
 
   eph2 = 95957

@@ -122,14 +122,15 @@ fn evaluate_source_bake_verdict(
         return (prover_report.verdict, codes, detail);
     }
 
-    // Stage 4: V3 / Kernel Certification (pure-Rust CoreV3 mirror)
+    // Stage 4: V3 / Kernel Certification (live Lean 4 when lean_root is explicitly provided, R4-PRV-09)
+    let use_lean_both = lean_root_opt.is_some();
     let s4_opts = Stage4CertOptions {
         export_lean: None,
         emit_cert: None,
         lean_root_override: lean_root_opt,
-        certify_rust: true,
+        certify_rust: !use_lean_both,
         certify_lean: false,
-        certify_both: false,
+        certify_both: use_lean_both,
         strict: false,
         no_lean: false,
         no_certify: false,
@@ -263,13 +264,14 @@ pub fn cmd_mutate_source(
     for cand in candidates {
         let (verdict, codes, detail) =
             evaluate_source_bake_verdict(&cand.mutated_source, &path_label, stem, lean_root_opt);
-        let killed = verdict != OvenVerdict::Baked;
+        // R4-PRV-09: Exclude Stage-1 parse/type `Raw` errors from semantic kill count.
+        let killed = !matches!(verdict, OvenVerdict::Baked | OvenVerdict::Raw);
         let observed_code = codes.first().cloned().unwrap_or_else(|| "NONE".to_string());
         rows.push(MutantResultRow {
             id: cand.id.to_string(),
             target: cand.target.to_string(),
             description: cand.description.to_string(),
-            expected_codes: vec!["NOT_BAKED".to_string()],
+            expected_codes: vec!["NOT_BAKED_NON_RAW".to_string()],
             observed_code,
             observed_verdict: verdict,
             killed,

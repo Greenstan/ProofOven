@@ -2,7 +2,7 @@ use crate::common::emit_io_error;
 use crate::render::{make_table, render_card, RenderConfig};
 use comfy_table::{Cell, Color};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,15 +30,72 @@ struct Tier2PackStatus {
     description: &'static str,
 }
 
-fn probe_tool(cmd: &str, args: &[&str]) -> Option<String> {
-    let mut candidates = vec![PathBuf::from(cmd)];
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn push_pack_dirs(base: &Path, pack_short: Option<&str>, out: &mut Vec<PathBuf>) {
+    let packs_root = base.join("packs");
+    let shorts: Vec<&str> = match pack_short {
+        Some(s) => vec![s],
+        None => vec!["smt", "verify-rust", "groebner", "sieving", "lean"],
+    };
+    for short in shorts {
+        let pd = packs_root.join(short);
+        out.push(pd.join("bin"));
+        out.push(pd);
+    }
+}
+
+fn tool_candidate_paths(cmd: &str, pack_short: Option<&str>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(pantry_dir) = std::env::var("PROOFOVEN_PANTRY_DIR")
+        && !pantry_dir.trim().is_empty()
+    {
+        push_pack_dirs(Path::new(pantry_dir.trim()), pack_short, &mut dirs);
+    }
+    if let Some(short) = pack_short {
+        dirs.extend(crate::pantry::verified_local_pack_dirs(short));
+    }
     if let Ok(home) = std::env::var("HOME") {
         let h = PathBuf::from(home);
-        candidates.push(h.join(".elan/bin").join(cmd));
-        candidates.push(h.join(".local/bin").join(cmd));
-        candidates.push(h.join(".cargo/bin").join(cmd));
+        push_pack_dirs(&h.join(".proofoven/pantry"), pack_short, &mut dirs);
+        dirs.push(h.join(".elan/bin"));
+        dirs.push(h.join(".local/bin"));
+        dirs.push(h.join(".cargo/bin"));
     }
-    for bin in candidates {
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            dirs.push(dir);
+        }
+    }
+    dirs.into_iter().map(|d| d.join(cmd)).collect()
+}
+
+fn probe_tool(cmd: &str, args: &[&str], pack_short: Option<&str>) -> Option<String> {
+    for bin in tool_candidate_paths(cmd, pack_short) {
+        if !is_executable_file(&bin) {
+            continue;
+        }
+        if let Some(short) = pack_short
+            && !crate::pantry::verify_local_pack_binary(&bin, short)
+        {
+            continue;
+        }
         if let Ok(out) = Command::new(&bin).args(args).output() {
             if out.status.success() {
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -55,27 +112,15 @@ fn probe_tool(cmd: &str, args: &[&str]) -> Option<String> {
     None
 }
 
-fn which_exists(cmd: &str) -> bool {
-    let mut candidates = vec![PathBuf::from(cmd)];
-    if let Ok(home) = std::env::var("HOME") {
-        let h = PathBuf::from(home);
-        candidates.push(h.join(".elan/bin").join(cmd));
-        candidates.push(h.join(".local/bin").join(cmd));
-        candidates.push(h.join(".cargo/bin").join(cmd));
+fn which_exists(cmd: &str, pack_short: Option<&str>) -> bool {
+    let direct = Path::new(cmd);
+    if direct.is_absolute() {
+        return is_executable_file(direct);
     }
-    for bin in &candidates {
-        if bin.is_absolute() && bin.exists() {
-            return true;
-        }
-    }
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            if dir.join(cmd).exists() {
-                return true;
-            }
-        }
-    }
-    false
+    tool_candidate_paths(cmd, pack_short).iter().any(|cand| {
+        is_executable_file(cand)
+            && pack_short.is_none_or(|s| crate::pantry::verify_local_pack_binary(cand, s))
+    })
 }
 
 pub fn cmd_workers(action: &str, cfg: &RenderConfig) -> i32 {
@@ -117,13 +162,13 @@ pub fn cmd_workers(action: &str, cfg: &RenderConfig) -> i32 {
     ];
 
     let toolchains = vec![
-        ("lean", &["--version"][..], "Live L3 ProofCertificateV1 kernel"),
-        ("z3", &["--version"][..], "External SMT/QF_BV/QF_LIA solver"),
-        ("tectonic", &["--version"][..], "Self-contained XeTeX PDF compiler"),
+        ("lean", &["--version"][..], Some("lean"), "Live L3 ProofCertificateV1 kernel"),
+        ("z3", &["--version"][..], Some("smt"), "External SMT/QF_BV/QF_LIA solver"),
+        ("tectonic", &["--version"][..], None, "Self-contained XeTeX PDF compiler"),
     ]
     .into_iter()
-    .map(|(name, args, role)| {
-        let version = probe_tool(name, args);
+    .map(|(name, args, pack_short, role)| {
+        let version = probe_tool(name, args, pack_short);
         ExternalToolStatus {
             name,
             available: version.is_some(),
@@ -164,9 +209,10 @@ pub fn cmd_workers(action: &str, cfg: &RenderConfig) -> i32 {
     let tier2_packs: Vec<Tier2PackStatus> = pack_specs
         .iter()
         .map(|(name, bins, desc)| {
+            let short = name.strip_prefix("@pack/");
             let detected: Vec<String> = bins
                 .iter()
-                .filter(|b| which_exists(b))
+                .filter(|b| which_exists(b, short))
                 .map(|b| (*b).to_string())
                 .collect();
             Tier2PackStatus {

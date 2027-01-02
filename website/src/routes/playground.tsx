@@ -277,7 +277,7 @@ function PlaygroundPage() {
       return {
         kind: 'lean' as const,
         filename: 'ProofOvenCert.lean',
-        label: 'Generated Lean 4 Certificate (.lean)',
+        label: 'Draft Lean 4 (.lean, unverified — Lean 4 not executed)',
         content: String(runState.result.lean_code),
       }
     }
@@ -584,7 +584,7 @@ function PlaygroundPage() {
                 label={
                   activeCmd === 'cook_latex'
                     ? 'LaTeX (.tex)'
-                    : 'Lean 4 Cert (.lean)'
+                    : 'Draft Lean 4 (.lean)'
                 }
               />
               <TabBtn
@@ -812,14 +812,16 @@ function StructuredOutput({ runState }: { runState: RunState }) {
             Verdict
           </span>
           <span
-            className={`rounded-full px-3 py-1 font-mono text-xs font-bold ${
-              String(res.verdict).toLowerCase().includes('burnt')
-                ? 'bg-red-500/15 text-red-700 dark:text-red-300'
-                : String(res.verdict).toLowerCase().includes('baked') &&
-                    !String(res.verdict).toLowerCase().includes('under')
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-            }`}
+            className={`rounded-full px-3 py-1 font-mono text-xs font-bold ${(() => {
+              const v = String(res.verdict).toLowerCase().trim()
+              if (v.includes('burnt')) {
+                return 'bg-red-500/15 text-red-700 dark:text-red-300'
+              }
+              if (v === 'baked' || v === '✓ baked') {
+                return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              }
+              return 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+            })()}`}
           >
             {res.verdict}
           </span>

@@ -132,6 +132,13 @@ const MAX_OUTPUT_PAIR_MATCHES: usize = 1024;
 /// `Bytes` and scalar integer outputs, avoiding silent truncation at 16 elements and avoiding
 /// quadratic scans on large tuples/lists; falls back to pairwise scan up to
 /// `MAX_OUTPUT_PAIR_FALLBACK_SCAN` for nested lists or heterogeneous values.
+fn as_raw_bytes(v: &Value) -> Option<&[u8]> {
+    match v {
+        Value::Bytes(bs) | Value::Bits { bytes: bs, .. } => Some(bs.as_slice()),
+        _ => None,
+    }
+}
+
 fn find_matching_output_pairs(
     out: &Value,
     relation: KeyReuseRelation,
@@ -145,15 +152,15 @@ fn find_matching_output_pairs(
     let cap = xs.len().min(MAX_OUTPUT_PAIR_SCAN);
     let mut matches = Vec::new();
 
-    match (relation, m1, m2) {
-        (KeyReuseRelation::Xor, Value::Bytes(a), Value::Bytes(b))
+    match (relation, as_raw_bytes(m1), as_raw_bytes(m2)) {
+        (KeyReuseRelation::Xor, Some(a), Some(b))
             if !a.is_empty() && a.len() == b.len() && a != b =>
         {
             let diff: Vec<u8> = a.iter().zip(b.iter()).map(|(x, y)| x ^ y).collect();
             let mut seen: BTreeMap<&[u8], Vec<usize>> = BTreeMap::new();
             let mut target = vec![0u8; diff.len()];
             for (idx, val) in xs.iter().take(cap).enumerate() {
-                if let Value::Bytes(bs) = val
+                if let Some(bs) = as_raw_bytes(val)
                     && bs.len() == diff.len()
                 {
                     for i in 0..diff.len() {
@@ -169,12 +176,12 @@ fn find_matching_output_pairs(
                             }
                         }
                     }
-                    seen.entry(bs.as_slice()).or_default().push(idx);
+                    seen.entry(bs).or_default().push(idx);
                 }
             }
             return Some(matches);
         }
-        (KeyReuseRelation::Additive(modulus), Value::Bytes(a), Value::Bytes(b))
+        (KeyReuseRelation::Additive(modulus), Some(a), Some(b))
             if !a.is_empty() && a.len() == b.len() && a != b =>
         {
             if let Some(n) = modulus.map(i128::from).filter(|&q| q > 0 && q <= 256) {
@@ -186,7 +193,7 @@ fn find_matching_output_pairs(
                     .collect();
                 let mut seen: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
                 for (idx, val) in xs.iter().take(cap).enumerate() {
-                    if let Value::Bytes(bs) = val
+                    if let Some(bs) = as_raw_bytes(val)
                         && bs.len() == diff.len()
                     {
                         let key: Vec<u8> = bs.iter().map(|&x| norm(x) as u8).collect();
@@ -308,14 +315,19 @@ fn check_xor_relation_values(m1: &Value, m2: &Value, c1: &Value, c2: &Value) -> 
     if m1 == m2 || (c1 == m1 && c2 == m2) {
         return false;
     }
+    if let (Some(a), Some(b), Some(c), Some(d)) = (
+        as_raw_bytes(m1),
+        as_raw_bytes(m2),
+        as_raw_bytes(c1),
+        as_raw_bytes(c2),
+    ) {
+        return !a.is_empty()
+            && a.len() == b.len()
+            && a.len() == c.len()
+            && a.len() == d.len()
+            && (0..a.len()).all(|i| (a[i] ^ b[i]) == (c[i] ^ d[i]));
+    }
     match (m1, m2, c1, c2) {
-        (Value::Bytes(a), Value::Bytes(b), Value::Bytes(c), Value::Bytes(d)) => {
-            !a.is_empty()
-                && a.len() == b.len()
-                && a.len() == c.len()
-                && a.len() == d.len()
-                && (0..a.len()).all(|i| (a[i] ^ b[i]) == (c[i] ^ d[i]))
-        }
         (Value::List(a), Value::List(b), Value::List(c), Value::List(d)) => {
             !a.is_empty()
                 && a.len() == b.len()
@@ -349,27 +361,32 @@ fn check_additive_relation_values(
     if m1 == m2 || (c1 == m1 && c2 == m2) {
         return false;
     }
-    match (m1, m2, c1, c2) {
-        (Value::Bytes(a), Value::Bytes(b), Value::Bytes(c), Value::Bytes(d)) => {
-            let Some(n) = modulus.map(i128::from).or_else(|| value_modulus(c1)) else {
-                return false;
-            };
-            if n <= 0
-                || a.is_empty()
-                || a.len() != b.len()
-                || a.len() != c.len()
-                || a.len() != d.len()
-            {
-                return false;
-            }
-            let norm = |x: u8| (x as i128).rem_euclid(n);
-            a.iter().zip(b.iter()).zip(c.iter().zip(d.iter())).all(
-                |((&a_i, &b_i), (&c_i, &d_i))| {
-                    (norm(c_i) - norm(d_i)).rem_euclid(n)
-                        == (norm(a_i) - norm(b_i)).rem_euclid(n)
-                },
-            )
+    if let (Some(a), Some(b), Some(c), Some(d)) = (
+        as_raw_bytes(m1),
+        as_raw_bytes(m2),
+        as_raw_bytes(c1),
+        as_raw_bytes(c2),
+    ) {
+        let Some(n) = modulus.map(i128::from).or_else(|| value_modulus(c1)) else {
+            return false;
+        };
+        if n <= 0
+            || a.is_empty()
+            || a.len() != b.len()
+            || a.len() != c.len()
+            || a.len() != d.len()
+        {
+            return false;
         }
+        let norm = |x: u8| (x as i128).rem_euclid(n);
+        return a.iter().zip(b.iter()).zip(c.iter().zip(d.iter())).all(
+            |((&a_i, &b_i), (&c_i, &d_i))| {
+                (norm(c_i) - norm(d_i)).rem_euclid(n)
+                    == (norm(a_i) - norm(b_i)).rem_euclid(n)
+            },
+        );
+    }
+    match (m1, m2, c1, c2) {
         (Value::List(a), Value::List(b), Value::List(c), Value::List(d)) => {
             !a.is_empty()
                 && a.len() == b.len()
@@ -424,7 +441,7 @@ fn relation_holds(
 
 pub(super) fn value_message_bytes(v: &Value) -> u64 {
     match v {
-        Value::Bytes(b) => b.len() as u64,
+        Value::Bytes(b) | Value::Bits { bytes: b, .. } => b.len() as u64,
         Value::List(xs) => xs.iter().map(value_message_bytes).sum(),
         Value::Int(_) | Value::Byte(_) => 8,
         Value::BigInt(_) | Value::ModInt { .. } => 16,

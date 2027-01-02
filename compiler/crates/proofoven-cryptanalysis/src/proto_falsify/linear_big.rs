@@ -26,13 +26,15 @@ fn value_to_big_bits(v: &Value, canon: &CanonType) -> Option<(num_bigint::BigUin
             (*len as usize) * 8
         }
         CanonType::Bytes => match v {
-            Value::Bytes(bs) if bs.len() >= 2 && bs.len() <= 64 => bs.len() * 8,
+            Value::Bytes(bs) | Value::Bits { bytes: bs, .. } if bs.len() >= 2 && bs.len() <= 64 => {
+                bs.len() * 8
+            }
             _ => return None,
         },
         _ => return None,
     };
     let n = match v {
-        Value::Bytes(bs) => BigUint::from_bytes_be(bs),
+        Value::Bytes(bs) | Value::Bits { bytes: bs, .. } => BigUint::from_bytes_be(bs),
         Value::BigInt(bi) => bi.to_biguint()?,
         Value::Int(i) if *i >= 0 => BigUint::from(*i as u128),
         Value::List(xs) => {

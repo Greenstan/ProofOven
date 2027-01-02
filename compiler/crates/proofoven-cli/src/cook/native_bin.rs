@@ -161,7 +161,7 @@ pub(super) fn compile_to_native_bin(
             let sec = vec![
                 format!("Source   {}", cfg.bold(source_path)),
                 format!("Backend  {}", cfg.emerald("native-rust (#![forbid(unsafe_code)])")),
-                format!("Entry    {}", "(standalone fn main)"),
+                format!("Entry    {}", "(standalone fn main; no --eval/--input harness)"),
                 format!("Binary   {} ({size_bytes} bytes)", cfg.cyan(&out_path.display().to_string())),
             ];
             print!(

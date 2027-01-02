@@ -52,6 +52,7 @@ pub(super) fn run_scheme_roundtrip_checks_for_bake(
         if let Some(trials) = property_trials {
             eval_opts.default_property_trials = Some(trials);
         }
+        crate::common::apply_discovered_io_sandbox(&mut eval_opts, Some(file));
         property_seed_notice = Some(if used_os_seed {
             format!(
                 "scheme property checks use OS entropy seed 0x{:016x} (--seed os)",

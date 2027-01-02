@@ -1,5 +1,5 @@
 use proofoven_syntax::{Param, Spanned, Stmt};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const MAX_STACK_ARRAY_LEN: usize = 256;
 const MAX_STACK_ARRAY_BYTES: usize = 2048;
@@ -172,9 +172,9 @@ pub(super) struct PreparedFn {
 
 /// Static analysis results shared across codegen.
 pub(super) struct ProgramAnalysis {
-    pub(super) fn_sigs: HashMap<String, FnSig>,
-    pub(super) local_types: HashMap<String, HashMap<String, RustType>>,
-    pub(super) lut_fns: HashSet<String>,
-    pub(super) recursive_fns: HashSet<String>,
-    pub(super) const_ints: HashMap<String, i64>,
+    pub(super) fn_sigs: BTreeMap<String, FnSig>,
+    pub(super) local_types: BTreeMap<String, BTreeMap<String, RustType>>,
+    pub(super) lut_fns: BTreeSet<String>,
+    pub(super) recursive_fns: BTreeSet<String>,
+    pub(super) const_ints: BTreeMap<String, i64>,
 }

@@ -161,6 +161,7 @@ pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
         );
     } else {
         let mut used_names: BTreeMap<String, usize> = BTreeMap::new();
+        let mut used_ir_items = vec![false; ir.theorem_items.len()];
         for thm in &report.theorems {
             let base = sanitize_ident(&thm.theorem_name).to_ascii_lowercase();
             let count = used_names.entry(base.clone()).or_insert(0);
@@ -171,7 +172,21 @@ pub fn emit_lean_certificate(ir: &TypedIr, report: &ProverReport) -> String {
                 format!("{base}_{count}")
             };
 
-            let item = ir.theorem_items.iter().find(|t| t.name == thm.theorem_name);
+            let item = ir
+                .theorem_items
+                .iter()
+                .enumerate()
+                .find(|(idx, t)| !used_ir_items[*idx] && t.name == thm.theorem_name)
+                .or_else(|| {
+                    ir.theorem_items.iter().enumerate().find(|(idx, t)| {
+                        !used_ir_items[*idx]
+                            && t.name.rsplit('.').next().unwrap_or(&t.name) == thm.theorem_name
+                    })
+                })
+                .map(|(idx, t)| {
+                    used_ir_items[idx] = true;
+                    t
+                });
             let digest = effective_protocol_digest(ir, Some(thm));
             let claim = classify_claim(thm, item);
             let assumptions = collect_assumptions(thm, item);

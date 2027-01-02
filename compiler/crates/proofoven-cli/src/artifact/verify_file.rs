@@ -5,8 +5,8 @@ use proofoven_cryptanalysis::AttackOptions;
 use proofoven_ir::audit_types::{StageAudit, StageRunStatus};
 use proofoven_ir::{OvenVerdict, Severity};
 use proofoven_pipeline::{
-    classify_theorem_provenance, combine_verdict, run_pure_verification_pipeline_on_ast,
-    PurePipelineConfig,
+    classify_theorem_provenance, collect_uncovered_security_target_diags, combine_verdict,
+    run_pure_verification_pipeline_on_ast, PurePipelineConfig,
 };
 use proofoven_syntax::Level;
 use std::collections::BTreeSet;
@@ -38,6 +38,7 @@ fn make_parse_error_report(
             open_admits: 0,
             errors: error_count,
             attack_witnesses: 0,
+            unclaimed_verified_witnesses: 0,
             tests_total: 0,
             tests_passed: 0,
             tests_failed: 0,
@@ -108,8 +109,12 @@ pub(super) fn verify_single_oven_file(
     }
 
     let has_no_claims = out.claims.claims.is_empty();
+    let mut unclaimed_verified_witnesses = 0usize;
     if has_no_claims {
         for w in &out.unclaimed_witnesses {
+            if w.reexecuted_verified || w.diagnostic.verdict_impact == OvenVerdict::Burnt {
+                unclaimed_verified_witnesses += 1;
+            }
             details.push(format!(
                 "unclaimed cryptanalysis witness (non-burning, run `oven attack`): {} ({})",
                 w.attack_id, w.target_name
@@ -136,31 +141,8 @@ pub(super) fn verify_single_oven_file(
             (0, 0, 0)
         };
 
-    // Stage 1b/2b information-flow details (exact formatting preserved from `artifact.rs`).
-    let infoflow_errors: Vec<_> = out
-        .infoflow_report
-        .as_ref()
-        .map(|r| {
-            r.findings
-                .iter()
-                .filter(|f| f.code == "E_INFOFLOW_SECRET_LEAK")
-                .collect()
-        })
-        .unwrap_or_default();
-    let infoflow_diags_err_count = out
-        .infoflow_diags
-        .iter()
-        .filter(|d| d.severity == Severity::Error && d.code == "E_INFOFLOW_SECRET_LEAK")
-        .count();
-    for f in &infoflow_errors {
-        details.push(format!(
-            "[E_INFOFLOW_SECRET_LEAK] protocol `{}` leaks secret `{}` to `{}`",
-            f.protocol, f.variable, f.sink
-        ));
-    }
-    let infoflow_error_count = infoflow_errors.len().max(infoflow_diags_err_count);
-
-    // Stage 3 prover & uncovered-security-declaration details.
+    // Stage 3 prover metadata (infoflow & uncovered coverage are finalized after Stage 4 V3
+    // so theorems certified by Stage 4 V3 / `CoreV3Sim` are not prematurely blocked).
     let theorem_count = out
         .prover_report
         .as_ref()
@@ -193,9 +175,6 @@ pub(super) fn verify_single_oven_file(
     } else {
         0
     };
-    for d in &out.uncovered_diags {
-        details.push(format!("[{}] {}", d.code, d.message));
-    }
 
     // Phase 11 Step 7 (Wave 7): L3 scheme correctness gate (same fail-closed rule as `oven bake`).
     let l3_correct = if ir.level == Level::L3 {
@@ -276,16 +255,11 @@ pub(super) fn verify_single_oven_file(
     if let Some(ref prover_report) = out.prover_report {
         verdict = combine_verdict(verdict, prover_report.verdict);
     }
-    if infoflow_error_count > 0 || out.uncovered_underbaked {
-        verdict = combine_verdict(verdict, OvenVerdict::Underbaked);
-    }
     if open_admits > 0 && verdict == OvenVerdict::Baked {
         verdict = OvenVerdict::ParBaked;
     }
 
     let mut total_errors = static_errors.len()
-        + infoflow_error_count
-        + out.uncovered_diags.len()
         + prover_error_count
         + l3_correct
             .diagnostics
@@ -301,7 +275,10 @@ pub(super) fn verify_single_oven_file(
     let mut cert_blake3: Option<String> = None;
     let mut emitted_cert_path: Option<String> = None;
     let mut v3_lean_verified_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut v3_certified_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut sim_certified_protocols: BTreeSet<String> = BTreeSet::new();
     let mut v3_core_digests: Vec<Option<String>> = vec![None; theorem_count];
+    let mut stage4_diags = Vec::new();
     let mut stage4_ran = false;
 
     let stage12_clean = static_errors.is_empty()
@@ -323,11 +300,10 @@ pub(super) fn verify_single_oven_file(
         cert_blake3 = s4.cert_blake3;
         emitted_cert_path = s4.emitted_cert_path;
         v3_lean_verified_indices = s4.v3_lean_verified_indices;
+        v3_certified_indices = s4.v3_certified_indices;
+        sim_certified_protocols = s4.sim_certified_protocols;
         v3_core_digests = s4.v3_core_digests;
-        for d in &s4.diagnostics {
-            total_errors += 1;
-            details.push(format!("[{}] {}", d.code, d.message));
-        }
+        stage4_diags = s4.diagnostics;
         if let Some(impact) = s4.verdict_impact {
             verdict = combine_verdict(verdict, impact);
         }
@@ -337,6 +313,74 @@ pub(super) fn verify_single_oven_file(
         }
     } else if theorem_count > 0 {
         cert_backend = "Uncertified".to_string();
+    }
+
+    // Re-evaluate Stage 1b/2b information-flow errors against accepted `CoreV3Sim`
+    // simulation certificates (matching `bake_stage34.rs` RT-BAKE-01 fail-closed rule).
+    let infoflow_errors: Vec<_> = out
+        .infoflow_report
+        .as_ref()
+        .map(|r| {
+            r.findings
+                .iter()
+                .filter(|f| {
+                    f.code == "E_INFOFLOW_SECRET_LEAK"
+                        && !sim_certified_protocols
+                            .iter()
+                            .any(|p| crate::bake::sim_cert_covers_protocol(ir, p, &f.protocol))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let infoflow_diags_err_count = out
+        .infoflow_diags
+        .iter()
+        .filter(|d| {
+            d.severity == Severity::Error
+                && d.code == "E_INFOFLOW_SECRET_LEAK"
+                && !crate::bake::infoflow_diag_protocol(&d.message).is_some_and(|qp| {
+                    sim_certified_protocols
+                        .iter()
+                        .any(|p| crate::bake::sim_cert_covers_protocol(ir, p, qp))
+                })
+        })
+        .count();
+    for f in &infoflow_errors {
+        details.push(format!(
+            "[E_INFOFLOW_SECRET_LEAK] protocol `{}` leaks secret `{}` to `{}`",
+            f.protocol, f.variable, f.sink
+        ));
+    }
+    let infoflow_error_count = infoflow_errors.len().max(infoflow_diags_err_count);
+
+    // Re-evaluate uncovered security targets with the certified V3 theorem indices so targets
+    // actually certified by Stage 4 V3 are cleared while uncertified ones remain fail-closed.
+    let empty_protos: BTreeSet<&str> = BTreeSet::new();
+    let (uncovered_diags, uncovered_underbaked) = if stage4_ran
+        && let Some(ref prover_report) = out.prover_report
+    {
+        collect_uncovered_security_target_diags(
+            &out.ast,
+            ir,
+            prover_report,
+            &v3_certified_indices,
+            &empty_protos,
+            &empty_protos,
+        )
+    } else {
+        (out.uncovered_diags.clone(), out.uncovered_underbaked)
+    };
+    for d in &uncovered_diags {
+        details.push(format!("[{}] {}", d.code, d.message));
+    }
+    if infoflow_error_count > 0 || uncovered_underbaked {
+        verdict = combine_verdict(verdict, OvenVerdict::Underbaked);
+    }
+    total_errors += infoflow_error_count + uncovered_diags.len();
+
+    for d in &stage4_diags {
+        total_errors += 1;
+        details.push(format!("[{}] {}", d.code, d.message));
     }
 
     if tests_failed > 0
@@ -406,6 +450,7 @@ pub(super) fn verify_single_oven_file(
                     w.reexecuted_verified || w.diagnostic.verdict_impact == OvenVerdict::Burnt
                 })
                 .count(),
+            unclaimed_verified_witnesses,
             tests_total,
             tests_passed,
             tests_failed,

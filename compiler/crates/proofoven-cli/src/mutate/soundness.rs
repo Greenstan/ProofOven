@@ -1,12 +1,12 @@
-use crate::common::{dedup_diagnostics, find_lean_root, worst_diagnostic_verdict};
-use proofoven_cryptanalysis::run_l1_falsifier;
-use proofoven_ir::{check_adequacy, lower_and_check, OvenVerdict};
+use crate::common::find_lean_root;
+use proofoven_cryptanalysis::AttackOptions;
+use proofoven_ir::{OvenVerdict, Severity};
 use proofoven_lean_bridge::verify_lrat_payload;
+use proofoven_pipeline::{
+    combine_verdict, run_pure_verification_pipeline_on_ast, PurePipelineConfig,
+};
 use proofoven_prover::mutants::soundness_mutant_suite;
-use proofoven_prover::{prove_ir, ProverConfig};
-use proofoven_syntax::{Expr, Level, Pattern, SourceFile, Stmt, TopDecl};
 use serde::Serialize;
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize)]
@@ -21,135 +21,6 @@ pub struct MutantResultRow {
     pub detail: String,
 }
 
-fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
-    match expr {
-        Expr::Ident(s) => {
-            out.insert(s.clone());
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            collect_expr_idents(&lhs.node, out);
-            collect_expr_idents(&rhs.node, out);
-        }
-        Expr::Unary { expr: inner, .. } => {
-            collect_expr_idents(&inner.node, out);
-        }
-        Expr::Call { callee, args, .. } => {
-            collect_expr_idents(&callee.node, out);
-            for a in args {
-                collect_expr_idents(&a.value.node, out);
-            }
-        }
-        Expr::Tuple(items) | Expr::List(items) | Expr::Set(items) => {
-            for it in items {
-                collect_expr_idents(&it.node, out);
-            }
-        }
-        Expr::Field { base, .. } => collect_expr_idents(&base.node, out),
-        Expr::Index { base, index } => {
-            collect_expr_idents(&base.node, out);
-            collect_expr_idents(&index.node, out);
-        }
-        _ => {}
-    }
-}
-
-fn check_fs_missing_commitment(ast: &SourceFile) -> Option<String> {
-    for item in &ast.items {
-        if let TopDecl::Fn { name, body, .. } = &item.node {
-            let mut defs = BTreeSet::new();
-            for st in body {
-                if let Stmt::Assign {
-                    pattern: Pattern::Ident(lhs),
-                    ..
-                } = &st.node
-                {
-                    defs.insert(lhs.as_str());
-                }
-            }
-            let has_comm = defs.iter().any(|d| matches!(*d, "R" | "A" | "comm" | "commitment"));
-            let has_resp = defs.iter().any(|d| matches!(*d, "z" | "resp" | "response"));
-            if !(has_comm && has_resp) {
-                continue;
-            }
-            for st in body {
-                if let Stmt::Assign {
-                    pattern: Pattern::Ident(lhs),
-                    value,
-                    ..
-                } = &st.node
-                    && matches!(lhs.as_str(), "c" | "chal" | "challenge")
-                    && let Expr::Call { callee, args, .. } = &value.node
-                    && let Expr::Ident(fn_name) = &callee.node
-                    && matches!(fn_name.as_str(), "H" | "RO" | "Hash" | "SHA256" | "BLAKE3")
-                {
-                    let mut arg_ids = BTreeSet::new();
-                    for a in args {
-                        collect_expr_idents(&a.value.node, &mut arg_ids);
-                    }
-                    let binds_comm = arg_ids
-                        .iter()
-                        .any(|id| matches!(id.as_str(), "R" | "A" | "t" | "comm" | "commitment"));
-                    if !binds_comm {
-                        return Some(format!(
-                            "Fiat-Shamir challenge `{lhs}` in `{name}` omits commitment binding in `{fn_name}(...)`"
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn check_constant_reused_nonce(ast: &SourceFile) -> Option<String> {
-    for item in &ast.items {
-        if let TopDecl::Fn { name, body, .. } = &item.node {
-            let mut const_nonces = BTreeSet::new();
-            for st in body {
-                if let Stmt::Assign {
-                    pattern: Pattern::Ident(lhs),
-                    value,
-                    ..
-                } = &st.node
-                {
-                    let low = lhs.to_ascii_lowercase();
-                    let is_nonce = matches!(low.as_str(), "k" | "r" | "nonce" | "iv")
-                        || low.starts_with("k_")
-                        || low.starts_with("r_")
-                        || low.contains("nonce");
-                    if is_nonce && matches!(value.node, Expr::Int(_)) {
-                        const_nonces.insert(lhs.clone());
-                    }
-                }
-            }
-            for nonce in const_nonces {
-                let mut uses = 0usize;
-                for st in body {
-                    if let Stmt::Assign {
-                        pattern: Pattern::Ident(lhs),
-                        value,
-                        ..
-                    } = &st.node
-                        && lhs != &nonce
-                    {
-                        let mut ids = BTreeSet::new();
-                        collect_expr_idents(&value.node, &mut ids);
-                        if ids.contains(&nonce) {
-                            uses += 1;
-                        }
-                    }
-                }
-                if uses >= 2 {
-                    return Some(format!(
-                        "constant nonce `{nonce}` in `{name}` is reused across {uses} distinct signing equations"
-                    ));
-                }
-            }
-        }
-    }
-    None
-}
-
 fn extract_error_code(msg: &str) -> String {
     msg.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .find(|tok| tok.starts_with("E_") || tok.starts_with("W_"))
@@ -158,12 +29,12 @@ fn extract_error_code(msg: &str) -> String {
 }
 
 /// Shared soundness mutation suite runner used by BOTH `oven mutate --suite soundness`
-/// and `oven verify-artifact --strict` so mutant kill results never drift.
+/// and `oven verify-artifact --strict` so mutant kill results never drift (`DEEP-AUX-15`).
 ///
-/// For `MUT-LRAT-CORRUPT`, rejection is ALWAYS verified via pure-Rust
-/// `proofoven_certcheck::check_lrat` (so `--strict --no-lean` still kills 22/22
-/// mutants), and additionally via Lean 4 `verify_lrat_payload` whenever
-/// `run_lean && lean_root.is_some()`.
+/// Runs the exact unified `proofoven_pipeline::run_pure_verification_pipeline_on_ast`
+/// pipeline (zero private name-based AST checks absent from `oven bake`). A mutant
+/// only counts as `KILLED` when it matches an expected diagnostic code AND the
+/// observed verdict is non-passing (never `Baked`, `Proofed`, or `NoClaims`).
 pub(crate) fn run_soundness_mutant_suite(
     lean_root_opt: Option<&Path>,
     run_lean: bool,
@@ -172,9 +43,22 @@ pub(crate) fn run_soundness_mutant_suite(
     let lean_root = find_lean_root(lean_root_opt);
     let mut rows = Vec::with_capacity(suite.len());
 
+    let pipeline_cfg = PurePipelineConfig {
+        run_adequacy: true,
+        strict: true,
+        level_override: None,
+        run_zk_checks: true,
+        run_infoflow: true,
+        run_falsifier: true,
+        run_prover: true,
+        strict_l3_auto: true,
+        prover_config_override: None,
+        attack_opts: AttackOptions::default(),
+    };
+
     for spec in &suite {
         let mut codes: Vec<String> = Vec::new();
-        let mut observed_verdict = OvenVerdict::Baked;
+        let mut observed_verdict;
         let mut detail = String::new();
 
         match proofoven_syntax::parse(spec.mutated_source) {
@@ -186,48 +70,73 @@ pub(crate) fn run_soundness_mutant_suite(
                 detail = format!("parse error: {}", errs[0].message);
             }
             Ok(ast) => {
-                let compiled = lower_and_check(ast.clone());
-                let mut static_diags = compiled.diagnostics;
-                static_diags.extend(check_adequacy(&compiled.ir));
-                let static_diags = dedup_diagnostics(static_diags);
-                for d in &static_diags {
-                    codes.push(d.code.clone());
-                }
-                if let Some(v) = worst_diagnostic_verdict(&static_diags) {
-                    observed_verdict = observed_verdict.max(v);
-                }
-
-                let analysis = run_l1_falsifier(&compiled.ir);
-                for d in &analysis.diagnostics {
-                    codes.push(d.code.clone());
-                }
-                if analysis.verdict > observed_verdict {
-                    observed_verdict = analysis.verdict;
-                }
-
-                if let Some(msg) = check_fs_missing_commitment(&ast) {
-                    codes.push("W_HEURISTIC_FINDING".to_string());
-                    if detail.is_empty() {
-                        detail = msg;
-                    }
-                }
-                if let Some(msg) = check_constant_reused_nonce(&ast) {
-                    codes.push("W_HEURISTIC_FINDING".to_string());
-                    if detail.is_empty() {
-                        detail = msg;
-                    }
-                }
-
-                let prover_cfg = ProverConfig {
-                    strict_l3: compiled.ir.level == Level::L3,
-                    ..ProverConfig::default()
+                let src_hash = blake3::hash(spec.mutated_source.as_bytes())
+                    .to_hex()
+                    .to_string();
+                let out = run_pure_verification_pipeline_on_ast(
+                    ast,
+                    src_hash,
+                    spec.id,
+                    &pipeline_cfg,
+                );
+                observed_verdict = if out.claims.claims.is_empty() {
+                    OvenVerdict::NoClaims
+                } else {
+                    OvenVerdict::Baked
                 };
-                let prover_report = prove_ir(&compiled.ir, &prover_cfg);
-                for d in &prover_report.diagnostics {
+
+                for d in &out.static_diags {
                     codes.push(d.code.clone());
+                    if d.severity == Severity::Error {
+                        observed_verdict = combine_verdict(observed_verdict, d.verdict_impact);
+                    }
                 }
-                if prover_report.verdict > observed_verdict {
-                    observed_verdict = prover_report.verdict;
+                for d in &out.infoflow_diags {
+                    codes.push(d.code.clone());
+                    if d.severity == Severity::Error {
+                        observed_verdict = combine_verdict(observed_verdict, d.verdict_impact);
+                    }
+                }
+                for d in &out.analysis.diagnostics {
+                    codes.push(d.code.clone());
+                    if d.severity == Severity::Error {
+                        observed_verdict = combine_verdict(observed_verdict, d.verdict_impact);
+                    }
+                }
+                if matches!(
+                    out.analysis.verdict,
+                    OvenVerdict::Raw
+                        | OvenVerdict::Burnt
+                        | OvenVerdict::BurntWeak
+                        | OvenVerdict::Underbaked
+                ) {
+                    observed_verdict = combine_verdict(observed_verdict, out.analysis.verdict);
+                }
+                if out
+                    .analysis
+                    .witnesses
+                    .iter()
+                    .any(|w| w.reexecuted_verified && w.diagnostic.verdict_impact == OvenVerdict::Burnt)
+                {
+                    observed_verdict = combine_verdict(observed_verdict, OvenVerdict::Burnt);
+                }
+                if let Some(ref prover_report) = out.prover_report {
+                    for d in &prover_report.diagnostics {
+                        codes.push(d.code.clone());
+                        if d.severity == Severity::Error {
+                            observed_verdict = combine_verdict(observed_verdict, d.verdict_impact);
+                        }
+                    }
+                    observed_verdict = combine_verdict(observed_verdict, prover_report.verdict);
+                }
+                for d in &out.uncovered_diags {
+                    codes.push(d.code.clone());
+                    if d.severity == Severity::Error {
+                        observed_verdict = combine_verdict(observed_verdict, d.verdict_impact);
+                    }
+                }
+                if out.uncovered_underbaked {
+                    observed_verdict = combine_verdict(observed_verdict, OvenVerdict::Underbaked);
                 }
 
                 if spec.id == "MUT-LRAT-CORRUPT" {
@@ -289,7 +198,7 @@ pub(crate) fn run_soundness_mutant_suite(
 
                     if rust_rejected && lean_rejected {
                         codes.push("E_LEAN_LRAT_INVALID".to_string());
-                        observed_verdict = observed_verdict.max(OvenVerdict::Burnt);
+                        observed_verdict = combine_verdict(observed_verdict, OvenVerdict::Burnt);
                     }
                 }
             }
@@ -300,12 +209,25 @@ pub(crate) fn run_soundness_mutant_suite(
             .iter()
             .find(|ec| codes.iter().any(|c| c == **ec))
             .map(|s| (*s).to_string());
-        let killed = matched_code.is_some();
+        // DEEP-AUX-15: Never count `Baked`, `Proofed`, or `NoClaims` verdicts as KILLED.
+        let non_passing_verdict = !matches!(
+            observed_verdict,
+            OvenVerdict::Baked | OvenVerdict::Proofed | OvenVerdict::NoClaims
+        );
+        let killed = matched_code.is_some() && non_passing_verdict;
         let observed_code = matched_code
+            .clone()
             .or_else(|| codes.first().cloned())
             .unwrap_or_else(|| "NONE".to_string());
         if detail.is_empty() {
-            detail = spec.description.to_string();
+            detail = if !non_passing_verdict && matched_code.is_some() {
+                format!(
+                    "diagnostic matched `{observed_code}` but verdict remained `{}` (warning-only, not killed)",
+                    observed_verdict.label()
+                )
+            } else {
+                spec.description.to_string()
+            };
         }
 
         rows.push(MutantResultRow {

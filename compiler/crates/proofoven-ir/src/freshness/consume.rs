@@ -3,13 +3,13 @@ use super::consts::eval_const_int;
 use super::prov::ExprProvenance;
 use super::sinks::{is_xor_bytes_call, resolve_primitive_callee};
 use super::types::{
-    mark_may_alias, merge_binding_list, Binding, ContainerKey, KeyReuseFinding, NonceEnv,
-    ReuseOperation, ReusePolicy, SampleId,
+    mark_may_alias, merge_binding_list, merge_ct_map, Binding, ContainerKey, CtOrigin,
+    KeyReuseFinding, MaskOp, NonceEnv, ReuseOperation, ReusePolicy, SampleId,
 };
 use crate::diag::{BurnCause, DiagnosticEnvelope, OvenVerdict};
 use crate::primitives::{CapTag, PrimitiveKind};
 use proofoven_syntax::{BinOp, Expr, LambdaBody, Param, Span, Stmt};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl<'a> FreshnessChecker<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -66,10 +66,7 @@ impl<'a> FreshnessChecker<'a> {
         env.absorb_sample_uses_only(&call_env);
         for n in lhs_names {
             if let Some(ct) = call_env.ct_bindings.get(n) {
-                env.ct_bindings
-                    .entry(n.clone())
-                    .or_default()
-                    .extend(ct.iter().copied());
+                merge_ct_map(env.ct_bindings.entry(n.clone()).or_default(), ct);
             }
         }
         ret_prov
@@ -105,25 +102,122 @@ impl<'a> FreshnessChecker<'a> {
         ExprProvenance::default()
     }
 
-    /// Strict decryption exemption (`EXT-GW5-91`): only exact ciphertext variables,
-    /// slices/fields of ciphertexts, or ciphertext container entries qualify — NEVER
-    /// compound expressions like `len(c1)`.
-    fn is_ciphertext_expr_of(&self, expr: &Expr, sample: SampleId, env: &NonceEnv) -> bool {
+    fn exact_ct_origins(
+        &self,
+        expr: &Expr,
+        sample: SampleId,
+        env: &NonceEnv,
+    ) -> Option<BTreeSet<CtOrigin>> {
         match expr {
-            Expr::Ident(name) => env
-                .ct_bindings
-                .get(name)
-                .is_some_and(|set| set.contains(&sample)),
-            Expr::Slice { base, .. } | Expr::Field { base, .. } => {
-                self.ct_bindings_of_expr(expr, env)
-                    .is_some_and(|set| set.contains(&sample))
-                    || (matches!(expr, Expr::Slice { .. })
-                        && self.is_ciphertext_expr_of(&base.node, sample, env))
+            Expr::Ident(name) => env.ct_bindings.get(name)?.get(&sample).cloned(),
+            Expr::Slice { base, .. } => self.exact_ct_origins(&base.node, sample, env),
+            Expr::Field { base, .. } => {
+                if let Some((root, path)) = super::bindings::expr_container_path(expr, &env.consts)
+                {
+                    if let Some(m) = env.container_cts.get(&root) {
+                        return m.get(&path)?.get(&sample).cloned();
+                    }
+                }
+                self.exact_ct_origins(&base.node, sample, env)
             }
-            Expr::Index { .. } => self
-                .ct_bindings_of_expr(expr, env)
-                .is_some_and(|set| set.contains(&sample)),
-            _ => false,
+            Expr::Index { .. } => {
+                let (root, path) = super::bindings::expr_container_path(expr, &env.consts)?;
+                env.container_cts.get(&root)?.get(&path)?.get(&sample).cloned()
+            }
+            _ => None,
+        }
+    }
+
+    /// Strict decryption exemption coupled to ciphertext origin and outer mask operation:
+    /// - `MaskOp::Xor`: only exact `ct` (ident/slice/field/index) with `CtOrigin::Xor`.
+    /// - `MaskOp::Sub` (`ct - pad`): only exact `ct` with `Add | ModAdd(_)`, or `(ct + c)` /
+    ///   `(c + ct)` where `ct` has `ModAdd(q)` (`q >= 2`) and `c > 0 && c % q == 0`.
+    /// - `MaskOp::Add` (`ct + pad`): only exact `ct` with `Sub | ModSub(_)`, or `(ct - c)`
+    ///   where `ct` has `ModSub(q)` (`q >= 2`) and `c > 0 && c % q == 0`.
+    /// Never allows `% m` inside `is_ciphertext_expr_of`.
+    fn is_ciphertext_expr_of(
+        &self,
+        expr: &Expr,
+        sample: SampleId,
+        op: MaskOp,
+        env: &NonceEnv,
+    ) -> bool {
+        match op {
+            MaskOp::Xor => self
+                .exact_ct_origins(expr, sample, env)
+                .is_some_and(|os| os.contains(&CtOrigin::Xor)),
+            MaskOp::Sub => {
+                if self.exact_ct_origins(expr, sample, env).is_some_and(|os| {
+                    os.iter()
+                        .any(|o| matches!(o, CtOrigin::Add | CtOrigin::ModAdd(_)))
+                }) {
+                    return true;
+                }
+                if let Expr::Binary {
+                    op: BinOp::Add,
+                    lhs,
+                    rhs,
+                } = expr
+                {
+                    if let Some(c) = eval_const_int(&rhs.node, &env.consts) {
+                        if c > 0
+                            && self
+                                .exact_ct_origins(&lhs.node, sample, env)
+                                .is_some_and(|os| {
+                                    os.iter().any(
+                                        |o| matches!(o, CtOrigin::ModAdd(q) if *q >= 2 && c % *q == 0),
+                                    )
+                                })
+                        {
+                            return true;
+                        }
+                    }
+                    if let Some(c) = eval_const_int(&lhs.node, &env.consts) {
+                        if c > 0
+                            && self
+                                .exact_ct_origins(&rhs.node, sample, env)
+                                .is_some_and(|os| {
+                                    os.iter().any(
+                                        |o| matches!(o, CtOrigin::ModAdd(q) if *q >= 2 && c % *q == 0),
+                                    )
+                                })
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            MaskOp::Add => {
+                if self.exact_ct_origins(expr, sample, env).is_some_and(|os| {
+                    os.iter()
+                        .any(|o| matches!(o, CtOrigin::Sub | CtOrigin::ModSub(_)))
+                }) {
+                    return true;
+                }
+                if let Expr::Binary {
+                    op: BinOp::Sub,
+                    lhs,
+                    rhs,
+                } = expr
+                {
+                    if let Some(c) = eval_const_int(&rhs.node, &env.consts) {
+                        if c > 0
+                            && self
+                                .exact_ct_origins(&lhs.node, sample, env)
+                                .is_some_and(|os| {
+                                    os.iter().any(
+                                        |o| matches!(o, CtOrigin::ModSub(q) if *q >= 2 && c % *q == 0),
+                                    )
+                                })
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            MaskOp::Unknown => false,
         }
     }
 
@@ -257,6 +351,9 @@ impl<'a> FreshnessChecker<'a> {
         lhs_names: &[String],
         use_span: Span,
         sink_desc: &str,
+        mask_op: MaskOp,
+        allow_ct_decrypt: bool,
+        record_origin: Option<CtOrigin>,
         loop_depth: usize,
         env: &mut NonceEnv,
         scope: &[String],
@@ -267,10 +364,12 @@ impl<'a> FreshnessChecker<'a> {
             }
         }
         if let Some(other) = other_expr {
-            if self.is_ciphertext_expr_of(other, binding.sample, env) {
+            if allow_ct_decrypt && self.is_ciphertext_expr_of(other, binding.sample, mask_op, env) {
                 return;
             }
-            if self.is_direct_xor_involution_of(other, binding, env) {
+            if matches!(mask_op, MaskOp::Xor)
+                && self.is_direct_xor_involution_of(other, binding, env)
+            {
                 return;
             }
             if self.is_key_whitening_call_of(other, binding.sample, env, scope) {
@@ -300,6 +399,20 @@ impl<'a> FreshnessChecker<'a> {
                 ));
             }
         }
+        if let Some(((_, ck), prev_callees)) = env
+            .domain_pad_uses
+            .iter()
+            .find(|((sid, _), _)| *sid == binding.sample)
+        {
+            let prev = prev_callees
+                .iter()
+                .next()
+                .map(String::as_str)
+                .unwrap_or("domain-pad");
+            emitted.push(format!(
+                "OneTimeMask policy violated: key/pad sampled via `<-$` was already used in domain-separated XOR pad ('{ck}') inside '{prev}' and is reused in '{sink_desc}'"
+            ));
+        }
         let op = if sink_desc.to_ascii_lowercase().contains("additive") {
             ReuseOperation::Additive
         } else if sink_desc.to_ascii_lowercase().contains("xor") {
@@ -321,15 +434,21 @@ impl<'a> FreshnessChecker<'a> {
         if let Some(info) = env.samples.get_mut(&binding.sample) {
             info.otp_plaintexts
                 .push((use_span, other_repr, binding.range));
-            for n in lhs_names {
-                info.otp_ciphertexts.insert(n.clone());
+            if record_origin.is_some() {
+                for n in lhs_names {
+                    info.otp_ciphertexts.insert(n.clone());
+                }
             }
         }
-        for n in lhs_names {
-            env.ct_bindings
-                .entry(n.clone())
-                .or_default()
-                .insert(binding.sample);
+        if let Some(orig) = record_origin {
+            for n in lhs_names {
+                env.ct_bindings
+                    .entry(n.clone())
+                    .or_default()
+                    .entry(binding.sample)
+                    .or_default()
+                    .insert(orig);
+            }
         }
     }
 
@@ -411,7 +530,7 @@ impl<'a> FreshnessChecker<'a> {
         self.write_container_path(&root, &path, elem_prov, env);
     }
 
-    fn emit_nonce_reuse(
+    pub(super) fn emit_nonce_reuse(
         &mut self,
         var: &str,
         span: Span,

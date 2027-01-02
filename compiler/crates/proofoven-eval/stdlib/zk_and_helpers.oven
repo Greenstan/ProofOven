@@ -448,7 +448,7 @@ fn goldreich_levin_bit_eval(x, r) -> Int:
         __l0_fail("expected Int, got non-scalar in goldreich_levin_bit bit vector")
       ai = int(x[i]) & 1
       bi = int(r[i]) & 1
-      parity = parity xor (ai & bi)
+      parity = parity xor __l0_popcount_byte(ai & bi)
       i = i + 1
     return parity & 1
 

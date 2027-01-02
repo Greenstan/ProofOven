@@ -96,6 +96,20 @@ pub fn resolve_ast_full(
             raw_entry.outcome
         };
 
+        // DEEP-AUX-13: Never claim uncertified/partial stdlib modules are "L3-certified".
+        if let ResolveOutcome::Resolved { ref mut candidates } = outcome {
+            for cand in candidates.iter_mut() {
+                for note in cand.tradeoff_notes.iter_mut() {
+                    if note.contains("L3-certified self-hosted .oven stdlib") {
+                        *note = note.replace(
+                            "L3-certified self-hosted .oven stdlib",
+                            "self-hosted .oven stdlib (uncertified / V3 pending)",
+                        );
+                    }
+                }
+            }
+        }
+
         let mut law_rejections = Vec::new();
         if let Some(law_ctx) = stub_laws.get(&raw_entry.stub_name)
             && !law_ctx.laws.is_empty()

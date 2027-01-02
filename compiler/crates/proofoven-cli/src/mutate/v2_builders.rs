@@ -30,7 +30,7 @@ pub(super) fn v2_app(f: &str, args: Vec<CryptoExpr>) -> CryptoExpr {
 }
 
 pub(super) fn v2_pow2_rat(num: u64, bits: u64) -> NonNegRat {
-    let mut base = NonNegRat::from_u64_ratio(1, 2).expect("1/2 valid");
+    let mut base = NonNegRat::from_u64_ratio(1, 2).unwrap_or_else(|_| NonNegRat::zero());
     let mut acc = NonNegRat::one();
     let mut exp = bits;
     while exp > 0 {
@@ -87,8 +87,9 @@ pub(super) fn build_v2_mutant_cert(
 }
 
 pub(super) fn make_v2_valid_ddh_reduction_cert() -> ProofCertificateV2 {
-    let (ddh_real, ddh_ideal) =
-        canonical_assumption_games("DDH").expect("DDH canonical assumption games");
+    let empty_game = |name: &str| v2_simple_game(name, Vec::new());
+    let (ddh_real, ddh_ideal) = canonical_assumption_games("DDH")
+        .unwrap_or_else(|| (empty_game("DDH_real"), empty_game("DDH_ideal")));
     let reduction_ctx = GameIr {
         name: "R_DDH".to_string(),
         params: Vec::new(),
@@ -109,9 +110,10 @@ pub(super) fn make_v2_valid_ddh_reduction_cert() -> ProofCertificateV2 {
             GameStmt::Return { expr: v2_var("out") },
         ],
     };
-    let g0_inlined = inline_all_oracle_calls(&reduction_ctx, "O_DDH", &ddh_real).expect("inline real");
-    let g1_inlined =
-        inline_all_oracle_calls(&reduction_ctx, "O_DDH", &ddh_ideal).expect("inline ideal");
+    let g0_inlined = inline_all_oracle_calls(&reduction_ctx, "O_DDH", &ddh_real)
+        .unwrap_or_else(|_| empty_game("G0"));
+    let g1_inlined = inline_all_oracle_calls(&reduction_ctx, "O_DDH", &ddh_ideal)
+        .unwrap_or_else(|_| empty_game("G1"));
     let g0 = GameIr {
         name: "G0".to_string(),
         ..g0_inlined

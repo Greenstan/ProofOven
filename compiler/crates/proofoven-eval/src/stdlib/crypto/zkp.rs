@@ -367,11 +367,6 @@ pub(super) fn verify_dleq_proof(
 /// For non-EC statements (e.g. `PSI_CA` tuple statements `(r, C_r)`), `stmt_hash` uses
 /// `value_to_bytes_compact` for compatibility with `zk_and_helpers.oven` and `SHA256(stmt)`.
 /// When `explicit_tag` is `true` on a `DLEQProof`, the caller's tag is enforced strictly.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn verify_zkp_proof(tag: &str, stmt: &Value, proof: &Value) -> Result<bool, String> {
-    verify_zkp_proof_ex(tag, true, stmt, proof)
-}
-
 pub(super) fn verify_zkp_proof_ex(
     tag: &str,
     explicit_tag: bool,

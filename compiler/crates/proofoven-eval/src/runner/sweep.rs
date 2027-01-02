@@ -58,48 +58,45 @@ pub fn execute_sweep(
         }
     }
     let t0 = Instant::now();
+    let eval_one = |s: &mut EvalSession, i: usize| -> Result<(bool, u64), String> {
+        let seed = opts
+            .seed
+            .wrapping_add((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        s.reset_for_trial(seed);
+        let before = s.op_count;
+        let ok = if let Some(e) = expr {
+            match s.eval_expr(e) {
+                Ok(Value::Bool(b)) => b,
+                Ok(other) => {
+                    return Err(format!(
+                        "sweep `--expr` must evaluate to Bool on trial {i}, got {}",
+                        other.type_name()
+                    ));
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "sweep `--expr` runtime error on trial {i}: {err}"
+                    ));
+                }
+            }
+        } else if let Some(ref sc) = selected_scenario {
+            s.run_scenario(sc).is_ok()
+        } else {
+            false
+        };
+        Ok((ok, s.op_count - before))
+    };
     #[cfg(feature = "parallel")]
     let results: Vec<(bool, u64)> = (0..runs)
         .into_par_iter()
-        .map_init(
-            || template.fork_with_seed(opts.seed),
-            |s, i| {
-                let seed = opts
-                    .seed
-                    .wrapping_add((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-                s.reset_for_trial(seed);
-                let before = s.op_count;
-                let ok = if let Some(e) = expr {
-                    matches!(s.eval_expr(e), Ok(Value::Bool(true)))
-                } else if let Some(ref sc) = selected_scenario {
-                    s.run_scenario(sc).is_ok()
-                } else {
-                    false
-                };
-                (ok, s.op_count - before)
-            },
-        )
-        .collect();
+        .map_init(|| template.fork_with_seed(opts.seed), |s, i| eval_one(s, i))
+        .collect::<Result<Vec<_>, String>>()?;
     #[cfg(not(feature = "parallel"))]
     let results: Vec<(bool, u64)> = {
         let mut s = template.fork_with_seed(opts.seed);
         (0..runs)
-            .map(|i| {
-                let seed = opts
-                    .seed
-                    .wrapping_add((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-                s.reset_for_trial(seed);
-                let before = s.op_count;
-                let ok = if let Some(e) = expr {
-                    matches!(s.eval_expr(e), Ok(Value::Bool(true)))
-                } else if let Some(ref sc) = selected_scenario {
-                    s.run_scenario(sc).is_ok()
-                } else {
-                    false
-                };
-                (ok, s.op_count - before)
-            })
-            .collect()
+            .map(|i| eval_one(&mut s, i))
+            .collect::<Result<Vec<_>, String>>()?
     };
     let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let passed = results.iter().filter(|(ok, _)| *ok).count();

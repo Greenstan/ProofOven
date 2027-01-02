@@ -336,7 +336,7 @@ pub(super) fn check_unbounded_vs_computational(
         diags.push(
             DiagnosticEnvelope::error(
                 "E_THREAT_INVALID",
-                OvenVerdict::Underbaked,
+                OvenVerdict::Raw,
                 span,
                 format!(
                     "{kind} '{name}' declares an 'unbounded' adversary model but relies on computational assumptions, reductions, or computational indistinguishability"

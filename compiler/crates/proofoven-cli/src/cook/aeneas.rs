@@ -6,8 +6,27 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return (meta.permissions().mode() & 0o111) != 0;
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 pub(super) fn verify_rust_pack_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
+    // 1. Explicit PROOFOVEN_PANTRY_DIR override
     if let Ok(custom) = std::env::var("PROOFOVEN_PANTRY_DIR")
         && !custom.trim().is_empty()
     {
@@ -15,6 +34,13 @@ pub(super) fn verify_rust_pack_dirs() -> Vec<PathBuf> {
         dirs.push(base.join("bin"));
         dirs.push(base);
     }
+    // 2. Verified project-local `.proofoven/pantry/packs/verify-rust` (CWD and ancestors)
+    for local_dir in crate::pantry::verified_local_pack_dirs("verify-rust") {
+        if !dirs.contains(&local_dir) {
+            dirs.push(local_dir);
+        }
+    }
+    // 3. User-level $HOME/.proofoven/pantry/packs/verify-rust
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let base = PathBuf::from(home)
             .join(".proofoven")
@@ -36,7 +62,9 @@ pub(super) fn find_tool_in_path_or_pack(tool: &str, pack_dirs: &[PathBuf]) -> Op
     for dir in pack_dirs {
         for name in &candidates {
             let p = dir.join(name);
-            if p.is_file() {
+            if is_executable_file(&p)
+                && crate::pantry::verify_local_pack_binary(&p, "verify-rust")
+            {
                 return Some(p);
             }
         }
@@ -45,7 +73,7 @@ pub(super) fn find_tool_in_path_or_pack(tool: &str, pack_dirs: &[PathBuf]) -> Op
         for dir in std::env::split_paths(&path_var) {
             for name in &candidates {
                 let p = dir.join(name);
-                if p.is_file() {
+                if is_executable_file(&p) {
                     return Some(p);
                 }
             }
@@ -123,9 +151,9 @@ fn verify_aeneas_lean_files(lean_files: &[PathBuf]) -> Result<(), String> {
     }
 
     for lean_file in lean_files {
-        let output = if use_lake {
-            let lean_root = lean_root_opt.as_deref().unwrap();
-            let lake_bin = lake_opt.as_deref().unwrap();
+        let output = if let (Some(lean_root), Some(lake_bin)) =
+            (lean_root_opt.as_deref(), lake_opt.as_deref())
+        {
             Command::new(lake_bin)
                 .current_dir(lean_root)
                 .env("PATH", path_with_tool_dir(lake_bin))
@@ -138,8 +166,7 @@ fn verify_aeneas_lean_files(lean_files: &[PathBuf]) -> Result<(), String> {
                         lean_file.display()
                     )
                 })?
-        } else {
-            let lean_bin = lean_on_path.as_deref().unwrap();
+        } else if let Some(lean_bin) = lean_on_path.as_deref() {
             Command::new(lean_bin)
                 .arg(lean_file)
                 .output()
@@ -149,6 +176,11 @@ fn verify_aeneas_lean_files(lean_files: &[PathBuf]) -> Result<(), String> {
                         lean_file.display()
                     )
                 })?
+        } else {
+            return Err(
+                "Aeneas Lean verification failed: Lean 4 toolchain unavailable (fail closed)"
+                    .to_string(),
+            );
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);

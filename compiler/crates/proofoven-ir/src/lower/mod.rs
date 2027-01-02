@@ -21,8 +21,9 @@ pub use protocol_info::stmts_refresh_state;
 pub use threat_parse::{eval_const_u64, parse_corruption_mode, parse_corruption_threshold};
 
 pub(crate) use ast_helpers::{
-    callee_base_name, callee_base_name_of_call, expr_contains_verify_call, extract_device_hint,
-    format_expr, is_io_expr,
+    callee_base_name, callee_base_name_of_call, expr_contains_verify_call,
+    expr_contains_verify_call_excluding_local_fns, expr_dotted_path, extract_device_hint,
+    format_expr, is_io_expr, is_local_fake_dotted,
 };
 pub(crate) use idents::{
     collect_all_top_decls, collect_expr_idents, collect_pattern_idents, collect_stmt_idents,

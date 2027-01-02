@@ -1,10 +1,15 @@
 use super::expr::render_expr;
+use super::proofs::{
+    decls_contain_admit, render_assumption_cryptocode, render_game_patch_lines,
+    render_reduction_cryptocode, render_simulator_cryptocode, render_theorem_or_lemma,
+};
 use super::stmt::render_stmt_cryptocode;
 use super::text::{
-    ascii_to_latex_text, draft_tag, escape_latex_text, format_params, indent_quads, render_ident,
+    ascii_to_latex_math, draft_tag, escape_latex_text, format_params, indent_quads, render_ident,
+    sanitize_latex_label,
 };
 use proofoven_ir::{ProtoItem, TypedIr};
-use proofoven_syntax::ast::{GamePatch, Level, Param, ProtoStmt, Spanned, Stmt, TopDecl};
+use proofoven_syntax::ast::{Expr, GamePatch, Level, Param, ProtoStmt, Spanned, Stmt, TopDecl};
 
 fn collect_protocol_parties(body: &[Spanned<ProtoStmt>], out: &mut Vec<String>) {
     for stmt in body {
@@ -185,6 +190,10 @@ fn render_proto_rows(
 fn render_protocol_cryptocode(
     name: &str,
     params: &[Param],
+    realizes: Option<&Spanned<Expr>>,
+    requires: &[Spanned<Expr>],
+    assuming: &[Spanned<Expr>],
+    threat: Option<&str>,
     body: &[Spanned<ProtoStmt>],
     level: Level,
 ) -> String {
@@ -192,7 +201,37 @@ fn render_protocol_cryptocode(
     collect_protocol_parties(body, &mut parties);
 
     let mut rows = Vec::new();
-    if parties.len() == 2 {
+    let is_two_party = parties.len() == 2;
+    let push_meta = |rows: &mut Vec<String>, label: &str, value_tex: String| {
+        if is_two_party {
+            rows.push(format!(r"  \text{{\textbf{{{label}:}} {value_tex}}} \< \< \\"));
+        } else {
+            rows.push(format!(r"  \text{{\textbf{{{label}:}} {value_tex}}} \\"));
+        }
+    };
+    if let Some(t) = threat {
+        push_meta(&mut rows, "Threat", escape_latex_text(t));
+    }
+    if let Some(r) = realizes {
+        push_meta(&mut rows, "Realizes", format!("${}$", render_expr(&r.node)));
+    }
+    if !assuming.is_empty() {
+        let joined = assuming
+            .iter()
+            .map(|e| format!("${}$", render_expr(&e.node)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        push_meta(&mut rows, "Assuming", joined);
+    }
+    if !requires.is_empty() {
+        let joined = requires
+            .iter()
+            .map(|e| format!("${}$", render_expr(&e.node)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        push_meta(&mut rows, "Requires", joined);
+    }
+    if is_two_party {
         rows.push(format!(
             r"  \textbf{{{}}} \< \< \textbf{{{}}} \\",
             escape_latex_text(&parties[0]),
@@ -214,7 +253,7 @@ fn render_protocol_cryptocode(
         format!("$({})$", format_params(params))
     };
     let draft = draft_tag(level);
-    let safe_label = name.to_lowercase().replace('_', "-");
+    let safe_label = sanitize_latex_label(name);
 
     format!(
         concat!(
@@ -240,51 +279,15 @@ fn render_protocol_cryptocode(
 fn render_game_cryptocode(
     name: &str,
     params: &[Param],
+    base: Option<&Spanned<Expr>>,
     patches: &[Spanned<GamePatch>],
     body: &[Spanned<Stmt>],
     level: Level,
 ) -> String {
-    let mut lines = Vec::new();
-    for patch in patches {
-        match &patch.node {
-            GamePatch::Replace {
-                target,
-                replacement,
-            } => {
-                lines.push(format!(
-                    r"  \pcbox{{{} \mapsto {}}}",
-                    render_expr(&target.node),
-                    render_expr(&replacement.node)
-                ));
-            }
-            GamePatch::OnHandler {
-                trigger,
-                args,
-                body,
-                ..
-            } => {
-                let arg_str = args
-                    .iter()
-                    .map(|a| render_expr(&a.node))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                lines.push(format!(
-                    r"  \mathbf{{on}}\ \mathsf{{{}}}({arg_str}):",
-                    escape_latex_text(trigger)
-                ));
-                for s in body {
-                    for l in render_stmt_cryptocode(&s.node, 1) {
-                        lines.push(format!("  {l}"));
-                    }
-                }
-            }
-            GamePatch::Stmt(s) => {
-                for l in render_stmt_cryptocode(s, 0) {
-                    lines.push(format!(r"  \pcbox{{{l}}}"));
-                }
-            }
-        }
-    }
+    let mut lines = render_game_patch_lines(patches, 0)
+        .into_iter()
+        .map(|l| format!("  {l}"))
+        .collect::<Vec<_>>();
     for s in body {
         for l in render_stmt_cryptocode(&s.node, 0) {
             lines.push(format!("  {l}"));
@@ -297,18 +300,22 @@ fn render_game_cryptocode(
     } else {
         format!("({})", format_params(params))
     };
+    let base_str = base
+        .map(|b| format!(r" (from ${}$)", render_expr(&b.node)))
+        .unwrap_or_default();
     let draft = draft_tag(level);
 
     format!(
         concat!(
             "\\procedure[linenumbering]{{\n",
-            "  $\\mathsf{{{name}}}{param_str}${draft}\n",
+            "  $\\mathsf{{{name}}}{param_str}${base_str}{draft}\n",
             "}}{{\n",
             "{body}\n",
             "}}\n"
         ),
         name = escape_latex_text(name),
         param_str = param_str,
+        base_str = base_str,
         draft = draft,
         body = body_tex,
     )
@@ -351,8 +358,8 @@ fn render_fallback_proto_item(item: &ProtoItem, level: Level) -> String {
         .map(|p| format!(r"\textbf{{{}}}", escape_latex_text(p)))
         .collect::<Vec<_>>()
         .join(r",\; ");
-    let rounds_tex = ascii_to_latex_text(&item.rounds_expr);
-    let safe_label = item.name.to_lowercase().replace('_', "-");
+    let rounds_tex = ascii_to_latex_math(&item.rounds_expr);
+    let safe_label = sanitize_latex_label(&item.name);
     format!(
         concat!(
             "\\begin{{figure}}[t]\n",
@@ -379,23 +386,123 @@ fn render_decls_cryptocode(decls: &[Spanned<TopDecl>], level: Level, blocks: &mu
     for decl in decls {
         match &decl.node {
             TopDecl::Protocol {
-                name, params, body, ..
+                name,
+                params,
+                realizes,
+                requires,
+                assuming,
+                threat,
+                body,
+                ..
             } => {
-                blocks.push(render_protocol_cryptocode(name, params, body, level));
+                blocks.push(render_protocol_cryptocode(
+                    name,
+                    params,
+                    realizes.as_ref(),
+                    requires,
+                    assuming,
+                    threat.as_deref(),
+                    body,
+                    level,
+                ));
             }
             TopDecl::Functionality {
                 name, params, body, ..
             } => {
-                blocks.push(render_protocol_cryptocode(name, params, body, level));
+                blocks.push(render_protocol_cryptocode(
+                    name,
+                    params,
+                    None,
+                    &[],
+                    &[],
+                    None,
+                    body,
+                    level,
+                ));
             }
             TopDecl::Game {
                 name,
                 params,
+                base,
                 patches,
                 body,
                 ..
             } => {
-                blocks.push(render_game_cryptocode(name, params, patches, body, level));
+                blocks.push(render_game_cryptocode(
+                    name,
+                    params,
+                    base.as_ref(),
+                    patches,
+                    body,
+                    level,
+                ));
+            }
+            TopDecl::Theorem {
+                name,
+                params,
+                headers,
+                proof,
+                ..
+            } => {
+                blocks.push(render_theorem_or_lemma(
+                    "Theorem", name, params, headers, proof, level,
+                ));
+            }
+            TopDecl::Lemma {
+                name,
+                params,
+                headers,
+                proof,
+                ..
+            } => {
+                blocks.push(render_theorem_or_lemma(
+                    "Lemma", name, params, headers, proof, level,
+                ));
+            }
+            TopDecl::Reduction {
+                name,
+                params,
+                assumption,
+                body,
+                methods,
+                ..
+            } => {
+                blocks.push(render_reduction_cryptocode(
+                    name,
+                    params,
+                    assumption.as_ref(),
+                    body,
+                    methods,
+                    level,
+                ));
+            }
+            TopDecl::Simulator {
+                name,
+                for_proto,
+                realizing,
+                synthesize,
+                body,
+                ..
+            } => {
+                blocks.push(render_simulator_cryptocode(
+                    name,
+                    for_proto,
+                    realizing,
+                    *synthesize,
+                    body,
+                    level,
+                ));
+            }
+            TopDecl::Assumption {
+                name,
+                params,
+                body,
+                games,
+                ..
+            } => {
+                blocks.push(render_assumption_cryptocode(
+                    name, params, body, games, level,
+                ));
             }
             TopDecl::Fn {
                 name, params, body, ..
@@ -413,16 +520,21 @@ fn render_decls_cryptocode(decls: &[Spanned<TopDecl>], level: Level, blocks: &mu
     }
 }
 
-/// Render all protocols, games, and procedures in `TypedIr` into publication-ready
-/// Overleaf `cryptocode` LaTeX.
+/// Render all protocols, games, theorems, lemmas, reductions, simulators, assumptions,
+/// and procedures in `TypedIr` into publication-ready Overleaf `cryptocode` LaTeX.
 pub fn render_cryptocode(ir: &TypedIr) -> String {
+    let has_admit = decls_contain_admit(&ir.ast.items)
+        || ir.theorem_items.iter().any(|t| t.admit_count > 0);
     let mut out = String::new();
     out.push_str(
         "% Required: \\usepackage[advantage, operators, keys, sets, adversary, primitives, events, lambda]{cryptocode}\n",
     );
-    if ir.level == Level::L0 {
-        out.push_str("% Draft warning: L0 prototype tagged with \\PODraft\n");
+    if ir.level == Level::L0 || has_admit {
+        out.push_str("% Draft warning: unresolved admits or L0 prototype tagged with \\PODraft\n");
         out.push_str("\\providecommand{\\PODraft}[1]{\\textcolor{red}{\\textbf{[DRAFT: #1]}}}\n");
+    }
+    if has_admit {
+        out.push_str("\\providecommand{\\POAdmit}[1]{\\textcolor{red}{\\textbf{[ADMIT: #1]}}}\n");
     }
     out.push('\n');
 

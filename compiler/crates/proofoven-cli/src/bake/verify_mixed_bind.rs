@@ -284,7 +284,7 @@ pub(super) fn bind_mixed_source(
                 };
                 used_v1_slots[si] = true;
                 let slot = &expected_slots[si];
-                covered_theorems.insert(slot.base_theorem_name.clone());
+                covered_theorems.insert(ir.theorem_items[slot.thm_idx].name.clone());
                 let thm = &ir.theorem_items[slot.thm_idx];
                 let src_assumptions: BTreeSet<String> = thm
                     .assuming
@@ -381,7 +381,7 @@ pub(super) fn bind_mixed_source(
                 };
                 used_v2_slots[si] = true;
                 let slot = &expected_slots[si];
-                covered_theorems.insert(slot.base_theorem_name.clone());
+                covered_theorems.insert(ir.theorem_items[slot.thm_idx].name.clone());
                 let thm = &ir.theorem_items[slot.thm_idx];
                 let src_assumptions: BTreeSet<String> = thm
                     .assuming
@@ -436,7 +436,16 @@ pub(super) fn bind_mixed_source(
         }
     }
     for thm_item in &ir.theorem_items {
-        if !covered_theorems.contains(&thm_item.name) {
+        let short_name = super::source_bind_common::unqualified_decl_name(&thm_item.name);
+        let short_is_unique = ir
+            .theorem_items
+            .iter()
+            .filter(|t| super::source_bind_common::unqualified_decl_name(&t.name) == short_name)
+            .count()
+            == 1;
+        let is_covered = covered_theorems.contains(&thm_item.name)
+            || (short_is_unique && covered_theorems.contains(short_name));
+        if !is_covered {
             source_mismatches.push(format!(
                 "source `{}` declares theorem `{}` which is not covered by the mixed certificate bundle",
                 src_path.display(),

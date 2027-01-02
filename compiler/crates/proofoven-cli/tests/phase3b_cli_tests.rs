@@ -74,6 +74,14 @@ zk_tx LeakyTransfer(root: Field, nullifier: Field, recipient: Field)
     let clean = write_temp_oven(
         "clean_zk",
         r#"
+type MerklePath = Field
+
+fn merkle_verify(root: Field, leaf: Field, path: MerklePath) -> Bool:
+  return root == Poseidon2(leaf, path)
+
+fn commit(a: Field, b: Field) -> Field:
+  return Poseidon2(a, b)
+
 zk_tx SafeShieldedTransfer(root: Field, nullifier: Field, new_commit: Field, recipient: Field)
   private: (sk: Field, amount: Field, path: MerklePath)
   require:
